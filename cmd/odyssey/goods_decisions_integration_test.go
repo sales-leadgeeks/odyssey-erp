@@ -282,3 +282,79 @@ func TestPiecesOfAStepAreMadeAgain(t *testing.T) {
 	require.Equal(t, "Rakit COMPLETED 3 1, Cat IN_PROGRESS 1 0", step())
 	require.Equal(t, "ACTIVE", f.text(`SELECT h.status FROM qms_inspections i JOIN qms_holds h ON h.id=i.hold_id WHERE i.id=$1`, third))
 }
+
+// TestAHoldFollowsGoodsIntoAnotherLot: one on a whole lot or on a receipt keeps as many in the lot that they were counted into,
+// and all of it goes with any part.
+func TestAHoldFollowsGoodsIntoAnotherLot(t *testing.T) {
+	l := newLaboratory(t, "full")
+	_, keeper := l.everything("keeper", l.company)
+	wire, loose := l.product(l.company, "WIRE"), l.product(l.company, "LOOSE")
+	l.exec(`UPDATE products SET track_batch=TRUE WHERE id=$1`, wire)
+	l.receives([3]any{wire, "10", "A"}, [3]any{wire, "6", "C"}, [3]any{wire, "1", "B"})
+	number := func(receipt int64) string { return l.text(`SELECT number FROM grns WHERE id=$1`, receipt) }
+	counts := func(product int64, lot, qty string) {
+		t.Helper()
+		id := l.id(`SELECT id FROM inventory_lots WHERE product_id=$1 AND lot_number=$2 AND warehouse_id=$3`, product, lot, l.warehouse)
+		l.says(keeper, fmt.Sprintf("/inventory/lots/%d/count", id), url.Values{"qty": {qty}}, "The count of the lot was saved")
+	}
+	held := func(product int64) string {
+		return l.text(`SELECT COALESCE(STRING_AGG(CONCAT_WS(' ',COALESCE(b.lot_number,'loose'),TRIM_SCALE(h.qty)),', ' ORDER BY b.lot_number NULLS LAST),'none') FROM qms_holds h LEFT JOIN inventory_lots b ON b.id=h.lot_id WHERE h.product_id=$1 AND h.part_of IS NOT NULL AND h.qty>0 AND h.status='ACTIVE' AND h.company_id=$2`, product, l.company)
+	}
+	sku := func(product int64) string { return l.text(`SELECT sku FROM products WHERE id=$1`, product) }
+	for _, lot := range []string{"A", "C"} {
+		l.says(keeper, "/qms/holds", url.Values{"product": {sku(wire)}, "lot": {lot}, "warehouse_id": {fmt.Sprint(l.warehouse)}, "reason": {"Retak"}}, "The goods are on hold")
+	}
+
+	// Out of two lots on hold: those without a lot are both, and then those that go into B.
+	counts(wire, "A", "7")
+	require.Equal(t, "loose 3", held(wire))
+	counts(wire, "C", "4")
+	require.Equal(t, "loose 3, loose 2", held(wire))
+	require.False(t, l.leaves(wire, "", 2), "one of B is free, and none of the five")
+	require.True(t, l.leaves(wire, "B", 1))
+	l.receives([3]any{wire, "1", "B"})
+	counts(wire, "B", "5")
+	require.Equal(t, "5", l.text(`SELECT TRIM_SCALE(SUM(qty))::text FROM qms_holds WHERE product_id=$1 AND status='ACTIVE'`, wire))
+	require.Equal(t, "4", l.text(`SELECT TRIM_SCALE(SUM(h.qty))::text FROM qms_holds h JOIN inventory_lots b ON b.id=h.lot_id WHERE b.lot_number='B' AND h.product_id=$1 AND h.status='ACTIVE'`, wire))
+	require.False(t, l.leaves(wire, "B", 2))
+	require.True(t, l.leaves(wire, "B", 1))
+
+	// Back into the lot that is on hold as a whole nothing is counted twice, and from there they follow again.
+	counts(wire, "B", "0")
+	counts(wire, "A", "12")
+	require.Equal(t, "0", l.text(`SELECT COALESCE(TRIM_SCALE(SUM(h.qty)),0)::text FROM qms_holds h JOIN inventory_lots b ON b.id=h.lot_id WHERE b.lot_number='B' AND h.product_id=$1 AND h.status='ACTIVE'`, wire))
+	counts(wire, "A", "2")
+	counts(wire, "B", "10")
+	l.receives([3]any{wire, "3", "B"})
+	require.False(t, l.leaves(wire, "B", 4))
+	require.True(t, l.leaves(wire, "B", 3))
+	require.False(t, l.leaves(wire, "", 1))
+
+	// Releasing a part releases the hold that it is of, and nothing of the other.
+	parts := l.id(`SELECT COUNT(DISTINCT part_of) FROM qms_holds WHERE product_id=$1 AND status='ACTIVE' AND qty>0`, wire)
+	require.EqualValues(t, 2, parts)
+	for range 2 {
+		part := l.id(`SELECT MIN(id) FROM qms_holds WHERE product_id=$1 AND status='ACTIVE' AND qty>0`, wire)
+		l.says(keeper, fmt.Sprintf("/qms/holds/%d/release", part), nil, "released")
+		require.Zero(t, l.id(`SELECT COUNT(*) FROM qms_holds WHERE status='ACTIVE' AND (SELECT part_of FROM qms_holds WHERE id=$1) IN (id,part_of)`, part))
+	}
+	require.True(t, l.leaves(wire, "", 16), "all of it is free")
+
+	// A receipt of goods without a lot: those that are not on hold go into the lot first.
+	l.receives([3]any{loose, "4", ""})
+	receipt := l.receives([3]any{loose, "10", ""})
+	l.exec(`UPDATE products SET track_batch=TRUE WHERE id=$1`, loose)
+	l.says(keeper, "/qms/holds", url.Values{"document": {number(receipt)}, "reason": {"Basah"}}, "The goods are on hold")
+	l.receives([3]any{loose, "1", "D"})
+	counts(loose, "D", "5")
+	require.Equal(t, "none", held(loose))
+	counts(loose, "D", "8")
+	require.Equal(t, "D 3", held(loose))
+	require.False(t, l.leaves(loose, "D", 6))
+	require.True(t, l.leaves(loose, "D", 5))
+	require.False(t, l.leaves(loose, "", 1))
+	require.EqualValues(t, 1, l.id(`SELECT COUNT(*) FROM audit_logs a JOIN qms_holds h ON h.id::text=a.entity_id WHERE a.entity='qms_hold' AND a.action='follow' AND h.reference_module='GRN' AND h.reference_id=$1`, receipt))
+	l.says(keeper, fmt.Sprintf("/qms/holds/%d/release", l.id(`SELECT id FROM qms_holds WHERE reference_module='GRN' AND reference_id=$1 AND part_of IS NULL`, receipt)), nil, "released")
+	require.Equal(t, "none", held(loose))
+	require.True(t, l.leaves(loose, "", 10))
+}

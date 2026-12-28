@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -383,6 +384,64 @@ func (s *Service) GoodsCounted(ctx context.Context, tx pgx.Tx, count inventory.C
 			return err
 		}
 	}
+	if !count.Sorted {
+		return nil
+	}
+	return s.follow(ctx, r, count)
+}
+
+// follow puts goods that have left a lot for another one, or were without one, on hold there as well, if the hold is on the
+// whole lot or on all that a receipt or an order brought.
+func (s *Service) follow(ctx context.Context, r *Repository, count inventory.Counted) error {
+	rows, err := r.queries.WholeOnHold(ctx, sqlc.WholeOnHoldParams{WarehouseID: count.WarehouseID, ProductID: count.ProductID})
+	if err != nil {
+		return err
+	}
+	units := func(in map[string]float64, lot string) int64 { return int64(math.Round(in[lot] * 10000)) }
+	for len(rows) > 0 {
+		hold, many := rows[0], 1
+		for many < len(rows) && rows[many].ID == hold.ID {
+			many++
+		}
+		// What a hold means of each lot, before and now. Of goods without a lot nobody knows which are meant: those that are
+		// not go first, as when they leave.
+		var gone int64
+		stays := map[string]int64{} // so many of those that came to a lot are meant there already
+		for _, row := range rows[:many] {
+			before, after := units(count.Before, row.Lot), units(count.After, row.Lot)
+			if row.Units > 0 {
+				before, after = min(before, row.Units), min(after, row.Units)
+			}
+			gone += max(before-after, 0)
+			stays[row.Lot] = max(after-before, 0)
+			if row.Units == 0 {
+				stays[row.Lot] = math.MaxInt64
+			}
+		}
+		rows = rows[many:]
+		for _, lot := range slices.Sorted(maps.Keys(count.Found)) {
+			came := min(gone, max(units(count.Found, lot)-stays[lot], 0))
+			if came == 0 {
+				continue
+			}
+			gone -= came
+			id, err := r.queries.LotNamed(ctx, sqlc.LotNamedParams{ProductID: count.ProductID, WarehouseID: count.WarehouseID, Lot: lot})
+			if err != nil {
+				return err
+			}
+			more := fx.Exact(float64(came) / 10000).Round(4).String()
+			known, err := r.queries.AddToPart(ctx, sqlc.AddToPartParams{Whole: hold.ID, CompanyID: hold.CompanyID, ProductID: count.ProductID, WarehouseID: count.WarehouseID, LotID: id, More: more})
+			if err == nil && known == 0 {
+				err = r.queries.FollowGoods(ctx, sqlc.FollowGoodsParams{Whole: hold.ID, CompanyID: hold.CompanyID, ProductID: count.ProductID, WarehouseID: count.WarehouseID, LotID: id, More: more})
+			}
+			if err != nil {
+				return err
+			}
+			if err := s.recordTx(ctx, r.tx, count.ActorID, AuditEntityHold, "follow", hold.ID, map[string]any{"company_id": hold.CompanyID, "product_id": count.ProductID, "lot": lot, "more_on_hold": shortNumber(more)}); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -408,7 +467,11 @@ func (s *Service) putBack(ctx context.Context, r *Repository, count inventory.Co
 		part := hold.ID
 		if !hold.Here { // in a part of the hold that is on where they are now
 			part = 0
-			known, err := r.queries.AddToPart(ctx, sqlc.AddToPartParams{Whole: hold.ID, CompanyID: hold.CompanyID, WarehouseID: count.WarehouseID, LotID: hold.LotID, More: back.String()})
+			already, err := r.queries.AlreadyOnHold(ctx, sqlc.AlreadyOnHoldParams{WarehouseID: count.WarehouseID, Lot: lot, Hold: hold.ID, CompanyID: hold.CompanyID})
+			known := int64(1)
+			if err == nil && !already {
+				known, err = r.queries.AddToPart(ctx, sqlc.AddToPartParams{Whole: hold.ID, CompanyID: hold.CompanyID, ProductID: count.ProductID, WarehouseID: count.WarehouseID, LotID: hold.LotID, More: back.String()})
+			}
 			if err == nil && known == 0 {
 				err = r.queries.AddPart(ctx, sqlc.AddPartParams{Whole: hold.ID, CompanyID: hold.CompanyID, WarehouseID: count.WarehouseID, LotID: hold.LotID, More: back.String()})
 			}

@@ -245,9 +245,9 @@ A stock take is never refused, because a count records what is there; it takes
 goods on hold last. When it finds fewer than are on hold for inspections, those holds are on what is left, of the oldest inspections
 first, and remember what is missing, up to all of it. As soon as a stock take or an adjustment finds more of the product, in any
 warehouse of the company, as many are on hold again, until somebody else than whoever inspected decides about them; `/qms/holds` shows
-what is missing. When goods change lots, because a lot was counted or the lots of a movement were named, the hold of an inspection
-follows them. A hold on a whole lot or on a receipt does not: look at the holds before counting a lot. Goods that arrive are not
-asked.
+what is missing. When goods change lots, because a lot was counted or the lots of a movement were named, holds
+follow them. One on a whole lot, a receipt or a work order gets a part for as many as went to another lot, or are without one now;
+releasing any part releases all of it. Goods that arrive are not asked.
 
 Whoever has `qms.hold.manage` places holds at `/qms/holds`, by the number of a
 receipt or work order, or by product, lot and warehouse; the page of lots leads

@@ -30,7 +30,7 @@ func (q *Queries) AddInspectionPlan(ctx context.Context, arg AddInspectionPlanPa
 
 const addPart = `-- name: AddPart :exec
 INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, created_by, product_id, warehouse_id, lot_id, qty, part_of)
-SELECT h.company_id, h.reference_module, h.reference_id, h.reason, h.created_by, h.product_id, $1::bigint, NULLIF($2::bigint, 0), NULLIF($3::text, '')::numeric, h.id FROM qms_holds h WHERE h.id = $4 AND h.company_id = $5
+SELECT h.company_id, h.reference_module, h.reference_id, h.reason, h.created_by, h.product_id, $1::bigint, NULLIF($2::bigint, 0), NULLIF($3::text, '')::numeric, COALESCE(h.part_of, h.id) FROM qms_holds h WHERE h.id = $4 AND h.company_id = $5
 `
 
 type AddPartParams struct {
@@ -41,6 +41,7 @@ type AddPartParams struct {
 	CompanyID   int64  `json:"company_id"`
 }
 
+// Of the hold that part is of, if it is one itself.
 func (q *Queries) AddPart(ctx context.Context, arg AddPartParams) error {
 	_, err := q.db.Exec(ctx, addPart,
 		arg.WarehouseID,
@@ -114,13 +115,14 @@ func (q *Queries) AddPlanVersion(ctx context.Context, arg AddPlanVersionParams) 
 }
 
 const addToPart = `-- name: AddToPart :execrows
-UPDATE qms_holds SET qty = qty + NULLIF($1::text, '')::numeric WHERE part_of = $2::bigint AND company_id = $3 AND status = 'ACTIVE' AND warehouse_id = $4::bigint AND COALESCE(lot_id, 0) = $5::bigint
+UPDATE qms_holds h SET qty = h.qty + NULLIF($1::text, '')::numeric WHERE h.part_of = (SELECT COALESCE(x.part_of, x.id) FROM qms_holds x WHERE x.id = $2::bigint AND x.company_id = $3) AND h.product_id = $4::bigint AND h.company_id = $3 AND h.status = 'ACTIVE' AND h.warehouse_id = $5::bigint AND COALESCE(h.lot_id, 0) = $6::bigint
 `
 
 type AddToPartParams struct {
 	More        string `json:"more"`
 	Whole       int64  `json:"whole"`
 	CompanyID   int64  `json:"company_id"`
+	ProductID   int64  `json:"product_id"`
 	WarehouseID int64  `json:"warehouse_id"`
 	LotID       int64  `json:"lot_id"`
 }
@@ -130,6 +132,7 @@ func (q *Queries) AddToPart(ctx context.Context, arg AddToPartParams) (int64, er
 		arg.More,
 		arg.Whole,
 		arg.CompanyID,
+		arg.ProductID,
 		arg.WarehouseID,
 		arg.LotID,
 	)
@@ -137,6 +140,30 @@ func (q *Queries) AddToPart(ctx context.Context, arg AddToPartParams) (int64, er
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const alreadyOnHold = `-- name: AlreadyOnHold :one
+SELECT EXISTS (SELECT 1 FROM qms_holds h JOIN qms_holds w ON w.id = COALESCE(h.part_of, h.id) AND w.qty IS NULL JOIN held_goods($1::bigint, h.product_id) g ON g.hold_id = w.id AND g.lot = $2::text WHERE h.id = $3::bigint AND h.company_id = $4) AS known
+`
+
+type AlreadyOnHoldParams struct {
+	WarehouseID int64  `json:"warehouse_id"`
+	Lot         string `json:"lot"`
+	Hold        int64  `json:"hold"`
+	CompanyID   int64  `json:"company_id"`
+}
+
+// Whether a hold on a whole lot or document means the goods of a lot, or without one, in a warehouse already. hold can be a part of it.
+func (q *Queries) AlreadyOnHold(ctx context.Context, arg AlreadyOnHoldParams) (bool, error) {
+	row := q.db.QueryRow(ctx, alreadyOnHold,
+		arg.WarehouseID,
+		arg.Lot,
+		arg.Hold,
+		arg.CompanyID,
+	)
+	var known bool
+	err := row.Scan(&known)
+	return known, err
 }
 
 const askForInspection = `-- name: AskForInspection :one
@@ -262,6 +289,33 @@ func (q *Queries) CountedOffSince(ctx context.Context, arg CountedOffSinceParams
 	return quantity, err
 }
 
+const followGoods = `-- name: FollowGoods :exec
+INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, created_by, product_id, warehouse_id, lot_id, qty, part_of)
+SELECT h.company_id, h.reference_module, h.reference_id, h.reason, h.created_by, $1::bigint, $2::bigint, NULLIF($3::bigint, 0), NULLIF($4::text, '')::numeric, h.id FROM qms_holds h WHERE h.id = $5 AND h.company_id = $6
+`
+
+type FollowGoodsParams struct {
+	ProductID   int64  `json:"product_id"`
+	WarehouseID int64  `json:"warehouse_id"`
+	LotID       int64  `json:"lot_id"`
+	More        string `json:"more"`
+	Whole       int64  `json:"whole"`
+	CompanyID   int64  `json:"company_id"`
+}
+
+// A part of a hold on a whole lot or document, for goods of it that are in another lot now.
+func (q *Queries) FollowGoods(ctx context.Context, arg FollowGoodsParams) error {
+	_, err := q.db.Exec(ctx, followGoods,
+		arg.ProductID,
+		arg.WarehouseID,
+		arg.LotID,
+		arg.More,
+		arg.Whole,
+		arg.CompanyID,
+	)
+	return err
+}
+
 const goodsOfInspection = `-- name: GoodsOfInspection :one
 SELECT COALESCE(g.number, o.number, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(w.name, '')::text AS warehouse, COALESCE(l.lot_number, '')::text AS lot,
     COALESCE(s.sequence || ' · ' || s.name, '')::text AS step, COALESCE(TRIM_SCALE(i.quantity)::text, '')::text AS quantity, COALESCE(TRIM_SCALE(i.sample)::text, '')::text AS sample, COALESCE(y.code, '')::text AS unit,
@@ -270,7 +324,7 @@ SELECT COALESCE(g.number, o.number, '')::text AS document, COALESCE(p.sku || ' �
 FROM qms_inspections i LEFT JOIN products p ON p.id = i.product_id LEFT JOIN units y ON y.id = p.unit_id LEFT JOIN warehouses w ON w.id = i.warehouse_id LEFT JOIN inventory_lots l ON l.id = i.lot_id
     LEFT JOIN grns g ON i.reference_module = 'GRN' AND g.id = i.reference_id AND g.company_id = i.company_id LEFT JOIN mrp_work_orders o ON i.reference_module = 'WORK_ORDER' AND o.id = i.reference_id AND o.company_id = i.company_id
     LEFT JOIN mrp_work_order_operations s ON s.id = i.operation_id AND s.company_id = i.company_id LEFT JOIN qms_inspection_plans n ON n.id = i.plan_id AND n.company_id = i.company_id
-    LEFT JOIN LATERAL (SELECT BOOL_OR(x.qty IS DISTINCT FROM 0) AS held, SUM(x.qty) AS qty, SUM(x.counted_off) AS missing FROM qms_holds x WHERE x.company_id = i.company_id AND x.status = 'ACTIVE' AND (x.id = i.hold_id OR x.part_of = i.hold_id)) h ON TRUE
+    LEFT JOIN LATERAL (SELECT BOOL_OR(x.qty IS DISTINCT FROM 0) AS held, SUM(x.qty) FILTER (WHERE i.quantity IS NOT NULL AND i.operation_id IS NULL) AS qty, SUM(x.counted_off) FILTER (WHERE i.quantity IS NOT NULL AND i.operation_id IS NULL) AS missing FROM qms_holds x WHERE x.company_id = i.company_id AND x.status = 'ACTIVE' AND (x.id = i.hold_id OR x.part_of = i.hold_id)) h ON TRUE
     LEFT JOIN users u ON u.id = i.inspector_id
 WHERE i.id = $1 AND i.company_id = $2
 `
@@ -579,7 +633,8 @@ func (q *Queries) ListInspectionPlans(ctx context.Context, arg ListInspectionPla
 }
 
 const lockHoldsOfProduct = `-- name: LockHoldsOfProduct :exec
-SELECT h.id FROM qms_holds h WHERE h.company_id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $1::bigint) AND h.status = 'ACTIVE' AND h.qty IS NOT NULL AND h.product_id = $2::bigint
+SELECT h.id FROM qms_holds h WHERE h.company_id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $1::bigint) AND h.status = 'ACTIVE'
+    AND (h.qty IS NOT NULL AND h.product_id = $2::bigint OR h.id IN (SELECT g.hold_id FROM held_goods($1::bigint, $2::bigint) g))
 ORDER BY h.id FOR UPDATE
 `
 
@@ -589,7 +644,7 @@ type LockHoldsOfProductParams struct {
 }
 
 // A count changes the holds on a quantity of a product in all warehouses of the company, and every count takes them in the
-// same order: two at the same time would wait for each other otherwise.
+// same order: two at the same time would wait for each other otherwise. With them those on whole lots and documents there.
 func (q *Queries) LockHoldsOfProduct(ctx context.Context, arg LockHoldsOfProductParams) error {
 	_, err := q.db.Exec(ctx, lockHoldsOfProduct, arg.WarehouseID, arg.ProductID)
 	return err
@@ -693,6 +748,23 @@ func (q *Queries) LotHere(ctx context.Context, arg LotHereParams) (int64, error)
 	return id, err
 }
 
+const lotNamed = `-- name: LotNamed :one
+SELECT COALESCE((SELECT l.id FROM inventory_lots l WHERE l.product_id = $1 AND l.warehouse_id = $2 AND l.lot_number = $3), 0)::bigint AS id
+`
+
+type LotNamedParams struct {
+	ProductID   int64  `json:"product_id"`
+	WarehouseID int64  `json:"warehouse_id"`
+	Lot         string `json:"lot"`
+}
+
+func (q *Queries) LotNamed(ctx context.Context, arg LotNamedParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lotNamed, arg.ProductID, arg.WarehouseID, arg.Lot)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const measureStepInspection = `-- name: MeasureStepInspection :exec
 UPDATE qms_inspections SET quantity = NULLIF($1::text, '')::numeric, sample = NULLIF($2::text, '')::numeric, updated_by = $3, updated_at = NOW() WHERE id = $4 AND company_id = $5
 `
@@ -749,7 +821,7 @@ func (q *Queries) OpenStepInspection(ctx context.Context, arg OpenStepInspection
 
 const orderStopped = `-- name: OrderStopped :one
 SELECT h.id, h.reason FROM qms_holds h WHERE h.company_id = $1 AND h.reference_module = 'WORK_ORDER' AND h.reference_id = $2::bigint AND h.status = 'ACTIVE'
-    AND NOT EXISTS (SELECT 1 FROM qms_inspections i WHERE i.hold_id = h.id AND i.company_id = h.company_id AND i.status IN ('PLANNED', 'IN_PROGRESS')) ORDER BY h.id LIMIT 1
+    AND NOT EXISTS (SELECT 1 FROM qms_inspections i WHERE i.hold_id = COALESCE(h.part_of, h.id) AND i.company_id = h.company_id AND i.status IN ('PLANNED', 'IN_PROGRESS')) ORDER BY h.id LIMIT 1
 `
 
 type OrderStoppedParams struct {
@@ -771,7 +843,7 @@ func (q *Queries) OrderStopped(ctx context.Context, arg OrderStoppedParams) (Ord
 }
 
 const partsOnHold = `-- name: PartsOnHold :many
-SELECT h.id, h.company_id, COALESCE(h.part_of, h.id)::bigint AS whole, h.qty::text AS quantity, COALESCE(h.lot_id, 0)::bigint AS lot_id,
+SELECT h.id, h.company_id, COALESCE((SELECT x.id FROM qms_holds x WHERE x.id = h.part_of AND x.qty IS NOT NULL), h.id)::bigint AS whole, h.qty::text AS quantity, COALESCE(h.lot_id, 0)::bigint AS lot_id,
     CASE WHEN h.lot_id IS NOT NULL THEN COALESCE((SELECT l.qty_on_hand FROM inventory_lots l WHERE l.id = h.lot_id), 0)
         ELSE GREATEST(COALESCE((SELECT s.qty FROM inventory_balances s WHERE s.product_id = h.product_id AND s.warehouse_id = h.warehouse_id), 0) - COALESCE((SELECT SUM(l.qty_on_hand) FROM inventory_lots l WHERE l.product_id = h.product_id AND l.warehouse_id = h.warehouse_id), 0), 0) END::numeric(14,4)::text AS there
 FROM qms_holds h WHERE h.company_id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $1::bigint) AND h.status = 'ACTIVE' AND h.qty > 0 AND h.product_id = $2::bigint AND h.warehouse_id = $1::bigint
@@ -792,7 +864,8 @@ type PartsOnHoldRow struct {
 	There     string `json:"there"`
 }
 
-// The holds on a quantity of a product in a warehouse, the newest first, with what is there of the lot or without one.
+// The holds on a quantity of a product in a warehouse, the newest first, with what is there of the lot or without one. whole is
+// the one that remembers what is missing: a hold on a whole lot or document has no quantity, and its parts do so themselves.
 func (q *Queries) PartsOnHold(ctx context.Context, arg PartsOnHoldParams) ([]PartsOnHoldRow, error) {
 	rows, err := q.db.Query(ctx, partsOnHold, arg.WarehouseID, arg.ProductID)
 	if err != nil {
@@ -1226,6 +1299,49 @@ func (q *Queries) UseInspectionPlan(ctx context.Context, arg UseInspectionPlanPa
 		arg.CompanyID,
 	)
 	return err
+}
+
+const wholeOnHold = `-- name: WholeOnHold :many
+SELECT h.id, h.company_id, g.lot::text AS lot, COALESCE(g.qty * 10000, 0)::bigint AS units FROM held_goods($1::bigint, $2::bigint) g JOIN qms_holds h ON h.id = g.hold_id WHERE h.qty IS NULL AND g.lot IS NOT NULL ORDER BY h.id, g.lot
+`
+
+type WholeOnHoldParams struct {
+	WarehouseID int64 `json:"warehouse_id"`
+	ProductID   int64 `json:"product_id"`
+}
+
+type WholeOnHoldRow struct {
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+	Lot       string `json:"lot"`
+	Units     int64  `json:"units"`
+}
+
+// The holds on whole lots and documents that keep goods of a product in a warehouse: which lots, and of what came without one
+// how much, in ten-thousandths; 0 is all of the lot.
+func (q *Queries) WholeOnHold(ctx context.Context, arg WholeOnHoldParams) ([]WholeOnHoldRow, error) {
+	rows, err := q.db.Query(ctx, wholeOnHold, arg.WarehouseID, arg.ProductID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WholeOnHoldRow
+	for rows.Next() {
+		var i WholeOnHoldRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CompanyID,
+			&i.Lot,
+			&i.Units,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const withdrawInspection = `-- name: WithdrawInspection :execrows

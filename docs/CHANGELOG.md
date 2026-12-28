@@ -18,6 +18,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   inspected them decides on the page of the inspection, in parts if need be: use as they are, scrap, send back to the supplier,
   or do again at a step of production. The decision moves the stock itself. Failed goods that are on hold already wait for
   one, too. Migration `000307`. See [Decisions about failed goods](guides/qms.md#decisions-about-failed-goods).
+- `full` only: a hold on a whole lot, a receipt or a work order follows goods that are counted into another lot, or out of one
+  (migration `000308`).
 - Migration `000258` moves the audits of the table `supplier_audits`, which no page showed, to the other audits, with their
   supplier and score, and removes the table. A number that another audit of the company has is replaced. Reports of your
   own that read `supplier_audits` or `quality_objectives.current_value` have to read `audits` and

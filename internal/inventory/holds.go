@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -38,11 +39,13 @@ type HoldChecker interface {
 }
 
 // Counted is what somebody has counted of a product in a warehouse. Found is how many more there are than the books said, by
-// lot, or "" without one. If they were Sorted, they have only changed lots: what is missing is still missing.
+// lot, or "" without one. If they were Sorted, they have only changed lots: what is missing is still missing, and Before and
+// After say how many there were and are in each.
 type Counted struct {
 	ProductID, WarehouseID, ActorID int64
 	Found                           map[string]float64
 	Sorted                          bool
+	Before, After                   map[string]float64
 }
 
 // sorted tells holds about goods that have changed lots, by how many there were and are in each. free is the stock without.
@@ -58,6 +61,8 @@ func sorted(ctx context.Context, tx pgx.Tx, holds HoldChecker, count Counted, st
 		return max(rest, 0)
 	}
 	count.Sorted, count.Found = true, map[string]float64{}
+	count.Before, count.After = maps.Clone(before), maps.Clone(after)
+	count.Before[""], count.After[""] = fromUnits(loose(before)), fromUnits(loose(after))
 	if more := loose(after) - loose(before); more > 0 {
 		count.Found[""] = fromUnits(more)
 	}

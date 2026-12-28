@@ -61,6 +61,7 @@ type Querier interface {
 	AddOfferedLine(ctx context.Context, arg AddOfferedLineParams) (int64, error)
 	AddOrderDifference(ctx context.Context, arg AddOrderDifferenceParams) error
 	AddPaper(ctx context.Context, arg AddPaperParams) error
+	// Of the hold that part is of, if it is one itself.
 	AddPart(ctx context.Context, arg AddPartParams) error
 	AddPlanCriterion(ctx context.Context, arg AddPlanCriterionParams) error
 	AddPlanVersion(ctx context.Context, arg AddPlanVersionParams) error
@@ -86,6 +87,8 @@ type Querier interface {
 	AggregateBalances(ctx context.Context, arg AggregateBalancesParams) ([]AggregateBalancesRow, error)
 	// START, which counts for the STOP that was said to the same company. No proof comes to life by it.
 	AllowCodes(ctx context.Context, arg AllowCodesParams) error
+	// Whether a hold on a whole lot or document means the goods of a lot, or without one, in a warehouse already. hold can be a part of it.
+	AlreadyOnHold(ctx context.Context, arg AlreadyOnHoldParams) (bool, error)
 	AnyCompany(ctx context.Context) (bool, error)
 	AreAllReviewStepsApproved(ctx context.Context, arg AreAllReviewStepsApprovedParams) (bool, error)
 	// Whoever gets the row asks, and nobody else ever does.
@@ -471,6 +474,8 @@ type Querier interface {
 	FindProductChoices(ctx context.Context, arg FindProductChoicesParams) ([]FindProductChoicesRow, error)
 	FinishDataImport(ctx context.Context, arg FinishDataImportParams) (int64, error)
 	FinishDocumentOCRJob(ctx context.Context, arg FinishDocumentOCRJobParams) (int64, error)
+	// A part of a hold on a whole lot or document, for goods of it that are in another lot now.
+	FollowGoods(ctx context.Context, arg FollowGoodsParams) error
 	ForecastAdjustmentByID(ctx context.Context, arg ForecastAdjustmentByIDParams) (ForecastAdjustmentByIDRow, error)
 	ForecastAdjustmentList(ctx context.Context, arg ForecastAdjustmentListParams) ([]ForecastAdjustmentListRow, error)
 	// That of the company first, then those of its bank accounts.
@@ -1146,7 +1151,7 @@ type Querier interface {
 	LockForecastScenario(ctx context.Context, arg LockForecastScenarioParams) (bool, error)
 	LockHoldOfInspection(ctx context.Context, arg LockHoldOfInspectionParams) error
 	// A count changes the holds on a quantity of a product in all warehouses of the company, and every count takes them in the
-	// same order: two at the same time would wait for each other otherwise.
+	// same order: two at the same time would wait for each other otherwise. With them those on whole lots and documents there.
 	LockHoldsOfProduct(ctx context.Context, arg LockHoldsOfProductParams) error
 	LockInspectionPlan(ctx context.Context, arg LockInspectionPlanParams) (LockInspectionPlanRow, error)
 	LockInvoicesOfReceipts(ctx context.Context, arg LockInvoicesOfReceiptsParams) error
@@ -1213,6 +1218,7 @@ type Querier interface {
 	LotHere(ctx context.Context, arg LotHereParams) (int64, error)
 	// Where the goods of a lot came from and went, in all warehouses of the company.
 	LotMovements(ctx context.Context, arg LotMovementsParams) ([]LotMovementsRow, error)
+	LotNamed(ctx context.Context, arg LotNamedParams) (int64, error)
 	// Read once to know which balance to lock, and again under that lock.
 	LotToCount(ctx context.Context, arg LotToCountParams) (LotToCountRow, error)
 	// A row of a lot by its number, in a warehouse if one is given. A hold on it is on the lot wherever it is.
@@ -1392,7 +1398,8 @@ type Querier interface {
 	ParkedEvents(ctx context.Context, companyID int64) ([]ParkedEventsRow, error)
 	ParkedEventsToTell(ctx context.Context) ([]ParkedEventsToTellRow, error)
 	ParkedEventsTold(ctx context.Context, arg ParkedEventsToldParams) error
-	// The holds on a quantity of a product in a warehouse, the newest first, with what is there of the lot or without one.
+	// The holds on a quantity of a product in a warehouse, the newest first, with what is there of the lot or without one. whole is
+	// the one that remembers what is missing: a hold on a whole lot or document has no quantity, and its parts do so themselves.
 	PartsOnHold(ctx context.Context, arg PartsOnHoldParams) ([]PartsOnHoldRow, error)
 	PeopleForShopOrders(ctx context.Context, companyID int64) ([]int64, error)
 	PeriodHasActiveRun(ctx context.Context, arg PeriodHasActiveRunParams) (int32, error)
@@ -1848,6 +1855,9 @@ type Querier interface {
 	WeightOfDocuments(ctx context.Context, arg WeightOfDocumentsParams) (string, error)
 	// Whether somebody has inspected goods, or withdrawn their inspection.
 	WhoeverInspected(ctx context.Context, arg WhoeverInspectedParams) (bool, error)
+	// The holds on whole lots and documents that keep goods of a product in a warehouse: which lots, and of what came without one
+	// how much, in ten-thousandths; 0 is all of the lot.
+	WholeOnHold(ctx context.Context, arg WholeOnHoldParams) ([]WholeOnHoldRow, error)
 	WithdrawInspection(ctx context.Context, arg WithdrawInspectionParams) (int64, error)
 	// What can be withheld from the supplier of an invoice: with its payments what holds today, and with the invoice what
 	// held on its day. What it has is there too, even when a later rule has taken its place.

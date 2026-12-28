@@ -139,7 +139,7 @@ func (q *Queries) GoodsDecisions(ctx context.Context, arg GoodsDecisionsParams) 
 const goodsToDecide = `-- name: GoodsToDecide :many
 SELECT h.id AS hold_id, h.product_id::bigint AS product_id, h.warehouse_id::bigint AS warehouse_id, w.name AS warehouse, COALESCE(l.lot_number, '')::text AS lot, TRIM_SCALE(h.qty)::text AS quantity, TRIM_SCALE(h.counted_off)::text AS missing
 FROM qms_inspections i JOIN qms_holds h ON h.company_id = i.company_id AND (h.id = i.hold_id OR h.part_of = i.hold_id) AND h.status = 'ACTIVE' AND h.qty IS NOT NULL JOIN warehouses w ON w.id = h.warehouse_id LEFT JOIN inventory_lots l ON l.id = h.lot_id
-WHERE i.id = $1 AND i.company_id = $2 AND i.status = 'HOLD' AND i.quantity IS NOT NULL
+WHERE i.id = $1 AND i.company_id = $2 AND i.status = 'HOLD' AND i.quantity IS NOT NULL AND i.operation_id IS NULL
 UNION ALL
 SELECT 0, i.product_id::bigint, 0, '', '', TRIM_SCALE(i.quantity - COALESCE((SELECT SUM(d.quantity) FROM qms_goods_decisions d WHERE d.company_id = i.company_id AND d.inspection_id = i.id), 0))::text, '0'
 FROM qms_inspections i WHERE i.id = $1 AND i.company_id = $2 AND i.status = 'HOLD' AND i.operation_id IS NOT NULL

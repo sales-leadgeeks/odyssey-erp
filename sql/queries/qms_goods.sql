@@ -90,13 +90,15 @@ SELECT GREATEST(COALESCE((SELECT CASE WHEN @lot_id::bigint = 0 THEN b.qty - COAL
 
 -- name: LockHoldsOfProduct :exec
 -- A count changes the holds on a quantity of a product in all warehouses of the company, and every count takes them in the
--- same order: two at the same time would wait for each other otherwise.
-SELECT h.id FROM qms_holds h WHERE h.company_id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = @warehouse_id::bigint) AND h.status = 'ACTIVE' AND h.qty IS NOT NULL AND h.product_id = @product_id::bigint
+-- same order: two at the same time would wait for each other otherwise. With them those on whole lots and documents there.
+SELECT h.id FROM qms_holds h WHERE h.company_id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = @warehouse_id::bigint) AND h.status = 'ACTIVE'
+    AND (h.qty IS NOT NULL AND h.product_id = @product_id::bigint OR h.id IN (SELECT g.hold_id FROM held_goods(@warehouse_id::bigint, @product_id::bigint) g))
 ORDER BY h.id FOR UPDATE;
 
 -- name: PartsOnHold :many
--- The holds on a quantity of a product in a warehouse, the newest first, with what is there of the lot or without one.
-SELECT h.id, h.company_id, COALESCE(h.part_of, h.id)::bigint AS whole, h.qty::text AS quantity, COALESCE(h.lot_id, 0)::bigint AS lot_id,
+-- The holds on a quantity of a product in a warehouse, the newest first, with what is there of the lot or without one. whole is
+-- the one that remembers what is missing: a hold on a whole lot or document has no quantity, and its parts do so themselves.
+SELECT h.id, h.company_id, COALESCE((SELECT x.id FROM qms_holds x WHERE x.id = h.part_of AND x.qty IS NOT NULL), h.id)::bigint AS whole, h.qty::text AS quantity, COALESCE(h.lot_id, 0)::bigint AS lot_id,
     CASE WHEN h.lot_id IS NOT NULL THEN COALESCE((SELECT l.qty_on_hand FROM inventory_lots l WHERE l.id = h.lot_id), 0)
         ELSE GREATEST(COALESCE((SELECT s.qty FROM inventory_balances s WHERE s.product_id = h.product_id AND s.warehouse_id = h.warehouse_id), 0) - COALESCE((SELECT SUM(l.qty_on_hand) FROM inventory_lots l WHERE l.product_id = h.product_id AND l.warehouse_id = h.warehouse_id), 0), 0) END::numeric(14,4)::text AS there
 FROM qms_holds h WHERE h.company_id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = @warehouse_id::bigint) AND h.status = 'ACTIVE' AND h.qty > 0 AND h.product_id = @product_id::bigint AND h.warehouse_id = @warehouse_id::bigint
@@ -113,12 +115,26 @@ ORDER BY 5 DESC, h.warehouse_id = @warehouse_id::bigint DESC, h.id FOR UPDATE OF
 -- name: ChangeHold :exec
 UPDATE qms_holds SET qty = qty + NULLIF(@more::text, '')::numeric, counted_off = counted_off + NULLIF(@missing::text, '')::numeric WHERE id = @id AND company_id = @company_id AND status = 'ACTIVE';
 
+-- name: AlreadyOnHold :one
+-- Whether a hold on a whole lot or document means the goods of a lot, or without one, in a warehouse already. hold can be a part of it.
+SELECT EXISTS (SELECT 1 FROM qms_holds h JOIN qms_holds w ON w.id = COALESCE(h.part_of, h.id) AND w.qty IS NULL JOIN held_goods(@warehouse_id::bigint, h.product_id) g ON g.hold_id = w.id AND g.lot = @lot::text WHERE h.id = @hold::bigint AND h.company_id = @company_id) AS known;
+-- name: WholeOnHold :many
+-- The holds on whole lots and documents that keep goods of a product in a warehouse: which lots, and of what came without one
+-- how much, in ten-thousandths; 0 is all of the lot.
+SELECT h.id, h.company_id, g.lot::text AS lot, COALESCE(g.qty * 10000, 0)::bigint AS units FROM held_goods(@warehouse_id::bigint, @product_id::bigint) g JOIN qms_holds h ON h.id = g.hold_id WHERE h.qty IS NULL AND g.lot IS NOT NULL ORDER BY h.id, g.lot;
+-- name: LotNamed :one
+SELECT COALESCE((SELECT l.id FROM inventory_lots l WHERE l.product_id = @product_id AND l.warehouse_id = @warehouse_id AND l.lot_number = @lot), 0)::bigint AS id;
+-- name: FollowGoods :exec
+-- A part of a hold on a whole lot or document, for goods of it that are in another lot now.
+INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, created_by, product_id, warehouse_id, lot_id, qty, part_of)
+SELECT h.company_id, h.reference_module, h.reference_id, h.reason, h.created_by, @product_id::bigint, @warehouse_id::bigint, NULLIF(@lot_id::bigint, 0), NULLIF(@more::text, '')::numeric, h.id FROM qms_holds h WHERE h.id = @whole AND h.company_id = @company_id;
 -- name: AddToPart :execrows
-UPDATE qms_holds SET qty = qty + NULLIF(@more::text, '')::numeric WHERE part_of = @whole::bigint AND company_id = @company_id AND status = 'ACTIVE' AND warehouse_id = @warehouse_id::bigint AND COALESCE(lot_id, 0) = @lot_id::bigint;
+UPDATE qms_holds h SET qty = h.qty + NULLIF(@more::text, '')::numeric WHERE h.part_of = (SELECT COALESCE(x.part_of, x.id) FROM qms_holds x WHERE x.id = @whole::bigint AND x.company_id = @company_id) AND h.product_id = @product_id::bigint AND h.company_id = @company_id AND h.status = 'ACTIVE' AND h.warehouse_id = @warehouse_id::bigint AND COALESCE(h.lot_id, 0) = @lot_id::bigint;
 
 -- name: AddPart :exec
+-- Of the hold that part is of, if it is one itself.
 INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, created_by, product_id, warehouse_id, lot_id, qty, part_of)
-SELECT h.company_id, h.reference_module, h.reference_id, h.reason, h.created_by, h.product_id, @warehouse_id::bigint, NULLIF(@lot_id::bigint, 0), NULLIF(@more::text, '')::numeric, h.id FROM qms_holds h WHERE h.id = @whole AND h.company_id = @company_id;
+SELECT h.company_id, h.reference_module, h.reference_id, h.reason, h.created_by, h.product_id, @warehouse_id::bigint, NULLIF(@lot_id::bigint, 0), NULLIF(@more::text, '')::numeric, COALESCE(h.part_of, h.id) FROM qms_holds h WHERE h.id = @whole AND h.company_id = @company_id;
 
 -- name: CountedOffSince :one
 -- How many of the product counts and adjustments have taken off the books of a warehouse since an inspection was asked for.
@@ -139,7 +155,7 @@ SELECT i.id, COALESCE(i.hold_id, 0)::bigint AS hold_id FROM qms_inspections i WH
 -- name: OrderStopped :one
 -- The hold on an order that is there for more than an inspection of a step that nobody has made yet.
 SELECT h.id, h.reason FROM qms_holds h WHERE h.company_id = @company_id AND h.reference_module = 'WORK_ORDER' AND h.reference_id = @order_id::bigint AND h.status = 'ACTIVE'
-    AND NOT EXISTS (SELECT 1 FROM qms_inspections i WHERE i.hold_id = h.id AND i.company_id = h.company_id AND i.status IN ('PLANNED', 'IN_PROGRESS')) ORDER BY h.id LIMIT 1;
+    AND NOT EXISTS (SELECT 1 FROM qms_inspections i WHERE i.hold_id = COALESCE(h.part_of, h.id) AND i.company_id = h.company_id AND i.status IN ('PLANNED', 'IN_PROGRESS')) ORDER BY h.id LIMIT 1;
 
 -- name: SayWhyHeld :execrows
 -- Of the hold that waited for an inspection, with its parts. Nothing changes if somebody released it.
@@ -201,7 +217,7 @@ SELECT COALESCE(g.number, o.number, '')::text AS document, COALESCE(p.sku || ' â
 FROM qms_inspections i LEFT JOIN products p ON p.id = i.product_id LEFT JOIN units y ON y.id = p.unit_id LEFT JOIN warehouses w ON w.id = i.warehouse_id LEFT JOIN inventory_lots l ON l.id = i.lot_id
     LEFT JOIN grns g ON i.reference_module = 'GRN' AND g.id = i.reference_id AND g.company_id = i.company_id LEFT JOIN mrp_work_orders o ON i.reference_module = 'WORK_ORDER' AND o.id = i.reference_id AND o.company_id = i.company_id
     LEFT JOIN mrp_work_order_operations s ON s.id = i.operation_id AND s.company_id = i.company_id LEFT JOIN qms_inspection_plans n ON n.id = i.plan_id AND n.company_id = i.company_id
-    LEFT JOIN LATERAL (SELECT BOOL_OR(x.qty IS DISTINCT FROM 0) AS held, SUM(x.qty) AS qty, SUM(x.counted_off) AS missing FROM qms_holds x WHERE x.company_id = i.company_id AND x.status = 'ACTIVE' AND (x.id = i.hold_id OR x.part_of = i.hold_id)) h ON TRUE
+    LEFT JOIN LATERAL (SELECT BOOL_OR(x.qty IS DISTINCT FROM 0) AS held, SUM(x.qty) FILTER (WHERE i.quantity IS NOT NULL AND i.operation_id IS NULL) AS qty, SUM(x.counted_off) FILTER (WHERE i.quantity IS NOT NULL AND i.operation_id IS NULL) AS missing FROM qms_holds x WHERE x.company_id = i.company_id AND x.status = 'ACTIVE' AND (x.id = i.hold_id OR x.part_of = i.hold_id)) h ON TRUE
     LEFT JOIN users u ON u.id = i.inspector_id
 WHERE i.id = sqlc.arg(id) AND i.company_id = sqlc.arg(company_id);
 
