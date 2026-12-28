@@ -242,19 +242,20 @@ type Outdated struct {
 }
 
 // outdated are those of company $1 that period $2 has or that became so in it; or document $3, whatever its period. moved is
-// all that has changed the VAT of advances that a document speaks of. What a tax invoice says is what there was when it got
-// its number, or when somebody last said that it was replaced.
+// all that has changed the VAT of advances that a document speaks of. The tax invoice of an invoice says what there was when it
+// got its number, and that of an advance all of it, as the page asks for, whatever was paid back before. Once somebody has said
+// that it was replaced, it says what there was then.
 const outdated = `WITH moved AS (
 		SELECT 'AR_INVOICE' AS source_type,a.ar_invoice_id AS source_id,a.vat_base AS vat,a.created_at,'AR_ADVANCE_USE' AS change,a.id FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE p.company_id=$1 AND a.vat_base<>0
 		UNION ALL SELECT 'AR_ADVANCE',COALESCE(p.refunds_id,p.reverses_id,p.id),p.vat_base,p.created_at,'AR_ADVANCE',p.id FROM ar_payments p WHERE p.company_id=$1 AND p.vat_base<>0)
-	SELECT d.id,d.source_id,d.source_type='AR_ADVANCE',d.source_number,d.counterparty_name,d.issue_date::timestamptz,d.tax_number,COALESCE(MAX(m.vat),SUM(x.vat) FILTER (WHERE x.created_at<=w.at),0)::bigint,SUM(x.vat)::bigint
+	SELECT d.id,d.source_id,d.source_type='AR_ADVANCE',d.source_number,d.counterparty_name,d.issue_date::timestamptz,d.tax_number,COALESCE(MAX(m.vat),CASE d.source_type WHEN 'AR_ADVANCE' THEN ROUND(d.vat_amount) ELSE SUM(x.vat) FILTER (WHERE x.created_at<=w.at) END,0)::bigint,SUM(x.vat)::bigint
 	FROM moved x JOIN v_tax_document_status d ON d.company_id=$1 AND d.source_type=x.source_type AND d.source_id=x.source_id AND d.sign=1 AND d.status='ISSUED' AND d.tax_number IS NOT NULL
 		LEFT JOIN tax_documents o ON o.source_type=x.change AND o.source_id=x.id
-		CROSS JOIN LATERAL (SELECT COALESCE((SELECT n.entered_at FROM tax_document_numbers n WHERE n.tax_document_id=d.id),d.created_at) AS at) w
+		CROSS JOIN LATERAL (SELECT CASE d.source_type WHEN 'AR_ADVANCE' THEN '-infinity' ELSE COALESCE((SELECT n.entered_at FROM tax_document_numbers n WHERE n.tax_document_id=d.id),d.created_at) END AS at) w
 		LEFT JOIN LATERAL (SELECT r.vat,r.replaced_at FROM tax_invoice_replacements r WHERE r.tax_document_id=d.id AND r.replaced_at>=w.at ORDER BY r.id DESC LIMIT 1) m ON TRUE
 	WHERE $3::bigint=0 OR d.id=$3
-	GROUP BY d.id,d.source_id,d.source_type,d.source_number,d.counterparty_name,d.issue_date,d.tax_number,d.tax_period_id
-	HAVING COALESCE(MAX(m.vat),SUM(x.vat) FILTER (WHERE x.created_at<=w.at),0)<>SUM(x.vat) AND ($3<>0 OR d.tax_period_id=$2 OR COALESCE(BOOL_OR(o.tax_period_id=$2 AND x.created_at>COALESCE(m.replaced_at,w.at)),FALSE))
+	GROUP BY d.id,d.source_id,d.source_type,d.source_number,d.counterparty_name,d.issue_date,d.tax_number,d.tax_period_id,d.vat_amount
+	HAVING COALESCE(MAX(m.vat),CASE d.source_type WHEN 'AR_ADVANCE' THEN ROUND(d.vat_amount) ELSE SUM(x.vat) FILTER (WHERE x.created_at<=w.at) END,0)<>SUM(x.vat) AND ($3<>0 OR d.tax_period_id=$2 OR COALESCE(BOOL_OR(o.tax_period_id=$2 AND x.created_at>COALESCE(m.replaced_at,w.at)),FALSE))
 	ORDER BY d.issue_date,d.id LIMIT 200`
 
 func outdatedOf(ctx context.Context, db rowsOrRow, companyID, periodID, documentID int64) ([]Outdated, error) {

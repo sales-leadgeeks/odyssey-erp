@@ -72,7 +72,7 @@ an advance to a supplier the number of their tax invoice is needed. The books ha
   that was reversed in the same tax period, before it had a number, needs none.
 - A tax invoice says what of it an advance has had. So plan an advance with VAT on the draft: once the tax invoice of a customer's
   invoice has its number, or is in a file for Coretax, such an advance is refused, and a use cannot be taken back: void the
-  invoice, or withdraw a file that has no numbers yet. The same holds if the tax record of the invoice was cancelled by hand.
+  invoice, write a credit note if its tax period is locked, or withdraw a file that has no numbers yet. The same holds if the tax record of the invoice was cancelled by hand.
 - **To be replaced.** A credit note, a refund and the reversal of an advance are still possible after the number. `/tax/coretax`
   then lists the invoice, or the advance itself, as one whose tax invoice has to be replaced or cancelled in Coretax. Somebody
   marks it when that is done, also in a locked period; who and when is in the audit. A later change lists it again.

@@ -359,7 +359,7 @@ func TestAVoidFreesTheAdvances(t *testing.T) {
 		advance, invoice := v.inJuly(s)
 		if s.name == "ar" {
 			v.numbers(advance, invoice)
-			v.refuses(v.carla, advance+"/invoices/"+idOf(invoice)+"/release", url.Values{"note": {"x"}}, "Void the invoice, and the advance is free again")
+			v.refuses(v.carla, advance+"/invoices/"+idOf(invoice)+"/release", url.Values{"note": {"x"}}, "if its tax period is locked, write a credit note")
 		}
 		v.read(v.carla)
 		require.Contains(t, v.page(v.carla, invoice, http.StatusOK), button(invoice), "although it is paid")
@@ -456,6 +456,56 @@ func TestATaxInvoiceIsMarkedAsReplaced(t *testing.T) {
 				v.does(v.carla, one, url.Values{"now": {"0"}})
 			}
 			require.Empty(t, listed(today))
+		})
+	}
+}
+
+// TestTheTaxInvoiceOfAnAdvanceSaysAllOfIt: it is asked for with the whole advance, so what was paid back or reversed before it
+// had its number makes it say too much.
+func TestTheTaxInvoiceOfAnAdvanceSaysAllOfIt(t *testing.T) {
+	for name, coretax := range map[string]bool{"Coretax gives the numbers": true, "a range of our own": false} {
+		t.Run(name, func(t *testing.T) {
+			v := newVATSuite(newHTTPSuite(t))
+			ar := bothSides[0]
+			v.exec(`UPDATE company_tax_identities SET coretax_numbers=$2 WHERE company_id=$1`, v.company, coretax)
+			v.does(v.anna, "/accounting/advances", url.Values{"revalued": {"no"}, "customer_vat_from": {"2025-01-01"}, "supplier_vat_from": {""}})
+			v.exec(`UPDATE customers SET tax_id='' WHERE company_id=$1`, v.company) // the tax records are written last
+			half := v.records(ar, v.advance(ar, "2220000", "", "vat_rate", fmt.Sprint(v.rate)))
+			v.does(v.carla, half+"/refund", url.Values{"amount": {"1110000"}, "day": {v.today}, "note": {"x"}})
+			gone := v.records(ar, v.advance(ar, "3330000", "", "vat_rate", fmt.Sprint(v.rate), "day", "2025-07-10"))
+			v.does(v.carla, "/finance/ar/payment-reversals/"+idOf(gone), url.Values{"day": {v.today}, "reason": {"x"}})
+			v.exec(`UPDATE customers SET tax_id='0123456789012345' WHERE company_id=$1`, v.company)
+			v.exec(`UPDATE tax_capture_outbox SET available_at=NOW() WHERE completed_at IS NULL`)
+			v.recorded(ar)
+			today := v.id(`SELECT t.id FROM tax_periods t JOIN accounting_periods p ON p.id=t.accounting_period_id WHERE t.company_id=$1 AND p.end_date>=CURRENT_DATE`, v.company)
+			if coretax {
+				theirs := "04" + v.suffix[len(v.suffix)-14:]
+				for i, one := range []struct {
+					advance string
+					period  int64
+				}{{half, today}, {gone, v.july()}} {
+					v.does(v.carla, "/tax/coretax/numbers", url.Values{"period_id": {fmt.Sprint(one.period)}, "numbers": {fmt.Sprintf("%s %s%d", v.text(`SELECT number FROM ar_payments WHERE id=$1::bigint`, idOf(one.advance)), theirs, i)}})
+				}
+			}
+			row := func(period int64, advance string) string {
+				v.read(v.carla)
+				page := v.page(v.carla, fmt.Sprintf("/tax/coretax?period_id=%d", period), http.StatusOK)
+				_, page, _ = strings.Cut(page, "Tax invoices to be replaced")
+				_, page, _ = strings.Cut(page, `<a href="`+advance+`">`)
+				page, _, _ = strings.Cut(page, "</tr>")
+				return page
+			}
+			for _, c := range []struct {
+				advance, said, now string
+				periods            []int64
+			}{{half, "Rp 220.000,00", "110000", []int64{today}}, {gone, "Rp 330.000,00", "0", []int64{today, v.july()}}} {
+				for _, period := range c.periods {
+					require.Contains(t, row(period, c.advance), c.said)
+					require.Contains(t, row(period, c.advance), `name="now" value="`+c.now+`"`)
+				}
+				v.does(v.carla, "/tax/coretax/documents/"+v.text(`SELECT id::text FROM tax_documents WHERE source_type='AR_ADVANCE' AND source_id=$1::bigint`, idOf(c.advance))+"/replaced", url.Values{"now": {c.now}})
+				require.Empty(t, row(c.periods[0], c.advance))
+			}
 		})
 	}
 }
