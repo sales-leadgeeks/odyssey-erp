@@ -41,7 +41,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Money that a customer pays before an invoice, or that a supplier gets before theirs, can be recorded as an advance on an account
   of its own, `/finance/ar/advances` and `/finance/ap/advances` (`full` and `v0.11-finance`, migration `000305`). First choose the
   accounts `ar.advance` and `ap.advance`. The new right `finance.ap.advance`, to pay suppliers in advance, goes to the
-  administrator role only; give it to others yourself. Unused money of ordinary payments stays where it is. See
+  administrator role only; give it to others yourself. Unused money of ordinary payments stays where it is. Advances have no
+  VAT until a company chooses a day at `/accounting/advances` (migration `000306`). See
   [Advances](guides/advances.md).
 - Money of a payment in a foreign currency that was paid back, and that came again after an invoice had used some of it, could
   leave a cent on the account of receivables or payables. That cent is an exchange difference now.

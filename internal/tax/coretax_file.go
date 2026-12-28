@@ -60,6 +60,7 @@ type CoretaxInvoice struct {
 	Rate                                        string // of the tax code that its record has
 	SellerNPWP, SellerNITKU                     string
 	FileID                                      int64
+	Advances                                    Money // VAT of advances that it has used, which had tax invoices of their own
 	Lines                                       []CoretaxLine
 	Problems                                    []string
 	Notes                                       []string // what somebody should look at, and may be right
@@ -100,6 +101,9 @@ func (i *CoretaxInvoice) written(rate fx.Decimal) cxInvoice {
 		BuyerDocument: i.BuyerKind, BuyerCountry: i.Country, BuyerName: strings.TrimSpace(i.Customer), BuyerAdress: strings.Join(strings.Fields(i.Address), " "), BuyerEmail: strings.TrimSpace(i.Email), BuyerIDTKU: i.BuyerNITKU}
 	if len(i.SellerNPWP) != 16 {
 		misses("NPWP perusahaan harus 16 angka", "The tax number of the company has to have 16 digits")
+	}
+	if i.Advances != 0 {
+		misses(fmt.Sprintf("Memakai uang muka dengan PPN %d; buat faktur pajak pelunasannya langsung di Coretax", i.Advances), fmt.Sprintf("It uses advances with VAT of %d; enter its tax invoice for the rest in Coretax itself", i.Advances))
 	}
 	if !slices.Contains(TransactionCodes, i.Code) {
 		misses("Kode transaksi "+i.Code+" dibuat langsung di Coretax", "Transaction code "+i.Code+" is entered in Coretax itself")

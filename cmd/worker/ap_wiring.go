@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"hash/crc32"
@@ -13,6 +14,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	closepkg "github.com/odyssey-erp/odyssey-erp/internal/close"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/online"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/reversals"
 	"github.com/odyssey-erp/odyssey-erp/internal/integration"
@@ -35,6 +37,14 @@ func newWorkerAPStack(pool *pgxpool.Pool, taxService ap.TaxServicePort, fxResolv
 		return nil, nil, err
 	}
 	apService.SetAuditLogger(auditLogger)
+	// An invoice that matches uses the advances that somebody has planned for it, like one that is posted by hand.
+	withholder, ok := taxService.(credits.Withholder)
+	if !ok {
+		return nil, nil, errors.New("worker: tax service cannot withhold when an advance is used")
+	}
+	unused := credits.NewService(pool, hooks, nil)
+	unused.KeepBack(withholder)
+	apService.UseAdvances(credits.Planner{Service: unused, Side: credits.Payable})
 	return apService, ap.NewOrchestrator(ap.NewMatchingService(apRepo), ap.NewExceptionService(apRepo), apService, apRepo), nil
 }
 

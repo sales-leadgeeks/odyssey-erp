@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
 	acctshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
@@ -34,6 +35,12 @@ var (
 	ErrCurrency   = errors.New("credits: currency of the advance")
 	ErrDirection  = errors.New("credits: row of the statement goes the other way")
 	ErrNotUsed    = errors.New("credits: advance is not used for the invoice")
+	ErrVATChoice  = errors.New("credits: VAT of the advance is not chosen")
+	ErrVATOff     = errors.New("credits: advances of the company have no VAT")
+	ErrVATBooks   = errors.New("credits: VAT needs books in rupiah and an account")
+	ErrTaxNumber  = errors.New("credits: number of the tax invoice of the supplier")
+	ErrPlan       = errors.New("credits: advance cannot be planned for the invoice")
+	ErrPlanned    = errors.New("credits: planned advance cannot be used")
 )
 
 func init() {
@@ -46,6 +53,12 @@ func init() {
 		ErrAdvanceDay: "Tanggal uang muka tidak boleh sesudah hari ini / The day of an advance cannot be after today",
 		ErrCurrency:   "Pilih mata uang yang dikenal, dan yang sama dengan rekening banknya / Choose a currency that is known, and the same as that of the bank account",
 		ErrDirection:  "Uang masuk adalah uang muka pelanggan, uang keluar uang muka kepada pemasok / Money that came in is an advance of a customer, money that went out one to a supplier",
+		ErrVATChoice:  "Pilih tarif PPN uang muka ini, atau tanpa PPN / Choose the VAT rate of this advance, or no VAT",
+		ErrVATOff:     "Perusahaan tidak mencatat PPN atas uang muka pada tanggal itu; lihat Pilihan di daftar uang muka / The company records no VAT on advances of that day; see Choices in the list of advances",
+		ErrVATBooks:   "PPN atas uang muka memerlukan pembukuan dalam rupiah dan akun PPN di Pemetaan akun / VAT on advances needs books in rupiah and the account for VAT under Account mappings",
+		ErrTaxNumber:  "Isi nomor faktur pajak dari pemasok / Enter the number of the tax invoice of the supplier",
+		ErrPlan:       "Uang muka hanya dapat direncanakan untuk draf faktur dari pihak dan mata uang yang sama / An advance can only be planned for an invoice in draft of the same party and currency",
+		ErrPlanned:    "Uang muka yang direncanakan untuk faktur ini tidak dapat dipakai lagi seperti itu: sisanya, sisa faktur, atau PPN-nya kurang. Ubah rencananya pada halaman faktur, lalu posting lagi / An advance that was planned for this invoice cannot be used like that any more: too little is left of it, of the invoice, or of its VAT. Change the plan on the page of the invoice, and post again",
 		ErrNotUsed:    "Uang muka ini tidak dipakai untuk faktur itu / This advance is not used for that invoice",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
@@ -58,6 +71,8 @@ type Advance struct {
 	Currency, Amount                string // empty currency: that of the company
 	Day                             time.Time
 	Method, Note                    string
+	VATRate                         string    // the id of a rate, "0" for none, empty if nobody has chosen
+	TaxNumber                       string    // of the tax invoice that a supplier gave
 	Statement                       uuid.UUID // the row that says so, which has the bank account, day and amount
 }
 
@@ -202,6 +217,15 @@ func (s *Service) Record(ctx context.Context, side Side, companyID, actorID int6
 	if amount.Cmp(tooLarge) >= 0 || worth.Cmp(tooLarge) >= 0 {
 		return 0, ErrTooLarge
 	}
+	taxed, err := s.vatFor(ctx, side, companyID, base, in, amount, quote.Rate)
+	if err != nil {
+		return 0, err
+	}
+	if in.TaxNumber = strings.TrimSpace(in.TaxNumber); taxed.Base.IsZero() {
+		in.TaxNumber = ""
+	} else if side == Payable && in.TaxNumber == "" {
+		return 0, ErrTaxNumber
+	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := shared.FirstTime(ctx, tx); err != nil {
 			return err
@@ -217,12 +241,12 @@ func (s *Service) Record(ctx context.Context, side Side, companyID, actorID int6
 			}
 		}
 		party := `SELECT 1 FROM customers WHERE id=$1 AND company_id=$2 AND is_active FOR KEY SHARE`
-		series, query := shared.CustomerAdvanceNumbers, `INSERT INTO ar_payments(number,customer_id,company_id,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id,advance_account_id,sales_order_id)
-			VALUES($1,$2,$3,$4::numeric,$4::numeric,$5::numeric,$6::date,$7,$8,$9,$10,$11,$12::numeric,$13::date,$14,NOW(),NULLIF($15::bigint,0),$16,NULLIF($17::bigint,0)) RETURNING id`
+		series, query := shared.CustomerAdvanceNumbers, `INSERT INTO ar_payments(number,customer_id,company_id,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id,advance_account_id,sales_order_id,vat,vat_base,vat_account_id)
+			VALUES($1,$2,$3,$4::numeric,$4::numeric,$5::numeric,$6::date,$7,$8,$9,$10,$11,$12::numeric,$13::date,$14,NOW(),NULLIF($15::bigint,0),$16,NULLIF($17::bigint,0),$18::numeric,$19::numeric,NULLIF($20::bigint,0)) RETURNING id`
 		if side == Payable {
 			party = `SELECT 1 FROM suppliers WHERE id=$1 AND (company_id=$2 OR company_id IS NULL) AND is_active FOR KEY SHARE`
-			series, query = shared.SupplierAdvanceNumbers, `INSERT INTO ap_payments(number,supplier_id,company_id,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id,advance_account_id,purchase_order_id)
-			VALUES($1,$2,$3,$4::numeric,$4::numeric,$5::numeric,$6::date,$7,$8,$9,$10,$11,$12::numeric,$13::date,$14,NOW(),NULLIF($15::bigint,0),$16,NULLIF($17::bigint,0)) RETURNING id`
+			series, query = shared.SupplierAdvanceNumbers, `INSERT INTO ap_payments(number,supplier_id,company_id,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id,advance_account_id,purchase_order_id,vat,vat_base,vat_account_id,tax_number)
+			VALUES($1,$2,$3,$4::numeric,$4::numeric,$5::numeric,$6::date,$7,$8,$9,$10,$11,$12::numeric,$13::date,$14,NOW(),NULLIF($15::bigint,0),$16,NULLIF($17::bigint,0),$18::numeric,$19::numeric,NULLIF($20::bigint,0),$21) RETURNING id`
 		}
 		if found, err := tx.Exec(ctx, party, in.PartyID, companyID); err != nil {
 			return err
@@ -233,12 +257,34 @@ func (s *Service) Record(ctx context.Context, side Side, companyID, actorID int6
 		if err != nil {
 			return err
 		}
+		if err := s.taxMonth(ctx, tx, companyID, in.Day, taxed); err != nil {
+			return err
+		}
+		var vatAccount int64
+		if !taxed.Base.IsZero() {
+			module, key := "AR", "ar.invoice.tax"
+			if side == Payable {
+				module, key = "AP", "ap.invoice.tax_input"
+			}
+			mapping, err := mappings.NewRepository(tx).Get(ctx, companyID, module, key)
+			if errors.Is(err, acctshared.ErrMappingNotFound) {
+				return ErrVATBooks
+			}
+			if err != nil {
+				return err
+			}
+			vatAccount = mapping.AccountID
+		}
 		number, err := shared.NextDocumentNumber(ctx, tx, series, companyID, in.Day)
 		if err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, query, number, in.PartyID, companyID, amount.String(), worth.String(), in.Day.Format(time.DateOnly), in.Method, strings.TrimSpace(in.Note), actorID, in.Currency, base,
-			quote.Rate.String(), quote.RateDate.Format(time.DateOnly), quote.Source, in.BankAccountID, account, in.OrderID).Scan(&id); err != nil {
+		values := []any{number, in.PartyID, companyID, amount.String(), worth.String(), in.Day.Format(time.DateOnly), in.Method, strings.TrimSpace(in.Note), actorID, in.Currency, base,
+			quote.Rate.String(), quote.RateDate.Format(time.DateOnly), quote.Source, in.BankAccountID, account, in.OrderID, taxed.Amount.String(), taxed.Base.String(), vatAccount}
+		if side == Payable {
+			values = append(values, in.TaxNumber)
+		}
+		if err := tx.QueryRow(ctx, query, values...).Scan(&id); err != nil {
 			return err
 		}
 		if err := s.ledger.PostAdvanceTx(ctx, tx, string(side), id, number, worth, in.Day, actorID); err != nil {
@@ -249,7 +295,7 @@ func (s *Service) Record(ctx context.Context, side Side, companyID, actorID int6
 				return err
 			}
 		}
-		return audit(ctx, tx, side, companyID, actorID, "record", id, map[string]any{"payment": number, "advance": true, "party_id": in.PartyID, "order_id": in.OrderID, "amount": amount.String(), "currency": in.Currency, "fx_rate": quote.Rate.String(), "bank_row": in.Statement.String()})
+		return audit(ctx, tx, side, companyID, actorID, "record", id, map[string]any{"payment": number, "advance": true, "party_id": in.PartyID, "order_id": in.OrderID, "amount": amount.String(), "currency": in.Currency, "fx_rate": quote.Rate.String(), "vat": taxed.Base.String(), "vat_rate_id": in.VATRate, "bank_row": in.Statement.String()})
 	})
 	return id, err
 }
@@ -261,39 +307,61 @@ func (s *Service) Release(ctx context.Context, side Side, companyID, actorID, id
 		return ErrReason
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		mover := Mover{Side: side, Ledger: s.ledger, Tax: s.tax}
+		mover := Mover{Side: side}
 		if _, err := tx.Exec(ctx, mover.sql(`SELECT 1 FROM {ar}_invoices WHERE id=$1 AND company_id=$2 FOR UPDATE`), invoiceID, companyID); err != nil {
 			return err
 		}
-		credit, _, err := free(ctx, tx, side, companyID, id)
-		if err != nil {
+		var vatted bool
+		if err := tx.QueryRow(ctx, mover.sql(`SELECT COALESCE(SUM(a.vat_base),0)<>0 FROM {ar}_payment_allocations a JOIN {ar}_payments p ON p.id=a.{ar}_payment_id WHERE p.id=$1 AND p.company_id=$2 AND a.{ar}_invoice_id=$3`), id, companyID, invoiceID).Scan(&vatted); err != nil {
 			return err
 		}
-		if !credit.Advance {
-			return ErrNotFound
-		}
-		var number, text string
-		err = tx.QueryRow(ctx, mover.sql(`SELECT i.number,SUM(a.amount)::text FROM {ar}_payment_allocations a JOIN {ar}_invoices i ON i.id=a.{ar}_invoice_id WHERE a.{ar}_payment_id=$1 AND i.id=$2 GROUP BY i.id HAVING SUM(a.amount)>0`), id, invoiceID).Scan(&number, &text)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotUsed
-		}
-		if err != nil {
-			return err
-		}
-		used, err := fx.ParseDecimal(text)
-		if err != nil {
-			return err
-		}
-		if err := mover.off(ctx, tx, id, invoiceID, used, used, actorID); err != nil {
-			return err
-		}
-		if side == Payable { // receivables have a trigger for it
-			if _, err := tx.Exec(ctx, `UPDATE ap_invoices i SET status='POSTED',updated_at=NOW() WHERE i.id=$1 AND i.status='PAID' AND (SELECT b.balance FROM invoice_balances b WHERE b.side='ap' AND b.id=i.id)>0`, invoiceID); err != nil {
+		if vatted {
+			if err := unwritten(ctx, tx, side, companyID, invoiceID, ErrWritten); err != nil {
 				return err
 			}
 		}
-		return audit(ctx, tx, side, companyID, actorID, "release", id, map[string]any{"payment": credit.Number, "invoice": number, "amount": used.Round(2).String(), "note": note})
+		return s.release(ctx, tx, side, companyID, actorID, id, invoiceID, note)
 	})
+}
+
+// release is Release in a transaction that has locked the invoice, whatever its tax invoice says.
+func (s *Service) release(ctx context.Context, tx pgx.Tx, side Side, companyID, actorID, id, invoiceID int64, note string) error {
+	credit, _, err := free(ctx, tx, side, companyID, id)
+	if err != nil {
+		return err
+	}
+	if !credit.Advance {
+		return ErrNotFound
+	}
+	mover := Mover{Side: side, Ledger: s.ledger, Tax: s.tax}
+	var number, text string
+	err = tx.QueryRow(ctx, mover.sql(`SELECT i.number,SUM(a.amount)::text FROM {ar}_payment_allocations a JOIN {ar}_invoices i ON i.id=a.{ar}_invoice_id WHERE a.{ar}_payment_id=$1 AND i.id=$2 GROUP BY i.id HAVING SUM(a.amount)>0`), id, invoiceID).Scan(&number, &text)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotUsed
+	}
+	if err != nil {
+		return err
+	}
+	used, err := fx.ParseDecimal(text)
+	if err != nil {
+		return err
+	}
+	if err := mover.off(ctx, tx, id, invoiceID, used, used, actorID); err != nil {
+		return err
+	}
+	if side == Payable { // receivables have a trigger for it
+		if _, err := tx.Exec(ctx, `UPDATE ap_invoices i SET status='POSTED',updated_at=NOW() WHERE i.id=$1 AND i.status='PAID' AND (SELECT b.balance FROM invoice_balances b WHERE b.side='ap' AND b.id=i.id)>0`, invoiceID); err != nil {
+			return err
+		}
+	}
+	return audit(ctx, tx, side, companyID, actorID, "release", id, map[string]any{"payment": credit.Number, "invoice": number, "amount": used.Round(2).String(), "note": note})
+}
+
+// OnlyAdvances says whether advances alone, and tax that was withheld, have settled an invoice, so that it can be voided.
+func (s *Service) OnlyAdvances(ctx context.Context, side Side, companyID, invoiceID int64) (only bool, err error) {
+	err = s.pool.QueryRow(ctx, Mover{Side: side}.sql(`SELECT COALESCE((SELECT i.status='PAID' AND i.opening_id IS NULL AND i.total<=(SELECT COALESCE(SUM(a.amount),0) FROM {ar}_payment_allocations a JOIN {ar}_payments p ON p.id=a.{ar}_payment_id WHERE a.{ar}_invoice_id=i.id AND (p.advance_account_id IS NOT NULL OR p.amount=0))
+		FROM {ar}_invoices i WHERE i.id=$1 AND i.company_id=$2),FALSE)`), invoiceID, companyID).Scan(&only)
+	return only, err
 }
 
 // Advances returns the advances of a company that were not reversed, those that are not used up first, at most 500.
@@ -345,7 +413,7 @@ func (s *Service) Balances(ctx context.Context, side Side, companyID int64, day 
 	} else if !errors.Is(err, acctshared.ErrMappingNotFound) {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `WITH mine AS (SELECT u.advance_account_id AS id,SUM(ROUND(u.amount*u.rate,2)) AS amount FROM unused_money($3::date) u WHERE u.side=$1 AND u.company_id=$2 AND u.advance_account_id IS NOT NULL GROUP BY 1),
+	rows, err := s.pool.Query(ctx, `WITH mine AS (SELECT u.advance_account_id AS id,SUM(ROUND(u.amount*u.rate,2)-u.vat_base) AS amount FROM unused_money($3::date) u WHERE u.side=$1 AND u.company_id=$2 AND u.advance_account_id IS NOT NULL GROUP BY 1),
 			places AS (SELECT id FROM mine UNION SELECT $4::bigint WHERE $4::bigint<>0),
 			books AS (SELECT l.account_id AS id,SUM(CASE $1 WHEN 'ar' THEN l.credit-l.debit ELSE l.debit-l.credit END) AS amount FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE e.company_id=$2 AND e.status='POSTED' AND e.date<=$3::date AND l.account_id IN (SELECT id FROM places) GROUP BY 1)
 		SELECT a.code||' '||a.name,COALESCE(m.amount,0)::numeric(18,2)::text,COALESCE(b.amount,0)::numeric(18,2)::text,(COALESCE(b.amount,0)-COALESCE(m.amount,0))::numeric(18,2)::text
@@ -359,21 +427,107 @@ func (s *Service) Balances(ctx context.Context, side Side, companyID int64, day 
 // Settings are what the accountant of a company chooses about advances.
 type Settings struct {
 	Revalued bool // at the end of a month, like money that is open
+	// From which day an advance of a customer or to a supplier has VAT of its own; nil for never.
+	CustomerVAT, SupplierVAT *time.Time
+}
+
+// vatted reports whether advances of a side have VAT on a day.
+func (s Settings) vatted(side Side, day time.Time) bool {
+	from := s.CustomerVAT
+	if side == Payable {
+		from = s.SupplierVAT
+	}
+	return from != nil && from.Format(time.DateOnly) <= day.Format(time.DateOnly)
+}
+
+// VATRate is one that an advance can have on a day.
+type VATRate struct {
+	ID      int64
+	Name    string
+	Percent string // of the amount without it
+}
+
+// VATRates returns the reviewed rates of a day. None is in the program.
+func (s *Service) VATRates(ctx context.Context, day time.Time) ([]VATRate, error) {
+	rows, err := s.pool.Query(ctx, vatRates+` ORDER BY v.luxury_only,v.rate_bps DESC,v.id`, day.Format(time.DateOnly))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[VATRate])
+}
+
+const vatRates = `SELECT v.id,v.name,TRIM_SCALE(v.rate_bps::numeric*v.dpp_numerator/v.dpp_denominator/100)::text FROM tax_vat_rates v JOIN tax_rule_versions r ON r.id=v.rule_version_id
+	WHERE r.reviewed_at IS NOT NULL AND r.effective_from<=$1::date AND (r.effective_to IS NULL OR r.effective_to>=$1::date) AND v.rate_bps>0`
+
+// vatFor returns what of an amount is VAT: it is included, and in rupiah it is whole.
+func (s *Service) vatFor(ctx context.Context, side Side, companyID int64, base string, in Advance, amount, rate fx.Decimal) (vat, error) {
+	set, err := s.Settings(ctx, companyID)
+	if err != nil {
+		return vat{}, err
+	}
+	chosen, _ := strconv.ParseInt(in.VATRate, 10, 64)
+	switch {
+	case !set.vatted(side, in.Day) && chosen != 0:
+		return vat{}, ErrVATOff
+	case !set.vatted(side, in.Day):
+		return vat{}, nil
+	case in.VATRate == "":
+		return vat{}, ErrVATChoice
+	case chosen == 0:
+		return vat{}, nil
+	case base != "IDR":
+		return vat{}, ErrVATBooks
+	}
+	var share string // of the amount with it
+	err = s.pool.QueryRow(ctx, `SELECT (v.rate_bps::numeric*v.dpp_numerator/(v.rate_bps::numeric*v.dpp_numerator+10000*v.dpp_denominator))::text FROM tax_vat_rates v JOIN tax_rule_versions r ON r.id=v.rule_version_id
+		WHERE v.id=$2 AND r.reviewed_at IS NOT NULL AND r.effective_from<=$1::date AND (r.effective_to IS NULL OR r.effective_to>=$1::date) AND v.rate_bps>0`, in.Day.Format(time.DateOnly), chosen).Scan(&share)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return vat{}, ErrVATChoice
+	}
+	if err != nil {
+		return vat{}, err
+	}
+	part, err := fx.ParseDecimal(share)
+	if err != nil {
+		return vat{}, err
+	}
+	taxed := vat{Amount: amount.Mul(part).Round(placesOf(in.Currency)), Base: amount.Mul(rate).Mul(part).Round(0)}
+	if taxed.Base.IsZero() { // less than a rupiah
+		return vat{}, nil
+	}
+	return taxed, nil
 }
 
 // Settings returns them.
 func (s *Service) Settings(ctx context.Context, companyID int64) (set Settings, err error) {
-	revalued, err := sqlc.New(s.pool).AdvancesRevalued(ctx, companyID)
-	return Settings{Revalued: revalued}, err
+	row, err := sqlc.New(s.pool).AdvanceSettings(ctx, companyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Settings{}, nil
+	}
+	day := func(d pgtype.Date) *time.Time {
+		if !d.Valid {
+			return nil
+		}
+		return &d.Time
+	}
+	return Settings{Revalued: row.Revalued, CustomerVAT: day(row.CustomerVatFrom), SupplierVAT: day(row.SupplierVatFrom)}, err
 }
 
 // SetSettings stores them.
 func (s *Service) SetSettings(ctx context.Context, companyID, actorID int64, set Settings) error {
+	day := func(d *time.Time) (stored pgtype.Date, said string) {
+		if d == nil {
+			return stored, "never"
+		}
+		return pgtype.Date{Time: *d, Valid: true}, d.Format(time.DateOnly)
+	}
+	customers, customersFrom := day(set.CustomerVAT)
+	suppliers, suppliersFrom := day(set.SupplierVAT)
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := sqlc.New(tx).SetAdvancesRevalued(ctx, sqlc.SetAdvancesRevaluedParams{CompanyID: companyID, Revalued: set.Revalued, ChangedBy: actorID}); err != nil {
+		if err := sqlc.New(tx).SetAdvanceSettings(ctx, sqlc.SetAdvanceSettingsParams{CompanyID: companyID, Revalued: set.Revalued, CustomerVatFrom: customers, SupplierVatFrom: suppliers, ChangedBy: actorID}); err != nil {
 			return err
 		}
-		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "advance_settings.change", Entity: "company", EntityID: strconv.FormatInt(companyID, 10), Meta: map[string]any{"revalued": set.Revalued}})
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "advance_settings.change", Entity: "company", EntityID: strconv.FormatInt(companyID, 10), Meta: map[string]any{"revalued": set.Revalued, "customer_vat_from": customersFrom, "supplier_vat_from": suppliersFrom}})
 	})
 }
 
@@ -381,8 +535,10 @@ func (s *Service) SetSettings(ctx context.Context, companyID, actorID int64, set
 type Shown struct {
 	Path      string // of the pages of advances
 	Advances  []Credit
+	Plans     []Plan // of an invoice in draft
 	InvoiceID int64  // or zero for an order
 	Draft     bool   // the invoice cannot use any yet
 	Uses      bool   // the viewer may use them
+	Settled   bool   // the invoice is paid with advances alone, and can be voided
 	New       string // where the viewer records one for the order
 }

@@ -625,6 +625,8 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		creditsService.KeepBack(taxService)
 		creditsService.TakeFrom(bankingService)
 		creditsHandler = credits.NewHandler(logger, creditsService, templates, rbacMiddleware)
+		arService.UseAdvances(credits.Planner{Service: creditsService, Side: credits.Receivable})
+		apService.UseAdvances(credits.Planner{Service: creditsService, Side: credits.Payable})
 		arHandler.ShowAdvances(creditsHandler.ForInvoice(credits.Receivable))
 		apHandler.ShowAdvances(creditsHandler.ForInvoice(credits.Payable))
 		bankingHandler.OfferAdvances(creditsHandler.Records)

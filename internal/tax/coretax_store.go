@@ -66,26 +66,29 @@ type rowsOrRow interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-// waitsForNumber are the documents of invoices that need a tax invoice. One without VAT has none, unless its code is 07
-// or 08; those are entered in Coretax, and their numbers can be entered here.
-const waitsForNumber = `d.source_type='AR_INVOICE' AND d.status='ISSUED' AND d.tax_number IS NULL AND ROUND(d.vat_amount)<>0`
+// waitsForNumber are the documents of invoices and advances that need a tax invoice. One without VAT has none, unless its code
+// is 07 or 08; those are entered in Coretax, and their numbers can be entered here. An advance that was reversed in the same
+// tax period was a mistake, and there was no money to write a tax invoice for.
+const waitsForNumber = `(d.source_type='AR_INVOICE' OR d.source_type='AR_ADVANCE' AND d.sign=1) AND d.status='ISSUED' AND d.tax_number IS NULL AND ROUND(d.vat_amount)<>0
+	AND NOT (d.source_type='AR_ADVANCE' AND EXISTS (SELECT 1 FROM ar_payments b JOIN tax_documents o ON o.source_type='AR_ADVANCE' AND o.source_id=b.id AND o.tax_period_id=d.tax_period_id WHERE b.reverses_id=d.source_id AND b.company_id=d.company_id))`
 
 // openInvoices reads output invoices of a tax period that wait for a number, with what a file says about them. Those
 // in a file already are left out if unwritten is set.
 func openInvoices(ctx context.Context, db rowsOrRow, companyID, periodID int64, rate fx.Decimal, unwritten bool, limit int) ([]CoretaxInvoice, []cxInvoice, error) {
 	rows, err := db.Query(ctx, `SELECT d.id,i.id,c.id,d.source_number,d.counterparty_name,d.issue_date::timestamptz,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,COALESCE(t.transaction_code,e.transaction_code),t.transaction_code IS NULL,COALESCE(t.description,''),COALESCE(t.service,FALSE),
 			COALESCE(b.identity_kind,''),COALESCE(b.identity_number,''),COALESCE(b.nitku,''),COALESCE(b.country,''),d.counterparty_tax_id,CONCAT_WS(' ',c.address_line1,c.address_line2,c.city,c.state,c.postal_code),COALESCE(c.email,''),
-			COALESCE(CASE WHEN i.currency='IDR' THEN 1 ELSE i.base_amount/NULLIF(i.total,0) END,0)::text,CASE WHEN i.currency='IDR' THEN '' ELSE i.tax_amount::text END,e.npwp,e.nitku,COALESCE(f.file_id,0),COALESCE((SELECT (v.rate_bps::numeric/100)::text FROM tax_codes k JOIN tax_vat_rates v ON v.id=k.vat_rate_id WHERE k.id=d.tax_code_id),'')
+			COALESCE(CASE WHEN i.currency='IDR' THEN 1 ELSE i.base_amount/NULLIF(i.total,0) END,0)::text,CASE WHEN i.currency='IDR' THEN '' ELSE i.tax_amount::text END,e.npwp,e.nitku,COALESCE(f.file_id,0),COALESCE((SELECT (v.rate_bps::numeric/100)::text FROM tax_codes k JOIN tax_vat_rates v ON v.id=k.vat_rate_id WHERE k.id=d.tax_code_id),''),COALESCE(u.vat,0)
 		FROM v_tax_document_status d JOIN ar_invoices i ON i.id=d.source_id JOIN customers c ON c.id=i.customer_id
 			JOIN LATERAL (SELECT npwp,nitku,transaction_code FROM company_tax_identities WHERE company_id=$1 AND effective_from<=d.issue_date AND (effective_to IS NULL OR effective_to>=d.issue_date) LIMIT 1) e ON TRUE
 			LEFT JOIN tax_invoice_details t ON t.ar_invoice_id=i.id LEFT JOIN tax_buyer_details b ON b.customer_id=c.id
+			LEFT JOIN LATERAL (SELECT SUM(a.vat_base)::bigint AS vat FROM ar_payment_allocations a WHERE a.ar_invoice_id=i.id) u ON TRUE
 			LEFT JOIN LATERAL (SELECT x.file_id FROM tax_invoice_file_documents x JOIN tax_invoice_files y ON y.id=x.file_id AND y.withdrawn_at IS NULL WHERE x.tax_document_id=d.id LIMIT 1) f ON TRUE
 		WHERE d.company_id=$1 AND d.tax_period_id=$2 AND d.source_type='AR_INVOICE' AND `+waitsForNumber+` AND (NOT $3 OR f.file_id IS NULL) ORDER BY d.issue_date,d.id LIMIT $4`, companyID, periodID, unwritten, limit)
 	if err != nil {
 		return nil, nil, err
 	}
 	invoices, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (i CoretaxInvoice, err error) {
-		err = row.Scan(&i.DocumentID, &i.InvoiceID, &i.CustomerID, &i.Number, &i.Customer, &i.Day, &i.Base, &i.VAT, &i.Code, &i.Usual, &i.Description, &i.Service, &i.BuyerKind, &i.BuyerNumber, &i.BuyerNITKU, &i.Country, &i.TaxID, &i.Address, &i.Email, &i.Factor, &i.Tax, &i.SellerNPWP, &i.SellerNITKU, &i.FileID, &i.Rate)
+		err = row.Scan(&i.DocumentID, &i.InvoiceID, &i.CustomerID, &i.Number, &i.Customer, &i.Day, &i.Base, &i.VAT, &i.Code, &i.Usual, &i.Description, &i.Service, &i.BuyerKind, &i.BuyerNumber, &i.BuyerNITKU, &i.Country, &i.TaxID, &i.Address, &i.Email, &i.Factor, &i.Tax, &i.SellerNPWP, &i.SellerNITKU, &i.FileID, &i.Rate, &i.Advances)
 		return i, err
 	})
 	if err != nil {
@@ -140,6 +143,8 @@ type CoretaxPage struct {
 	Ready      bool // there is a template
 	Invoices   []CoretaxInvoice
 	More       bool
+	Advances   []Advance  // that wait for the number of their own tax invoice
+	Outdated   []Outdated // whose tax invoice has other advances than they have now
 	Files      []InvoiceFile
 	Units      []UnitCode
 	Products   []ProductCode
@@ -164,6 +169,12 @@ func (r *Repository) Coretax(ctx context.Context, companyID, periodID int64) (pa
 	}
 	if page.More = len(page.Invoices) > onPage; page.More {
 		page.Invoices = page.Invoices[:onPage]
+	}
+	if page.Advances, err = r.advances(ctx, companyID, periodID); err != nil {
+		return page, err
+	}
+	if page.Outdated, err = outdatedOf(ctx, r.pool, companyID, periodID, 0); err != nil {
+		return page, err
 	}
 	units, products := []int64{}, []int64{}
 	for _, i := range page.Invoices {
@@ -198,6 +209,79 @@ func (r *Repository) Coretax(ctx context.Context, companyID, periodID int64) (pa
 	}
 	page.Templates, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Template])
 	return page, err
+}
+
+// Advance is money that a customer paid before there was an invoice, and that needs a tax invoice of its own.
+type Advance struct {
+	ID               int64 // of the payment
+	Number, Customer string
+	TaxID            string
+	Day              time.Time
+	Base, VAT        Money
+}
+
+// advances returns those of a period that wait for the number of their tax invoice. No file has them.
+func (r *Repository) advances(ctx context.Context, companyID, periodID int64) ([]Advance, error) {
+	rows, err := r.pool.Query(ctx, `SELECT d.source_id,d.source_number,d.counterparty_name,d.counterparty_tax_id,d.issue_date::timestamptz,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint FROM v_tax_document_status d
+		WHERE d.company_id=$1 AND d.tax_period_id=$2 AND d.source_type='AR_ADVANCE' AND `+waitsForNumber+` ORDER BY d.issue_date,d.id LIMIT 200`, companyID, periodID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Advance])
+}
+
+// Outdated is an invoice or an advance whose tax invoice says that advances have more VAT than they have now, or less: one was
+// reversed or paid back, or a credit note gave its money back, after the tax invoice got its number.
+type Outdated struct {
+	DocumentID, SourceID int64
+	Advance              bool
+	Number, Customer     string
+	Day                  time.Time
+	TaxNumber            string
+	Said, Now            Money
+}
+
+// outdated are those of company $1 that period $2 has or that became so in it; or document $3, whatever its period. moved is
+// all that has changed the VAT of advances that a document speaks of. The tax invoice of an invoice says what there was when it
+// got its number, and that of an advance all of it, as the page asks for, whatever was paid back before. Once somebody has said
+// that it was replaced, it says what there was then.
+const outdated = `WITH moved AS (
+		SELECT 'AR_INVOICE' AS source_type,a.ar_invoice_id AS source_id,a.vat_base AS vat,a.created_at,'AR_ADVANCE_USE' AS change,a.id FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE p.company_id=$1 AND a.vat_base<>0
+		UNION ALL SELECT 'AR_ADVANCE',COALESCE(p.refunds_id,p.reverses_id,p.id),p.vat_base,p.created_at,'AR_ADVANCE',p.id FROM ar_payments p WHERE p.company_id=$1 AND p.vat_base<>0)
+	SELECT d.id,d.source_id,d.source_type='AR_ADVANCE',d.source_number,d.counterparty_name,d.issue_date::timestamptz,d.tax_number,COALESCE(MAX(m.vat),CASE d.source_type WHEN 'AR_ADVANCE' THEN ROUND(d.vat_amount) ELSE SUM(x.vat) FILTER (WHERE x.created_at<=w.at) END,0)::bigint,SUM(x.vat)::bigint
+	FROM moved x JOIN v_tax_document_status d ON d.company_id=$1 AND d.source_type=x.source_type AND d.source_id=x.source_id AND d.sign=1 AND d.status='ISSUED' AND d.tax_number IS NOT NULL
+		LEFT JOIN tax_documents o ON o.source_type=x.change AND o.source_id=x.id
+		CROSS JOIN LATERAL (SELECT CASE d.source_type WHEN 'AR_ADVANCE' THEN '-infinity' ELSE COALESCE((SELECT n.entered_at FROM tax_document_numbers n WHERE n.tax_document_id=d.id),d.created_at) END AS at) w
+		LEFT JOIN LATERAL (SELECT r.vat,r.replaced_at FROM tax_invoice_replacements r WHERE r.tax_document_id=d.id AND r.replaced_at>=w.at ORDER BY r.id DESC LIMIT 1) m ON TRUE
+	WHERE $3::bigint=0 OR d.id=$3
+	GROUP BY d.id,d.source_id,d.source_type,d.source_number,d.counterparty_name,d.issue_date,d.tax_number,d.tax_period_id,d.vat_amount
+	HAVING COALESCE(MAX(m.vat),CASE d.source_type WHEN 'AR_ADVANCE' THEN ROUND(d.vat_amount) ELSE SUM(x.vat) FILTER (WHERE x.created_at<=w.at) END,0)<>SUM(x.vat) AND ($3<>0 OR d.tax_period_id=$2 OR COALESCE(BOOL_OR(o.tax_period_id=$2 AND x.created_at>COALESCE(m.replaced_at,w.at)),FALSE))
+	ORDER BY d.issue_date,d.id LIMIT 200`
+
+func outdatedOf(ctx context.Context, db rowsOrRow, companyID, periodID, documentID int64) ([]Outdated, error) {
+	rows, err := db.Query(ctx, outdated, companyID, periodID, documentID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Outdated])
+}
+
+// MarkReplaced notes that somebody has replaced a tax invoice in Coretax, or cancelled it, so that it says now what the page
+// has shown. It changes no number and no tax, and may be said in a locked period. A later change asks for it again.
+func (r *Repository) MarkReplaced(ctx context.Context, companyID, actorID, documentID int64, now string) error {
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		found, err := outdatedOf(ctx, tx, companyID, 0, documentID)
+		if err != nil {
+			return err
+		}
+		if documentID <= 0 || len(found) != 1 || strconv.FormatInt(int64(found[0].Now), 10) != now {
+			return invalid("Uang mukanya sudah berubah lagi, atau ini sudah ditandai; lihat daftarnya", "Its advances have changed again, or this was marked already; look at the list")
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO tax_invoice_replacements(tax_document_id,vat,replaced_by) VALUES($1,$2,$3)`, documentID, int64(found[0].Now), actorID); err != nil {
+			return err
+		}
+		return coretaxAudit(ctx, tx, companyID, actorID, "replaced", "tax_document", documentID, map[string]any{"number": found[0].Number, "tax_number": found[0].TaxNumber, "from": found[0].Said, "to": found[0].Now})
+	})
 }
 
 // TemplateContent returns an official file as it was uploaded.
@@ -468,7 +552,7 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 		if err := openPeriod(ctx, tx, companyID, periodID); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT d.source_number,d.id,COALESCE(d.tax_number,''),EXISTS (SELECT 1 FROM tax_documents x WHERE x.id=d.id AND x.tax_number IS NOT NULL),d.status FROM v_tax_document_status d WHERE d.company_id=$1 AND d.tax_period_id=$2 AND d.source_type='AR_INVOICE' AND UPPER(d.source_number)=ANY($3) ORDER BY d.status<>'REPLACED',d.status='ISSUED',d.id`, companyID, periodID, ours)
+		rows, err := tx.Query(ctx, `SELECT d.source_number,d.id,COALESCE(d.tax_number,''),EXISTS (SELECT 1 FROM tax_documents x WHERE x.id=d.id AND x.tax_number IS NOT NULL),d.status FROM v_tax_document_status d WHERE d.company_id=$1 AND d.tax_period_id=$2 AND (d.source_type='AR_INVOICE' OR d.source_type='AR_ADVANCE' AND d.sign=1) AND UPPER(d.source_number)=ANY($3) ORDER BY d.status<>'REPLACED',d.status='ISSUED',d.id`, companyID, periodID, ours)
 		if err != nil {
 			return err
 		}
@@ -507,7 +591,7 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 				changing = append(changing, k.ID)
 			}
 		}
-		if _, err := tx.Exec(ctx, `WITH gone AS (DELETE FROM tax_document_numbers WHERE tax_document_id=ANY($1)) UPDATE ar_invoices i SET faktur_number=NULL FROM tax_documents d WHERE d.id=ANY($1) AND i.id=d.source_id`, changing); err != nil {
+		if _, err := tx.Exec(ctx, `WITH gone AS (DELETE FROM tax_document_numbers WHERE tax_document_id=ANY($1)) UPDATE ar_invoices i SET faktur_number=NULL FROM tax_documents d WHERE d.id=ANY($1) AND d.source_type='AR_INVOICE' AND i.id=d.source_id`, changing); err != nil {
 			return err
 		}
 		for i, e := range entries {
@@ -543,7 +627,7 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 			if _, err := tx.Exec(ctx, `INSERT INTO tax_document_numbers(tax_document_id,number,entered_by) VALUES($1,$2,$3) ON CONFLICT (tax_document_id) DO UPDATE SET number=$2,entered_by=$3,entered_at=NOW()`, k.ID, e.theirs, actorID); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `UPDATE ar_invoices i SET faktur_number=$2 FROM tax_documents d WHERE d.id=$1 AND i.id=d.source_id`, k.ID, e.theirs); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE ar_invoices i SET faktur_number=$2 FROM tax_documents d WHERE d.id=$1 AND d.source_type='AR_INVOICE' AND i.id=d.source_id`, k.ID, e.theirs); err != nil {
 				return err
 			}
 			if stored++; k.Status == "CANCELLED" {

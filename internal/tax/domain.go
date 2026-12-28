@@ -3,6 +3,7 @@ package tax
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,8 +12,10 @@ import (
 )
 
 var (
-	ErrInvalidInput   = errors.New("tax: invalid input")
-	ErrConfiguration  = errors.New("tax: reviewed configuration is incomplete")
+	ErrInvalidInput  = errors.New("tax: invalid input")
+	ErrConfiguration = errors.New("tax: reviewed configuration is incomplete")
+	// ErrOfAdvance leaves the VAT of an advance to the advance, or the ledger would say something else.
+	ErrOfAdvance      = errors.New("tax: record belongs to an advance")
 	ErrPeriodLocked   = errors.New("tax: period is locked")
 	ErrReconciliation = errors.New("tax: ledger does not reconcile to the general ledger")
 	// ErrNotPosted says that a document needs no tax record any more, because it
@@ -31,6 +34,7 @@ var (
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrPeriodLocked, "The tax period of this document is locked, so it cannot be voided or changed. Correct it with a credit or debit note in an open period.")
+	shared.RegisterUserSafeMessage(ErrOfAdvance, "Catatan PPN ini milik uang muka; ubah pada uang mukanya: batalkan pemakaiannya, catat pengembaliannya, atau balik pembayarannya / This VAT record belongs to an advance; change it there: take its use back, record that it was paid back, or reverse the payment")
 	shared.RegisterUserSafeMessage(ErrConfiguration, "The tax settings are not complete: tax numbers of both parties, tax code, account and, for sales, a number range.")
 	shared.RegisterUserSafeMessage(ErrUnrecorded, "Ada dokumen tanpa catatan pajak pada periode ini; lihat daftarnya di atas dan lengkapi pengaturannya / This period has documents without a tax record; see the list above and complete the settings they need")
 	shared.RegisterUserSafeMessage(ErrNoNumber, "Ada faktur keluaran yang belum punya nomor dari Coretax; masukkan nomornya di halaman faktur pajak Coretax / Output invoices have no number from Coretax yet; enter them on the page of tax invoices for Coretax")
@@ -59,6 +63,11 @@ type Document struct {
 	Sign                                             int
 	Status                                           string
 }
+
+// OfAdvance says whether it follows an advance, and is changed there.
+func (d Document) OfAdvance() bool { return ofAdvance(d.SourceType) }
+
+func ofAdvance(sourceType string) bool { return strings.Contains(sourceType, "_ADVANCE") }
 
 type Withholding struct {
 	ID, CompanyID, PeriodID, APInvoiceID int64
@@ -123,6 +132,8 @@ type Store interface {
 	CaptureAPDebitNote(ctx context.Context, companyID, id, actorID int64) (Document, error)
 	CaptureTicket(ctx context.Context, companyID, id, actorID int64) (Document, error)
 	CaptureRefund(ctx context.Context, companyID, id, actorID int64) (Document, error)
+	CaptureAdvance(ctx context.Context, companyID int64, side string, id, actorID int64) (Document, error)
+	CaptureAdvanceUse(ctx context.Context, companyID int64, side string, id, actorID int64) (Document, error)
 	QueueTickets(ctx context.Context, companyID, periodID, actorID int64) error
 	RetailSales(ctx context.Context, companyID, periodID int64) ([]RetailDay, error)
 	CaptureAPPayment(ctx context.Context, companyID, id, actorID int64) ([]Withholding, error)

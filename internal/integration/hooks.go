@@ -335,12 +335,12 @@ func (h *Hooks) PostMoveTx(ctx context.Context, tx pgx.Tx, side string, move cre
 	}
 	return h.postWithDifferenceOn(ctx, tx, d, move.Day, move.ActorID, module, difference, func(h *Hooks) ([]journals.PostingLineInput, error) {
 		control, err := h.resolveAccount(ctx, module, key)
-		return []journals.PostingLineInput{debitOf(control, move.Control), debitOf(move.AdvanceAccountID, move.Advance), debitOf(move.TaxAccountID, move.Tax)}, err
+		return []journals.PostingLineInput{debitOf(control, move.Control), debitOf(move.AdvanceAccountID, move.Advance), debitOf(move.VATAccountID, move.VAT), debitOf(move.TaxAccountID, move.Tax)}, err
 	})
 }
 
 // PostAdvanceTx posts money that a customer or the company has paid without an invoice, worth paid in the currency of the
-// company, on the account that the payment names.
+// company, on the account that the payment names; and what of it is VAT on that of VAT.
 func (h *Hooks) PostAdvanceTx(ctx context.Context, tx pgx.Tx, side string, paymentID int64, number string, paid fx.Decimal, day time.Time, actorID int64) error {
 	d, module, cash, sign := document{"AR.PAYMENT", fmt.Sprintf("ARPAY:%d", paymentID), "Advance of a customer " + number, ownerOfARPayment, paymentID}, "AR", "ar.payment.cash", fx.MustDecimal("1")
 	if side == "ap" {
@@ -350,7 +350,7 @@ func (h *Hooks) PostAdvanceTx(ctx context.Context, tx pgx.Tx, side string, payme
 	if err != nil {
 		return err
 	}
-	account, err := h.advanceAccountOf(ctx, tx, side, d)
+	advance, err := h.advanceOf(ctx, tx, side, d)
 	if err != nil {
 		return err
 	}
@@ -358,25 +358,34 @@ func (h *Hooks) PostAdvanceTx(ctx context.Context, tx pgx.Tx, side string, payme
 		if money == 0 {
 			money, err = h.resolveAccount(ctx, module, cash)
 		}
-		return []journals.PostingLineInput{debitOf(money, paid.Mul(sign)), debitOf(account, fx.Decimal{}.Sub(paid.Mul(sign)))}, err
+		return []journals.PostingLineInput{debitOf(money, paid.Mul(sign)), debitOf(advance.account, advance.vat.Sub(paid).Mul(sign)), debitOf(advance.vatAccount, fx.Decimal{}.Sub(advance.vat).Mul(sign))}, err
 	}); err != nil {
 		return err
 	}
 	return banking.Moved(ctx, tx, side, paymentID)
 }
 
-// advanceAccountOf returns the account on which the ledger has an advance, or zero for other payments.
-func (h *Hooks) advanceAccountOf(ctx context.Context, tx pgx.Tx, side string, payment document) (account int64, err error) {
+// advanced says where the ledger has an advance, and what of it is VAT. All is zero for other payments.
+type advanced struct {
+	account, vatAccount int64
+	vat                 fx.Decimal // in the currency of the company, below zero for money that was paid back
+}
+
+func (h *Hooks) advanceOf(ctx context.Context, tx pgx.Tx, side string, payment document) (a advanced, err error) {
 	whose, err := h.on(tx).booksOf(ctx, tx, payment.owner, payment.id)
 	if err != nil {
-		return 0, err
+		return a, err
 	}
-	query := `SELECT COALESCE(advance_account_id,0) FROM ar_payments WHERE id=$1 AND company_id=$2`
+	query := `SELECT COALESCE(advance_account_id,0),COALESCE(vat_account_id,0),vat_base::text FROM ar_payments WHERE id=$1 AND company_id=$2`
 	if side == "ap" {
-		query = `SELECT COALESCE(advance_account_id,0) FROM ap_payments WHERE id=$1 AND company_id=$2`
+		query = `SELECT COALESCE(advance_account_id,0),COALESCE(vat_account_id,0),vat_base::text FROM ap_payments WHERE id=$1 AND company_id=$2`
 	}
-	err = tx.QueryRow(ctx, query, payment.id, whose.Company).Scan(&account)
-	return account, err
+	var text string
+	if err = tx.QueryRow(ctx, query, payment.id, whose.Company).Scan(&a.account, &a.vatAccount, &text); err != nil {
+		return a, err
+	}
+	a.vat, err = fx.ParseDecimal(text)
+	return a, err
 }
 
 // debitOf is a line that debits an account, or credits it with an amount below zero.
@@ -461,18 +470,19 @@ func (h *Hooks) PostRefundTx(ctx context.Context, tx pgx.Tx, side string, refund
 	if err != nil {
 		return err
 	}
-	party, err := h.advanceAccountOf(ctx, tx, side, refundDocument(side, refundID, number))
+	advance, err := h.advanceOf(ctx, tx, side, refundDocument(side, refundID, number))
 	if err != nil {
 		return err
 	}
 	if err := h.postWithDifference(ctx, tx, refundDocument(side, refundID, number), day, actorID, func(h *Hooks) (_ []journals.PostingLineInput, err error) {
+		party := advance.account
 		if party == 0 {
 			party, err = h.resolveAccount(ctx, module, control)
 		}
 		if err == nil && money == 0 {
 			money, err = h.resolveAccount(ctx, module, cash)
 		}
-		return []journals.PostingLineInput{debitOf(party, carried.Mul(sign)), debitOf(money, fx.Decimal{}.Sub(paid.Mul(sign)))}, err
+		return []journals.PostingLineInput{debitOf(party, carried.Add(advance.vat).Mul(sign)), debitOf(advance.vatAccount, fx.Decimal{}.Sub(advance.vat).Mul(sign)), debitOf(money, fx.Decimal{}.Sub(paid.Mul(sign)))}, err
 	}); err != nil {
 		return err
 	}
@@ -509,11 +519,12 @@ func (h *Hooks) ReverseRefundTx(ctx context.Context, tx pgx.Tx, side string, ref
 	}
 	cents := refundDocument(side, backID, "")
 	cents.memo = "Exchange difference of a refund that was taken back"
-	party, err := h.advanceAccountOf(ctx, tx, side, cents)
+	advance, err := h.advanceOf(ctx, tx, side, cents)
 	if err != nil {
 		return err
 	}
 	return h.postWithDifference(ctx, tx, cents, day, actorID, func(h *Hooks) (_ []journals.PostingLineInput, err error) {
+		party := advance.account
 		if party == 0 {
 			party, err = h.resolveAccount(ctx, module, control)
 		}

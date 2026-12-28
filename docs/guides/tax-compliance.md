@@ -67,6 +67,9 @@ fails cannot permanently omit the tax document. **Rebuild from posted sources**
 remains an explicit recovery/audit control. Both paths use idempotent source
 keys and never read editable browser totals.
 
+VAT of [advances](advances.md#vat) is recorded with the advance, and goes back with each invoice that uses it, if the company has
+chosen so. These records follow the advance and are not corrected here.
+
 ## Sales at the till
 
 Retail customers get no tax invoice, so a shop reports what it sold in total. Whether a company

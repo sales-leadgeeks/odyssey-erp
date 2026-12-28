@@ -168,11 +168,11 @@ FROM (
 ) o WHERE o.amount <> 0
 ORDER BY o.name, o.due, o.number`
 
-const customerAdvancesSQL = `SELECT c.code, c.name, p.number, p.paid_at::date, o.doc_number, a.code || ' ' || a.name, m.amount, m.currency, ROUND(m.amount * m.rate, 2)
+const customerAdvancesSQL = `SELECT c.code, c.name, p.number, p.paid_at::date, o.doc_number, a.code || ' ' || a.name, m.amount, m.vat, m.currency, ROUND(m.amount * m.rate, 2) - m.vat_base
 FROM unused_money($2::date) m JOIN ar_payments p ON p.id = m.payment_id JOIN customers c ON c.id = m.party_id JOIN accounts a ON a.id = m.advance_account_id LEFT JOIN sales_orders o ON o.id = p.sales_order_id AND o.company_id = m.company_id
 WHERE m.side = 'ar' AND m.company_id = $1 AND m.amount <> 0 ORDER BY c.name, p.paid_at, p.number`
 
-const supplierAdvancesSQL = `SELECT v.code, v.name, p.number, p.paid_at, o.number, a.code || ' ' || a.name, m.amount, m.currency, ROUND(m.amount * m.rate, 2)
+const supplierAdvancesSQL = `SELECT v.code, v.name, p.number, p.paid_at, o.number, a.code || ' ' || a.name, m.amount, m.vat, m.currency, ROUND(m.amount * m.rate, 2) - m.vat_base
 FROM unused_money($2::date) m JOIN ap_payments p ON p.id = m.payment_id JOIN suppliers v ON v.id = m.party_id JOIN accounts a ON a.id = m.advance_account_id LEFT JOIN pos o ON o.id = p.purchase_order_id AND o.company_id = m.company_id
 WHERE m.side = 'ap' AND m.company_id = $1 AND m.amount <> 0 ORDER BY v.name, p.paid_at, p.number`
 

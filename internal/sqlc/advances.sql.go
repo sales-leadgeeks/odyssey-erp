@@ -7,32 +7,48 @@ package sqlc
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const advancesRevalued = `-- name: AdvancesRevalued :one
-SELECT COALESCE((SELECT s.revalued FROM company_advance_settings s WHERE s.company_id = $1), FALSE)::boolean AS revalued
+const advanceSettings = `-- name: AdvanceSettings :one
+SELECT revalued, customer_vat_from, supplier_vat_from FROM company_advance_settings WHERE company_id = $1
 `
 
-// Whether a company revalues advances at the end of a month. Without a choice they keep their rate.
-func (q *Queries) AdvancesRevalued(ctx context.Context, companyID int64) (bool, error) {
-	row := q.db.QueryRow(ctx, advancesRevalued, companyID)
-	var revalued bool
-	err := row.Scan(&revalued)
-	return revalued, err
+type AdvanceSettingsRow struct {
+	Revalued        bool        `json:"revalued"`
+	CustomerVatFrom pgtype.Date `json:"customer_vat_from"`
+	SupplierVatFrom pgtype.Date `json:"supplier_vat_from"`
 }
 
-const setAdvancesRevalued = `-- name: SetAdvancesRevalued :exec
-INSERT INTO company_advance_settings (company_id, revalued, changed_by) VALUES ($1, $2, $3)
-ON CONFLICT (company_id) DO UPDATE SET revalued = EXCLUDED.revalued, changed_by = EXCLUDED.changed_by, changed_at = NOW()
+// What the accountant of a company has chosen about advances. Without a row they keep their rate and have no VAT.
+func (q *Queries) AdvanceSettings(ctx context.Context, companyID int64) (AdvanceSettingsRow, error) {
+	row := q.db.QueryRow(ctx, advanceSettings, companyID)
+	var i AdvanceSettingsRow
+	err := row.Scan(&i.Revalued, &i.CustomerVatFrom, &i.SupplierVatFrom)
+	return i, err
+}
+
+const setAdvanceSettings = `-- name: SetAdvanceSettings :exec
+INSERT INTO company_advance_settings (company_id, revalued, customer_vat_from, supplier_vat_from, changed_by) VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (company_id) DO UPDATE SET revalued = EXCLUDED.revalued, customer_vat_from = EXCLUDED.customer_vat_from, supplier_vat_from = EXCLUDED.supplier_vat_from, changed_by = EXCLUDED.changed_by, changed_at = NOW()
 `
 
-type SetAdvancesRevaluedParams struct {
-	CompanyID int64 `json:"company_id"`
-	Revalued  bool  `json:"revalued"`
-	ChangedBy int64 `json:"changed_by"`
+type SetAdvanceSettingsParams struct {
+	CompanyID       int64       `json:"company_id"`
+	Revalued        bool        `json:"revalued"`
+	CustomerVatFrom pgtype.Date `json:"customer_vat_from"`
+	SupplierVatFrom pgtype.Date `json:"supplier_vat_from"`
+	ChangedBy       int64       `json:"changed_by"`
 }
 
-func (q *Queries) SetAdvancesRevalued(ctx context.Context, arg SetAdvancesRevaluedParams) error {
-	_, err := q.db.Exec(ctx, setAdvancesRevalued, arg.CompanyID, arg.Revalued, arg.ChangedBy)
+func (q *Queries) SetAdvanceSettings(ctx context.Context, arg SetAdvanceSettingsParams) error {
+	_, err := q.db.Exec(ctx, setAdvanceSettings,
+		arg.CompanyID,
+		arg.Revalued,
+		arg.CustomerVatFrom,
+		arg.SupplierVatFrom,
+		arg.ChangedBy,
+	)
 	return err
 }

@@ -23,16 +23,19 @@ come from the row, and the row is matched at once. Taking the match back leaves 
 
 **From the old books.** The [opening balances](starting-a-company.md#opening-balances) have a part for the advances of each side.
 [Webhooks](integrations.md) do not hear of these. The opening can be undone while no invoice uses one, also after a use was taken
-back; not if money was paid back or tax was withheld with it.
+back; not if money was paid back, or the use had VAT or withheld tax, which keep their records.
 
 ## Using
 
-The page of an invoice names the advances of its customer or supplier, those for its order first; also while it is a draft,
-but a draft uses none. Nothing is used by itself: somebody chooses the advance and the amount after posting. An advance for
+The page of an invoice names the advances of its customer or supplier, those for its order first, while it is a draft and
+after posting. Nothing is used by itself: somebody chooses the advance and the amount. An advance for
 another order needs a reason, which is kept in the audit.
 
+- **Planned on the draft.** The page of an invoice in draft takes how much of which advance it uses. That happens in the same
+  moment in which the invoice is posted, also when it is posted by itself after matching. If too little is left by then, the
+  invoice stays in draft and says so. Nothing is reserved: another invoice can be faster.
 - Taking a use back: on the page of the advance, with a reason. The invoice is open again and the money is an advance as before.
-  An invoice that used one can be voided only after that.
+- Voiding an invoice frees the advances that it has used, on that day. Payments have to be reversed before.
 - A credit or debit note on a settled invoice gives the money back to the advance.
 - Paid back: record it on the page of the advance; that can be taken back as well. If an invoice has used some in between, the
   cents of a foreign currency may round another way; that cent is an exchange difference.
@@ -45,7 +48,36 @@ another order needs a reason, which is kept in the audit.
 that day, as with a payment. The amount beside the invoice is what is left after it. Tax that may be due already when the
 advance is paid is **not** handled: ask your accountant, and record it by hand.
 
-VAT on advances is not handled yet.
+## VAT
+
+Whether an advance has VAT of its own is a choice of the company, for customers and for suppliers, each from a day on
+(`/accounting/advances`, off by default). **It is a choice for the company's accountant**, as is every rate: rates come from the
+tax settings, none is in the program.
+
+From that day, whoever records an advance chooses its rate or no VAT. The amount contains the VAT, which is whole in rupiah. For
+an advance to a supplier the number of their tax invoice is needed. The books have to be in rupiah.
+
+- The VAT goes to the account of output or input tax, and into the tax period of the month in which the money came or went. Only
+  the rest is on the account of advances.
+- An invoice that uses the advance gives its share of the VAT back on that day: its own VAT is recorded in full, less that of the
+  advance. An invoice cannot give back more VAT than it has.
+- Money that is paid back, and the reversal of the advance, take the VAT along on their day; a use after the day of the reversal
+  goes back on its own day. If the tax period of any of these days is locked, the reversal is refused.
+- A credit note on an invoice that used an advance takes off its own VAT as always. So an invoice can have less than no VAT of its
+  own left, while the money that the note gives back has its VAT as an advance again. The total of the company is right.
+- The recap of the tax counts all of this (`AR_ADVANCE`, `AR_ADVANCE_USE`, `AP_ADVANCE`, `AP_ADVANCE_USE`) and agrees with the
+  ledger. These records are changed at the advance, not on the page of tax documents.
+- **Coretax.** The file for Coretax has neither advances nor invoices that used one with VAT, as we do not know whether its import
+  takes them. `/tax/coretax` lists both to be entered in Coretax itself; their numbers are entered here like others. An advance
+  that was reversed in the same tax period, before it had a number, needs none.
+- A tax invoice says what of it an advance has had. So plan an advance with VAT on the draft: once the tax invoice of a customer's
+  invoice has its number, or is in a file for Coretax, such an advance is refused, and a use cannot be taken back: void the
+  invoice, write a credit note if its tax period is locked, or withdraw a file that has no numbers yet. The same holds if the tax record of the invoice was cancelled by hand.
+- **To be replaced.** A credit note, a refund and the reversal of an advance are still possible after the number. `/tax/coretax`
+  then lists the invoice, or the advance itself, as one whose tax invoice has to be replaced or cancelled in Coretax. Somebody
+  marks it when that is done, also in a locked period; who and when is in the audit. A later change lists it again.
+- An advance from the opening balances is taken over without its VAT, as the trial balance has it, and with the VAT beside it if
+  its tax invoice was made in the old program. Only its use is in the tax records here.
 
 ## Journals
 
@@ -57,6 +89,8 @@ VAT on advances is not handled yet.
 | We pay a supplier | `ap.advance` | bank |
 | Used for their invoice | `ap.payment.ap` | `ap.advance`, and withheld tax |
 | Paid back by them | bank | `ap.advance` |
+
+VAT of an advance is on `ar.invoice.tax` or `ap.invoice.tax_input` instead, and goes back from there with each use.
 
 The list of advances compares their sum with the ledger at the end of any day.
 

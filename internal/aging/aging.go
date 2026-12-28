@@ -16,7 +16,8 @@ type Buckets struct {
 	// Unused is money of payments that settles no invoice. It is owed the other way.
 	Unused float64
 	// Advances is money for which there was no invoice yet. It is on an account of its own, so it is not in the total.
-	Advances float64
+	// Its VAT is on yet another one.
+	Advances, AdvancesVAT float64
 }
 
 // Bucket is one of them with its name.
@@ -56,7 +57,7 @@ func receivables(ctx context.Context, db sqlc.DBTX, companyID int64, branchID, c
 	if err == nil && branchID == nil { // money of customers has no branch
 		var money sqlc.UnusedCustomerMoneyRow
 		money, err = sqlc.New(db).UnusedCustomerMoney(ctx, sqlc.UnusedCustomerMoneyParams{AsOf: date(day), CompanyID: companyID, CustomerID: optional(customerID)})
-		open.Unused, open.Advances = money.Amount, money.Advances
+		open.Unused, open.Advances, open.AdvancesVAT = money.Amount, money.Advances, money.AdvancesVat
 	}
 	return open, err
 }
@@ -69,7 +70,7 @@ func Payables(ctx context.Context, db sqlc.DBTX, companyID int64, branchID *int6
 	if err == nil && branchID == nil {
 		var money sqlc.UnusedSupplierMoneyRow
 		money, err = sqlc.New(db).UnusedSupplierMoney(ctx, sqlc.UnusedSupplierMoneyParams{AsOf: date(day), CompanyID: companyID})
-		open.Unused, open.Advances = money.Amount, money.Advances
+		open.Unused, open.Advances, open.AdvancesVAT = money.Amount, money.Advances, money.AdvancesVat
 	}
 	return open, err
 }

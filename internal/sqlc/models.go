@@ -860,6 +860,19 @@ type AccountingPeriod struct {
 	UpdatedAt    pgtype.Timestamptz     `json:"updated_at"`
 }
 
+type AdvancePlan struct {
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	ArInvoiceID pgtype.Int8        `json:"ar_invoice_id"`
+	ArPaymentID pgtype.Int8        `json:"ar_payment_id"`
+	ApInvoiceID pgtype.Int8        `json:"ap_invoice_id"`
+	ApPaymentID pgtype.Int8        `json:"ap_payment_id"`
+	Amount      pgtype.Numeric     `json:"amount"`
+	Note        string             `json:"note"`
+	CreatedBy   int64              `json:"created_by"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
 type ApDebitNote struct {
 	ID               int64              `json:"id"`
 	Number           string             `json:"number"`
@@ -1103,6 +1116,10 @@ type ApPayment struct {
 	AdvanceAccountID       pgtype.Int8        `json:"advance_account_id"`
 	PurchaseOrderID        pgtype.Int8        `json:"purchase_order_id"`
 	OpeningID              pgtype.Int8        `json:"opening_id"`
+	Vat                    pgtype.Numeric     `json:"vat"`
+	VatBase                pgtype.Numeric     `json:"vat_base"`
+	VatAccountID           pgtype.Int8        `json:"vat_account_id"`
+	TaxNumber              string             `json:"tax_number"`
 }
 
 type ApPaymentAllocation struct {
@@ -1122,6 +1139,8 @@ type ApPaymentAllocation struct {
 	Rounding               pgtype.Numeric     `json:"rounding"`
 	Withheld               pgtype.Numeric     `json:"withheld"`
 	AppliedOn              pgtype.Date        `json:"applied_on"`
+	Vat                    pgtype.Numeric     `json:"vat"`
+	VatBase                pgtype.Numeric     `json:"vat_base"`
 }
 
 type ApiKey struct {
@@ -1388,6 +1407,9 @@ type ArPayment struct {
 	AdvanceAccountID       pgtype.Int8        `json:"advance_account_id"`
 	SalesOrderID           pgtype.Int8        `json:"sales_order_id"`
 	OpeningID              pgtype.Int8        `json:"opening_id"`
+	Vat                    pgtype.Numeric     `json:"vat"`
+	VatBase                pgtype.Numeric     `json:"vat_base"`
+	VatAccountID           pgtype.Int8        `json:"vat_account_id"`
 }
 
 type ArPaymentAllocation struct {
@@ -1406,6 +1428,8 @@ type ArPaymentAllocation struct {
 	FxRateLockedAt         pgtype.Timestamptz `json:"fx_rate_locked_at"`
 	Rounding               pgtype.Numeric     `json:"rounding"`
 	AppliedOn              pgtype.Date        `json:"applied_on"`
+	Vat                    pgtype.Numeric     `json:"vat"`
+	VatBase                pgtype.Numeric     `json:"vat_base"`
 }
 
 type Asset struct {
@@ -1846,10 +1870,12 @@ type Company struct {
 }
 
 type CompanyAdvanceSetting struct {
-	CompanyID int64              `json:"company_id"`
-	Revalued  bool               `json:"revalued"`
-	ChangedBy int64              `json:"changed_by"`
-	ChangedAt pgtype.Timestamptz `json:"changed_at"`
+	CompanyID       int64              `json:"company_id"`
+	Revalued        bool               `json:"revalued"`
+	ChangedBy       int64              `json:"changed_by"`
+	ChangedAt       pgtype.Timestamptz `json:"changed_at"`
+	CustomerVatFrom pgtype.Date        `json:"customer_vat_from"`
+	SupplierVatFrom pgtype.Date        `json:"supplier_vat_from"`
 }
 
 type CompanyLogo struct {
@@ -4802,6 +4828,7 @@ type OpeningAdvance struct {
 	Rate       pgtype.Numeric `json:"rate"`
 	Amount     pgtype.Numeric `json:"amount"`
 	BaseAmount pgtype.Numeric `json:"base_amount"`
+	Vat        pgtype.Numeric `json:"vat"`
 }
 
 type OpeningAsset struct {
@@ -4908,6 +4935,8 @@ type PaymentCredit struct {
 	ByProvider       interface{} `json:"by_provider"`
 	AdvanceAccountID pgtype.Int8 `json:"advance_account_id"`
 	OrderID          pgtype.Int8 `json:"order_id"`
+	Vat              int32       `json:"vat"`
+	VatBase          int32       `json:"vat_base"`
 }
 
 type PaymentDispute struct {
@@ -7159,6 +7188,14 @@ type TaxInvoiceNumberRange struct {
 	CreatedBy     int64              `json:"created_by"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	Digits        pgtype.Int2        `json:"digits"`
+}
+
+type TaxInvoiceReplacement struct {
+	ID            int64              `json:"id"`
+	TaxDocumentID int64              `json:"tax_document_id"`
+	Vat           int64              `json:"vat"`
+	ReplacedBy    int64              `json:"replaced_by"`
+	ReplacedAt    pgtype.Timestamptz `json:"replaced_at"`
 }
 
 type TaxLedgerEntry struct {

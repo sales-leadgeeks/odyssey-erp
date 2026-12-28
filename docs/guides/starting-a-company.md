@@ -112,8 +112,9 @@ losses of stock.
 
 - Balances of revenue and expense accounts are taken if the day is within a fiscal year. They all show in the month of the
   opening day. On the last day of a fiscal year they are refused: they belong to the account for earnings of earlier years.
-- Advances of customers and to suppliers are parts of their own, without VAT, and agree with the accounts `ar.advance` and
-  `ap.advance`. They are [advances](advances.md) afterwards that invoices can use. No bank account has a movement of them.
+- Advances of customers and to suppliers are parts of their own, without VAT, which has a column beside it. They agree with the
+  accounts `ar.advance` and `ap.advance`, and are [advances](advances.md) afterwards that invoices can use. No bank account has a
+  movement of them.
 - Credit balances of customers, goods received and not billed, goods on their way and work in progress stay lines of
   the trial balance, without a record behind them. A journal clears them.
 - An invoice of a customer keeps its number. One of a supplier gets a number here and keeps its own as the number of the
