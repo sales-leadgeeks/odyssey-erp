@@ -37,7 +37,7 @@
             <div class="table-wrap">
                 <table class="table" aria-label="Credit note lines">
                     <thead><tr><th>Description</th><th class="numeric-right">Qty</th><th class="numeric-right">Unit Price</th><th class="numeric-right">Tax</th><th class="numeric-right">Total</th></tr></thead>
-                    <tbody>{{ range $cn.Lines }}<tr><td>{{ .Description }}</td><td class="numeric-right">{{ printf "%.2f" .Quantity }}</td><td class="numeric-right">{{ printf "%.2f" .UnitPrice }}</td><td class="numeric-right">{{ printf "%.2f" .TaxAmount }}</td><td class="numeric-right font-medium">{{ printf "%.2f" .Total }}</td></tr>{{ end }}</tbody>
+                    <tbody>{{ range $cn.Lines }}<tr><td>{{ .Description }}</td><td class="numeric-right">{{ if .Unit }}{{ formatQuantity .Credited.Quantity }} <span data-verbatim>{{ .Unit }}</span>{{ else }}{{ printf "%.2f" .Quantity }}{{ end }}</td><td class="numeric-right">{{ if .Unit }}{{ formatQuantity .Credited.Price }}{{ else }}{{ printf "%.2f" .UnitPrice }}{{ end }}</td><td class="numeric-right">{{ printf "%.2f" .TaxAmount }}</td><td class="numeric-right font-medium">{{ printf "%.2f" .Total }}</td></tr>{{ end }}</tbody>
                 </table>
             </div>
         </section>

@@ -8,7 +8,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // InvoicingAdapter loads delivery data for AR invoicing.
@@ -52,6 +55,13 @@ func (a *InvoicingAdapter) GetReturnForCreditNote(ctx context.Context, companyID
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	written, err := units.Of(ctx, a.pool, units.SentBackLines, lineIDs(info.Lines, func(l ar.ReturnDeliveryLineInfo) int64 { return l.ID }))
+	if err != nil {
+		return nil, err
+	}
+	for i := range info.Lines {
+		info.Lines[i].Written = written[info.Lines[i].ID]
+	}
 	if len(info.Lines) == 0 {
 		return nil, errors.New("return delivery order has no lines")
 	}
@@ -93,7 +103,7 @@ func (a *InvoicingAdapter) GetDeliveryOrderForInvoicing(ctx context.Context, com
 
 	const lineSQL = `
 		SELECT dol.id, dol.product_id, p.name, dol.quantity_delivered, dol.unit_price,
-		       sol.discount_percent, sol.tax_percent
+		       sol.discount_percent, sol.tax_percent, sol.id, dol.quantity_delivered = dol.quantity_to_deliver
 		FROM delivery_order_lines dol
 		INNER JOIN products p ON p.id = dol.product_id
 		INNER JOIN sales_order_lines sol ON sol.id = dol.sales_order_line_id
@@ -107,11 +117,15 @@ func (a *InvoicingAdapter) GetDeliveryOrderForInvoicing(ctx context.Context, com
 	}
 	defer rows.Close()
 
+	var orderLines []int64
+	var whole []bool // whether everything on the line has left
 	for rows.Next() {
 		var (
 			line                        ar.DeliveryLineInfo
 			qty, unitPrice              pgtype.Numeric
 			discountPercent, taxPercent pgtype.Numeric
+			ordered                     int64
+			all                         bool
 		)
 		if err := rows.Scan(
 			&line.ID,
@@ -121,6 +135,8 @@ func (a *InvoicingAdapter) GetDeliveryOrderForInvoicing(ctx context.Context, com
 			&unitPrice,
 			&discountPercent,
 			&taxPercent,
+			&ordered,
+			&all,
 		); err != nil {
 			return nil, err
 		}
@@ -128,7 +144,7 @@ func (a *InvoicingAdapter) GetDeliveryOrderForInvoicing(ctx context.Context, com
 		line.UnitPrice = numericToFloat(unitPrice)
 		line.DiscountPct = numericToFloat(discountPercent)
 		line.TaxPct = numericToFloat(taxPercent)
-		info.Lines = append(info.Lines, line)
+		info.Lines, orderLines, whole = append(info.Lines, line), append(orderLines, ordered), append(whole, all)
 	}
 
 	if err := rows.Err(); err != nil {
@@ -136,6 +152,30 @@ func (a *InvoicingAdapter) GetDeliveryOrderForInvoicing(ctx context.Context, com
 	}
 	if len(info.Lines) == 0 {
 		return nil, errors.New("delivery order has no lines")
+	}
+	left, err := units.Of(ctx, a.pool, units.DeliveryLines, lineIDs(info.Lines, func(l ar.DeliveryLineInfo) int64 { return l.ID }))
+	if err != nil {
+		return nil, err
+	}
+	of, err := units.Of(ctx, a.pool, units.SalesLines, orderLines)
+	if err != nil {
+		return nil, err
+	}
+	for i := range info.Lines {
+		line, order := &info.Lines[i], of[orderLines[i]]
+		if whole[i] {
+			line.Written = left[line.ID]
+		}
+		if line.OfOrder = !order.Base() || !line.Written.Base(); !line.OfOrder {
+			continue
+		}
+		// As the goods left, at the price of the order for that unit. Four decimals are what an invoice has.
+		price := line.Written.PriceFrom(order.Unit, fx.Exact(order.Or(0, line.UnitPrice).Price), 4)
+		if line.Written.Base() {
+			line.UnitPrice = price.Float64()
+		} else {
+			line.Written.Price, line.UnitPrice = price.Float64(), units.Unit{}.PriceFrom(line.Written.Unit, price, 4).Float64()
+		}
 	}
 
 	return &info, nil

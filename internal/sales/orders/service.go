@@ -58,13 +58,14 @@ func (s *Service) settle(ctx context.Context, terms prices.Terms, may bool, befo
 	}
 	asked := make([]prices.Line, len(lines))
 	for i, l := range lines {
-		asked[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Unit: l.UOM, Auto: l.Auto, Basis: prices.Basis{Reason: l.Basis.Reason}}
+		asked[i] = prices.Line{ProductID: l.ProductID, Quantity: l.sold().Quantity, Price: l.sold().Price, Discount: l.DiscountPercent, Unit: l.soldBy(), Of: l.Written.Unit, Known: l.Known, Auto: l.Auto, Basis: prices.Basis{Reason: l.Basis.Reason}}
 	}
 	if err := prices.Settle(ctx, s.lists, terms, may, before, asked); err != nil {
 		return err
 	}
 	for i, l := range asked {
-		lines[i].UnitPrice, lines[i].DiscountPercent, lines[i].Basis = l.Price, l.Discount, l.Basis
+		lines[i].DiscountPercent, lines[i].Basis = l.Discount, l.Basis
+		lines[i].Quantity, lines[i].UOM, lines[i].UnitPrice, lines[i].Written = l.Base.Quantity, l.Base.Unit, l.Base.Price, l.Base.Written
 	}
 	return nil
 }
@@ -93,9 +94,9 @@ func (s *Service) before(ctx context.Context, order *SalesOrder) (prices.Before,
 		promised = quoted(q).Lines
 	}
 	for _, l := range order.Lines {
-		line := prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Unit: l.UOM, Basis: l.Basis}
+		line := prices.Line{ProductID: l.ProductID, Quantity: l.Sold().Quantity, Price: l.Sold().Price, Discount: l.DiscountPercent, Unit: l.SoldBy(), Of: l.Written.Unit, Basis: l.Basis}
 		i := slices.IndexFunc(promised, func(p prices.Line) bool {
-			return p.ProductID == line.ProductID && p.Quantity == line.Quantity && p.Price == line.Price && p.Discount == line.Discount
+			return p.ProductID == line.ProductID && p.Of.ID == line.Of.ID && p.Quantity == line.Quantity && p.Price == line.Price && p.Discount == line.Discount
 		})
 		if i >= 0 {
 			line.Agreed = true
@@ -113,7 +114,7 @@ func again(lines []SalesOrderLine) *[]CreateSalesOrderLineReq {
 	}
 	same := make([]CreateSalesOrderLineReq, len(lines))
 	for i, l := range lines {
-		same[i] = CreateSalesOrderLineReq{ProductID: l.ProductID, Description: l.Description, Quantity: l.Quantity, UOM: l.UOM, UnitPrice: l.UnitPrice, DiscountPercent: l.DiscountPercent, TaxPercent: l.TaxPercent, Notes: l.Notes, LineOrder: l.LineOrder, Auto: l.Found()}
+		same[i] = CreateSalesOrderLineReq{ProductID: l.ProductID, Description: l.Description, Quantity: l.Quantity, UOM: l.UOM, UnitPrice: l.UnitPrice, Written: l.Written, Known: true, DiscountPercent: l.DiscountPercent, TaxPercent: l.TaxPercent, Notes: l.Notes, LineOrder: l.LineOrder, Auto: l.Found()}
 		if l.FulfillmentWarehouseID != nil {
 			same[i].FulfillmentWarehouseID = *l.FulfillmentWarehouseID
 		}
@@ -224,8 +225,8 @@ func (s *Service) create(ctx context.Context, req CreateSalesOrderRequest, creat
 	var nets, taxes, totals []float64
 	for i, lineReq := range req.Lines {
 		discount, tax, lineTotal, net := shared.CalculateLineTotals(
-			lineReq.Quantity,
-			lineReq.UnitPrice,
+			lineReq.sold().Quantity,
+			lineReq.sold().Price,
 			lineReq.DiscountPercent,
 			lineReq.TaxPercent,
 		)
@@ -279,8 +280,8 @@ func (s *Service) create(ctx context.Context, req CreateSalesOrderRequest, creat
 
 		for i, lineReq := range req.Lines {
 			discount, tax, lineTotal, _ := shared.CalculateLineTotals(
-				lineReq.Quantity,
-				lineReq.UnitPrice,
+				lineReq.sold().Quantity,
+				lineReq.sold().Price,
 				lineReq.DiscountPercent,
 				lineReq.TaxPercent,
 			)
@@ -302,6 +303,7 @@ func (s *Service) create(ctx context.Context, req CreateSalesOrderRequest, creat
 				Notes:                  lineReq.Notes,
 				LineOrder:              lineReq.LineOrder,
 				Basis:                  lineReq.Basis,
+				Written:                lineReq.Written,
 			}
 			if line.LineOrder == 0 {
 				line.LineOrder = i + 1
@@ -372,8 +374,8 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 				return nil, err
 			}
 			discount, tax, lineTotal, net := shared.CalculateLineTotals(
-				lineReq.Quantity,
-				lineReq.UnitPrice,
+				lineReq.sold().Quantity,
+				lineReq.sold().Price,
 				lineReq.DiscountPercent,
 				lineReq.TaxPercent,
 			)
@@ -401,6 +403,7 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 				Notes:                  lineReq.Notes,
 				LineOrder:              lineReq.LineOrder,
 				Basis:                  lineReq.Basis,
+				Written:                lineReq.Written,
 			}
 			if line.LineOrder == 0 {
 				line.LineOrder = i + 1

@@ -1,6 +1,7 @@
 package orders
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
@@ -250,10 +252,10 @@ func entryOf(r *http.Request) entry {
 }
 
 // enteredLines are the quantities and notes of a form, by sales order line.
-func enteredLines(r *http.Request) map[string][2]string {
-	entered := map[string][2]string{}
+func enteredLines(r *http.Request) map[string][3]string {
+	entered := map[string][3]string{}
 	for i, id := range r.Form["so_line_id[]"] {
-		entered[strings.TrimSpace(id)] = [2]string{valueAt(r.Form["quantity[]"], i), valueAt(r.Form["line_notes[]"], i)}
+		entered[strings.TrimSpace(id)] = [3]string{valueAt(r.Form["quantity[]"], i), valueAt(r.Form["line_notes[]"], i), strings.TrimSpace(valueAt(r.Form["unit[]"], i))}
 	}
 	return entered
 }
@@ -280,7 +282,7 @@ func (h *Handler) showForm(w http.ResponseWriter, r *http.Request) {
 // form renders the lines that can be delivered. order is the delivery order that is being
 // changed, nil for a new one; entered what was typed before, nil for everything that is
 // left; failed why it was not saved.
-func (h *Handler) form(w http.ResponseWriter, r *http.Request, status int, order *WithDetails, salesOrderID, warehouseID int64, header entry, entered map[string][2]string, problems map[string]string, failed error) {
+func (h *Handler) form(w http.ResponseWriter, r *http.Request, status int, order *WithDetails, salesOrderID, warehouseID int64, header entry, entered map[string][3]string, problems map[string]string, failed error) {
 	data := map[string]interface{}{"Entry": header, "Delivery": order}
 	products := map[int64]string{}
 	if h.forms != nil && salesOrderID > 0 {
@@ -318,9 +320,9 @@ func (h *Handler) form(w http.ResponseWriter, r *http.Request, status int, order
 					continue
 				}
 			}
-			line.Quantity = line.Remaining
+			line.propose()
 			if entered != nil {
-				line.Quantity, line.Notes = typed[0], typed[1]
+				line.Quantity, line.Notes, line.Unit = typed[0], typed[1], typed[2]
 			}
 			own = append(own, line)
 		}
@@ -372,6 +374,8 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	lines, lineProblems := parseLines(r)
 	if lineProblems != nil {
 		problems = lineProblems
+	} else if err := h.inUnits(r.Context(), getCompanyID(r), lines); err != nil {
+		problems = map[string]string{"lines": shared.UserMessage(err)}
 	}
 	if problems != nil {
 		refuse(http.StatusBadRequest, problems, nil)
@@ -414,13 +418,13 @@ func (h *Handler) showEditForm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
-	entered := map[string][2]string{}
+	entered := map[string][3]string{}
 	for _, line := range lines {
 		note := ""
 		if line.Notes != nil {
 			note = *line.Notes
 		}
-		entered[strconv.FormatInt(line.SalesOrderLineID, 10)] = [2]string{strconv.FormatFloat(line.QuantityToDeliver, 'f', -1, 64), note}
+		entered[strconv.FormatInt(line.SalesOrderLineID, 10)] = [3]string{strconv.FormatFloat(line.Leaves(), 'f', -1, 64), note, line.Written.Name}
 	}
 	text := func(value *string) string {
 		if value == nil {
@@ -480,6 +484,8 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		lines, lineProblems := parseLines(r)
 		if req.Lines = &lines; lineProblems != nil {
 			problems = lineProblems
+		} else if err := h.inUnits(r.Context(), getCompanyID(r), lines); err != nil {
+			problems = map[string]string{"lines": shared.UserMessage(err)}
 		}
 	}
 	if problems != nil {
@@ -744,6 +750,7 @@ func parseLines(r *http.Request) ([]CreateLineReq, map[string]string) {
 			ProductID:         productID,
 			QuantityToDeliver: qty,
 			Notes:             optional(valueAt(r.Form["line_notes[]"], i)),
+			Written:           units.Written{Unit: units.Unit{Name: strings.TrimSpace(valueAt(r.Form["unit[]"], i))}}, // see inUnits
 			LineOrder:         i,
 		})
 	}
@@ -752,6 +759,34 @@ func parseLines(r *http.Request) ([]CreateLineReq, map[string]string) {
 	}
 
 	return lines, nil
+}
+
+// inUnits finds the units that lines name, and what their quantities are in the base unit.
+func (h *Handler) inUnits(ctx context.Context, companyID int64, lines []CreateLineReq) error {
+	ids := make([]int64, len(lines))
+	for i, line := range lines {
+		ids[i] = line.SalesOrderLineID
+	}
+	var of map[int64]Sold
+	if h.forms != nil {
+		var err error
+		if of, err = h.forms.Units(ctx, companyID, ids); err != nil {
+			return err
+		}
+	}
+	for i := range lines {
+		line := &lines[i]
+		sold, known := of[line.ProductID]
+		if !known { // of another order, which the service says
+			line.Written = units.Written{}
+			continue
+		}
+		var err error
+		if line.QuantityToDeliver, line.Written, err = sold.write(line.LineOrder+1, line.Written.Name, line.QuantityToDeliver); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func lineError(line int, message string) map[string]string {

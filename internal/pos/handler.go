@@ -491,23 +491,23 @@ func (h *Handler) listed(ctx context.Context, companyID int64, currency string, 
 	if err != nil {
 		return err
 	}
-	var ids []int64
-	var steps []float64
+	var asked []prices.Asked
 	var id int64
 	var step float64
 	if _, err := pgx.ForEachRow(rows, []any{&id, &step}, func() error {
-		ids, steps = append(ids, id), append(steps, step)
+		asked = append(asked, prices.Asked{ProductID: id, Quantity: step, Pieces: step})
 		return nil
-	}); err != nil || len(ids) == 0 {
+	}); err != nil || len(asked) == 0 {
 		return err
 	}
-	held, err := prices.Find(ctx, h.pool, prices.Terms{CompanyID: companyID, Currency: currency, Day: shared.BusinessToday()}, ids, steps)
+	held, err := prices.Find(ctx, h.pool, prices.Terms{CompanyID: companyID, Currency: currency, Day: shared.BusinessToday()}, asked)
 	if err != nil {
 		return err
 	}
 	at := map[int64][]CatalogPrice{}
 	for i, p := range held {
-		at[ids[i]] = append(at[ids[i]], CatalogPrice{From: int64(steps[i]), Cents: cents(p.Price), List: p.List})
+		product := asked[i].ProductID
+		at[product] = append(at[product], CatalogPrice{From: int64(asked[i].Quantity), Cents: cents(p.Price), List: p.List})
 	}
 	for i := range products {
 		if found := at[products[i].ID]; slices.ContainsFunc(found, func(p CatalogPrice) bool { return p.List != "" }) {

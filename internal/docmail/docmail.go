@@ -64,8 +64,8 @@ var sources = map[jobs.DocumentKind]source{
 			ROUND(i.subtotal,2)::text, ROUND(i.tax_amount,2)::text, ROUND(i.total,2)::text, ROUND(b.balance,2)::text, ''
 			FROM ar_invoices i JOIN v_ar_invoice_balance b ON b.id=i.id JOIN customers c ON c.id=i.customer_id JOIN companies co ON co.id=c.company_id
 			WHERE i.id=$1 AND c.company_id=$2`,
-		lines: `SELECT COALESCE(NULLIF(TRIM(l.description),''), p.name, 'Product #'||l.product_id), TRIM_SCALE(l.quantity)::text, ROUND(l.unit_price,2)::text, ROUND(l.tax_amount,2)::text, ROUND(l.total,2)::text
-			FROM ar_invoice_lines l LEFT JOIN products p ON p.id=l.product_id WHERE l.ar_invoice_id=$1 ORDER BY l.id`,
+		lines: `SELECT COALESCE(NULLIF(TRIM(l.description),''), p.name, 'Product #'||l.product_id), TRIM_SCALE(COALESCE(l.written_qty,l.quantity))::text || CASE WHEN BOOL_OR(l.written_unit_id IS NOT NULL OR ROUND(l.unit_price,2)<>l.unit_price) OVER () THEN ' ' || COALESCE(l.written_unit,u.code) ELSE '' END, CASE WHEN SCALE(TRIM_SCALE(COALESCE(l.written_price,l.unit_price)))>2 THEN TRIM_SCALE(COALESCE(l.written_price,l.unit_price)) ELSE ROUND(COALESCE(l.written_price,l.unit_price),2) END::text, ROUND(l.tax_amount,2)::text, ROUND(l.total,2)::text
+			FROM ar_invoice_lines l LEFT JOIN products p ON p.id=l.product_id LEFT JOIN units u ON u.id=p.unit_id WHERE l.ar_invoice_id=$1 ORDER BY l.id`,
 	},
 	jobs.DocumentPurchaseOrder: {
 		title: "Purchase Order", party: "Pemasok / Supplier", released: []string{"APPROVED", "CLOSED"},

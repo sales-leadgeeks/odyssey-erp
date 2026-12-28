@@ -8,8 +8,8 @@ follow from an order ([distribution](distribution.md), [accounting](accounting.m
 Products are named by code; the list offers the active ones of the company. A price that is left out is the
 one that [holds](#prices); under `v0.10-core` it is the price of the product, in the currency of the company, and
 in another currency it has to be entered. The tax is
-that of the product unless another rate is chosen, and the unit is that of the product; a draft keeps the unit
-that it has. After a mistake the form comes back as it was typed. Programs may send `product_id` with `quantity`, `uom`, `unit_price`,
+that of the product unless another rate is chosen, and the unit is that of the product or one of its
+[further units](units.md), such as a carton; a draft keeps the unit that it has. After a mistake the form comes back as it was typed. Programs may send `product_id` with `quantity`, `uom`, `unit_price`,
 `discount_percent` and `tax_percent` (and `fulfillment_warehouse_id` for an order) instead.
 
 ## Prices
@@ -54,7 +54,10 @@ of an order that are as they were quoted. An order made from a quotation takes t
 quotation. **Quote again** takes today's prices for lines whose price was of a list.
 
 Not under `v0.10-core` either: quantities have at most four decimals, prices and discounts are rounded to two before they are summed
-up, and a line is in the unit of its product. A draft keeps the unit that it was written with.
+up, and a line is in a unit in which its product is sold. A draft keeps the unit that it was written with.
+
+The quantity of a line in a further unit counts in pieces for the steps of a list, and its price is that of a piece times what is in it,
+rounded to two decimals. That rounded price is the one on the document and in its totals. 12 pieces at 8.33 are a carton at 99.96.
 
 | Reads its price from | |
 | --- | --- |

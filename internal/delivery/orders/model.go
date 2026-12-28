@@ -3,6 +3,8 @@ package orders
 
 import (
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // Status represents the lifecycle of a delivery order.
@@ -66,18 +68,30 @@ type DeliveryOrder struct {
 
 // Line represents items in a delivery order.
 type Line struct {
-	ID                int64     `json:"id" db:"id"`
-	DeliveryOrderID   int64     `json:"delivery_order_id" db:"delivery_order_id"`
-	SalesOrderLineID  int64     `json:"sales_order_line_id" db:"sales_order_line_id"`
-	ProductID         int64     `json:"product_id" db:"product_id"`
-	QuantityToDeliver float64   `json:"quantity_to_deliver" db:"quantity_to_deliver"`
-	QuantityDelivered float64   `json:"quantity_delivered" db:"quantity_delivered"`
-	UOM               string    `json:"uom" db:"uom"`
-	UnitPrice         float64   `json:"unit_price" db:"unit_price"`
-	Notes             *string   `json:"notes,omitempty" db:"notes"`
-	LineOrder         int       `json:"line_order" db:"line_order"`
-	CreatedAt         time.Time `json:"created_at" db:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at" db:"updated_at"`
+	ID                int64         `json:"id" db:"id"`
+	DeliveryOrderID   int64         `json:"delivery_order_id" db:"delivery_order_id"`
+	SalesOrderLineID  int64         `json:"sales_order_line_id" db:"sales_order_line_id"`
+	ProductID         int64         `json:"product_id" db:"product_id"`
+	QuantityToDeliver float64       `json:"quantity_to_deliver" db:"quantity_to_deliver"`
+	QuantityDelivered float64       `json:"quantity_delivered" db:"quantity_delivered"`
+	UOM               string        `json:"uom" db:"uom"`
+	UnitPrice         float64       `json:"unit_price" db:"unit_price"`
+	Notes             *string       `json:"notes,omitempty" db:"notes"`
+	LineOrder         int           `json:"line_order" db:"line_order"`
+	CreatedAt         time.Time     `json:"created_at" db:"created_at"`
+	UpdatedAt         time.Time     `json:"updated_at" db:"updated_at"`
+	Written           units.Written `json:"-" db:"-"` // quantities, UOM and UnitPrice are in the base unit
+}
+
+// Leaves is the quantity as it was written, and LeavesIn its unit.
+func (l Line) Leaves() float64 { return l.Written.Or(l.QuantityToDeliver, 0).Quantity }
+
+// LeavesIn is the name of the unit that the line is written in.
+func (l Line) LeavesIn() string {
+	if l.Written.Base() {
+		return l.UOM
+	}
+	return l.Written.Name
 }
 
 // WithDetails includes joined data for display.
@@ -183,6 +197,8 @@ type ReturnLine struct {
 	ProductCode               string
 	ProductName               string
 	OriginalQuantityDelivered float64
+	UOM                       string        // of the base unit
+	Written                   units.Written // QuantityReturned is in the base unit
 }
 
 // ReturnDeliveryOrderWithDetails includes joined data for display.
@@ -194,16 +210,17 @@ type ReturnDeliveryOrderWithDetails struct {
 
 // DeliverableSOLine represents a sales order line that can be delivered.
 type DeliverableSOLine struct {
-	SalesOrderLineID       int64   `json:"sales_order_line_id" db:"sales_order_line_id"`
-	SalesOrderID           int64   `json:"sales_order_id" db:"sales_order_id"`
-	ProductID              int64   `json:"product_id" db:"product_id"`
-	ProductCode            string  `json:"product_code" db:"product_code"`
-	ProductName            string  `json:"product_name" db:"product_name"`
-	Quantity               float64 `json:"quantity" db:"quantity"`
-	QuantityDelivered      float64 `json:"quantity_delivered" db:"quantity_delivered"`
-	RemainingQuantity      float64 `json:"remaining_quantity" db:"remaining_quantity"`
-	UOM                    string  `json:"uom" db:"uom"`
-	UnitPrice              float64 `json:"unit_price" db:"unit_price"`
-	LineOrder              int     `json:"line_order" db:"line_order"`
-	FulfillmentWarehouseID *int64  `json:"fulfillment_warehouse_id,omitempty" db:"fulfillment_warehouse_id"`
+	SalesOrderLineID       int64         `json:"sales_order_line_id" db:"sales_order_line_id"`
+	SalesOrderID           int64         `json:"sales_order_id" db:"sales_order_id"`
+	ProductID              int64         `json:"product_id" db:"product_id"`
+	ProductCode            string        `json:"product_code" db:"product_code"`
+	ProductName            string        `json:"product_name" db:"product_name"`
+	Quantity               float64       `json:"quantity" db:"quantity"`
+	QuantityDelivered      float64       `json:"quantity_delivered" db:"quantity_delivered"`
+	RemainingQuantity      float64       `json:"remaining_quantity" db:"remaining_quantity"`
+	UOM                    string        `json:"uom" db:"uom"`
+	UnitPrice              float64       `json:"unit_price" db:"unit_price"`
+	LineOrder              int           `json:"line_order" db:"line_order"`
+	FulfillmentWarehouseID *int64        `json:"fulfillment_warehouse_id,omitempty" db:"fulfillment_warehouse_id"`
+	Written                units.Written `json:"-" db:"-"` // as it was ordered
 }

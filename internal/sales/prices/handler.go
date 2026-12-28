@@ -418,14 +418,19 @@ func (h *Handler) holds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	found, err := h.choices.Find(r.Context(), who.CompanyID, named)
-	products, quantities := make([]int64, len(named)), make([]float64, len(named))
+	asked := make([]Asked, len(named))
 	for i := range named {
-		products[i] = found[named[i]].ID
-		quantities[i], _ = shared.ParseOptionalAmount(typed[i])
+		product := found[named[i]]
+		asked[i].ProductID = product.ID
+		if in := query["unit"]; len(in) == len(named) {
+			asked[i].Unit, _ = product.UnitNamed(in[i], choices.Selling) // or it is not typed yet
+		}
+		asked[i].Quantity, _ = shared.ParseOptionalAmount(typed[i])
+		asked[i].Pieces, _ = asked[i].Unit.ToBase(asked[i].Quantity, product.Unit)
 	}
 	var held []Held
 	if err == nil {
-		held, err = Find(r.Context(), h.lists.pool, Terms{CompanyID: who.CompanyID, CustomerID: number(query.Get("customer_id")), Currency: query.Get("currency"), Day: day}, products, quantities)
+		held, err = Find(r.Context(), h.lists.pool, Terms{CompanyID: who.CompanyID, CustomerID: number(query.Get("customer_id")), Currency: query.Get("currency"), Day: day}, asked)
 	}
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "prices of a form", slog.Any("error", err))
@@ -440,7 +445,7 @@ func (h *Handler) holds(w http.ResponseWriter, r *http.Request) {
 	}
 	answers := make([]answer, len(held))
 	for i, p := range held {
-		answers[i] = answer{Known: products[i] != 0, Source: p.Source, List: p.List}
+		answers[i] = answer{Known: asked[i].ProductID != 0, Source: p.Source, List: p.List}
 		if p.Source != "" {
 			answers[i].Price = strconv.FormatFloat(p.Price, 'f', -1, 64)
 		}

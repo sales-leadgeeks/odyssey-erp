@@ -372,7 +372,7 @@ func TestAPriceIsNotHadFromAnotherDayOrDocument(t *testing.T) {
 	// What is almost the price is the price, and what is almost no discount is none.
 	_, was := make(clerk, order, form("quantity", "99", "unit_price", "999.9951", "discount_percent", "0.004"))
 	require.Equal(t, "1000.00 DEFAULT 99000.00", was)
-	refused(form("quantity", "1.00001"), "the quantity has at most four decimals")
+	refused(form("quantity", "1.00001"), "the nearest are 1 ")
 	refused(form("unit", "CARTON", "unit_of", f.skuBolt), "this product is sold by B")
 	unit := f.text(`SELECT u.code FROM products p JOIN units u ON u.id=p.unit_id WHERE p.id=$1`, f.bolt)
 	program := form("product_id", fmt.Sprint(f.bolt), "uom", "GROSS", "unit_price", "1000", "discount_percent", "0")

@@ -18,8 +18,8 @@ administrator of the organization changes them. Barcodes belong to the company.
 
 ## On documents
 
-Requests, orders, requests for quotation, receipts, returns and bills ask for a unit in each line as soon as some
-product has a further one. Left out, it is the base unit. Programs send `unit` with its name.
+Requests, orders, requests for quotation, receipts, returns, bills, quotations, sales orders and deliveries ask for a unit in
+each line as soon as some product has a further one. Left out, it is the base unit. Programs send `unit` with its name, or `uom` with `product_id` for quotations and orders.
 
 - A line keeps the unit it was written in, the quantity in it, the price for one of it, and how much the unit was on that
   day. That is what pages, PDFs and emails show, and what totals are made of: quantity times price as they stand there.
@@ -42,6 +42,21 @@ of its value. It holds for the bills of an order, too.
 
 A cost that somebody types on a receipt instead of the price of the order counts as it stands. The average cost of
 the stock has four decimals as before; what is left of a value by that shows in the difference between stock and ledger.
+
+## Selling
+
+- Quotations and orders take a unit in each line. A price that is left out is that of the base unit times the factor, rounded to
+  two decimals; that is the price on the document, and its total is made of it. An order made from a quotation keeps
+  the unit and the price.
+- A delivery order proposes the unit of the order, or the base unit if what is left does not come out in that. Any
+  unit in which the product is sold can be chosen, and also for goods that come back.
+- An invoice has the goods as they left, at the price of the order for that unit with up to four decimals. Its amount is the part
+  of the order in cents, and the last invoice of a line gets the rest: three invoices for a carton of three at 100.00 are 33.33,
+  33.33 and 33.34. An invoice that is voided no longer counts; the one that completes the quantity then is the last. A credit
+  note credits its part of the invoice.
+- The file for Coretax has the unit, quantity and price of the invoice. Give further units their
+  [tax code](tax-compliance.md) as well.
+- Orders from web shops stay in the base unit, and stock is reported to the shops in it.
 
 ## Prices, contracts and matching
 

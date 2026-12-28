@@ -520,7 +520,7 @@ type Querier interface {
 	GetLatestDocumentVersion(ctx context.Context, arg GetLatestDocumentVersionParams) (GetLatestDocumentVersionRow, error)
 	GetLatestForecastRun(ctx context.Context, arg GetLatestForecastRunParams) (ForecastRun, error)
 	GetLatestMatchingRun(ctx context.Context, apInvoiceID int64) (ApMatchingRun, error)
-	GetLines(ctx context.Context, deliveryOrderID int64) ([]DeliveryOrderLine, error)
+	GetLines(ctx context.Context, deliveryOrderID int64) ([]GetLinesRow, error)
 	GetLinesWithDetails(ctx context.Context, deliveryOrderID int64) ([]GetLinesWithDetailsRow, error)
 	GetLocation(ctx context.Context, arg GetLocationParams) (Location, error)
 	// The lot's product and warehouse, when the lot's warehouse belongs to the

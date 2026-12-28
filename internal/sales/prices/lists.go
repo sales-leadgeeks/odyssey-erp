@@ -293,7 +293,7 @@ func (s *Lists) SetPrice(ctx context.Context, companyID, actorID, list, id, prod
 		var line int64
 		var sku string
 		err := tx.QueryRow(ctx, `INSERT INTO price_list_lines(company_id,period_id,product_id,min_quantity,price) SELECT $1,$2,p.id,$4::float8::numeric,$5::float8::numeric FROM products p WHERE p.id=$3 AND (p.company_id=$1 OR p.company_id IS NULL)
-			ON CONFLICT (period_id,product_id,min_quantity) DO UPDATE SET price=EXCLUDED.price RETURNING id,(SELECT sku FROM products WHERE id=$3)`, companyID, id, product, quantity, price).Scan(&line, &sku)
+			ON CONFLICT ON CONSTRAINT price_list_lines_once DO UPDATE SET price=EXCLUDED.price RETURNING id,(SELECT sku FROM products WHERE id=$3)`, companyID, id, product, quantity, price).Scan(&line, &sku)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return shared.ErrNotFound
 		}

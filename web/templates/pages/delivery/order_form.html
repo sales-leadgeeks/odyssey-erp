@@ -41,10 +41,10 @@
                             <tr>
                                 <td>{{ .Name }}<br><small class="text-muted">{{ .SKU }}</small><input type="hidden" name="so_line_id[]" value="{{ .SalesOrderLineID }}"><input type="hidden" name="product_id[]" value="{{ .ProductID }}"></td>
                                 <td>{{ .Warehouse }}</td>
-                                <td class="numeric-right">{{ .Ordered }} {{ .UOM }}</td>
-                                <td class="numeric-right">{{ .Delivered }}</td>
-                                <td class="numeric-right">{{ .Reserved }}</td>
-                                <td><input class="form-input" type="number" name="quantity[]" min="0" max="{{ .Remaining }}" step="0.0001" value="{{ .Quantity }}" aria-label="Jumlah kirim / Quantity to deliver: {{ .Name }}"></td>
+                                <td class="numeric-right">{{ if .Base }}{{ .Ordered }} {{ .UOM }}{{ else }}{{ .Written }} {{ .In }}<br><small class="text-muted">= {{ .Ordered }} {{ .UOM }}</small>{{ end }}</td>
+                                <td class="numeric-right">{{ .Delivered }}{{ if .Units }} {{ .UOM }}{{ end }}</td>
+                                <td class="numeric-right">{{ .Reserved }}{{ if .Units }} {{ .UOM }}{{ end }}</td>
+                                <td><input class="form-input" type="number" name="quantity[]" min="0"{{ if not .Units }} max="{{ .Remaining }}"{{ end }} step="0.0001" value="{{ .Quantity }}" aria-label="Jumlah kirim / Quantity to deliver: {{ .Name }}">{{ $line := . }}{{ if .Units }}<select class="form-select" name="unit[]" aria-label="Satuan / Unit: {{ .Name }}"><option value="">{{ .UOM }}</option>{{ range .Units }}<option value="{{ .Name }}"{{ if eq .Name $line.Unit }} selected{{ end }}>{{ .Name }} = {{ .Factor $line.UOM }}</option>{{ end }}</select>{{ else }}<input type="hidden" name="unit[]" value="">{{ end }}</td>
                                 <td><input class="form-input" name="line_notes[]" value="{{ .Notes }}" maxlength="500" aria-label="Catatan / Note: {{ .Name }}"></td>
                             </tr>
                             {{ else }}<tr><td colspan="7" class="table-empty">{{ if .Data.Reason }}{{ .Data.Reason }}{{ else }}Tidak ada yang tersisa untuk dikirim. / Nothing is left to deliver.{{ end }}</td></tr>{{ end }}

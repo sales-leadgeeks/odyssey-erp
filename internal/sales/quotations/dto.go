@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 type CreateQuotationRequest struct {
@@ -34,6 +35,19 @@ type CreateQuotationLineReq struct {
 	// Auto asks for the price that holds; Basis has the reason for another one.
 	Auto  bool         `json:"-"`
 	Basis prices.Basis `json:"-"`
+	// UOM names a unit of the product, and the quantity and the price are for that. The service puts the line into the base
+	// unit, and keeps what was asked for in Written. A copy of a line that exists has all of it already, and is Known.
+	Written units.Written `json:"-" validate:"-"`
+	Known   bool          `json:"-"`
+}
+
+func (l CreateQuotationLineReq) sold() units.Written { return l.Written.Or(l.Quantity, l.UnitPrice) }
+
+func (l CreateQuotationLineReq) soldBy() string {
+	if l.Written.Base() {
+		return l.UOM
+	}
+	return l.Written.Name
 }
 
 type UpdateQuotationRequest struct {

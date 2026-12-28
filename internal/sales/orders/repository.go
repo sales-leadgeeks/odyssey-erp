@@ -15,6 +15,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 var (
@@ -154,7 +155,9 @@ func (r *repository) Get(ctx context.Context, companyID, id int64) (*SalesOrder,
 	if err != nil {
 		return nil, err
 	}
-	o.Lines = mapLinesFromSqlc(lineRows)
+	if o.Lines, err = r.written(ctx, mapLinesFromSqlc(lineRows)); err != nil {
+		return nil, err
+	}
 
 	return &o, nil
 }
@@ -172,7 +175,9 @@ func (r *repository) GetByDocNumber(ctx context.Context, companyID int64, docNum
 	if err != nil {
 		return nil, err
 	}
-	o.Lines = mapLinesFromSqlc(lineRows)
+	if o.Lines, err = r.written(ctx, mapLinesFromSqlc(lineRows)); err != nil {
+		return nil, err
+	}
 	return &o, nil
 }
 
@@ -456,7 +461,10 @@ func (r *repository) InsertLine(ctx context.Context, companyID int64, line Sales
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, r.lineReferenceError(ctx, companyID, line)
 	}
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	return id, units.Keep(ctx, r.db, units.SalesLines, id, line.Written)
 }
 
 // lineReferenceError names the reference that made InsertLine select no row:
@@ -633,6 +641,19 @@ func mapOrderFromSqlc(row sqlc.SalesOrder) SalesOrder {
 		o.CancellationReason = &val
 	}
 	return o
+}
+
+// written adds the units that lines were written in.
+func (r *repository) written(ctx context.Context, lines []SalesOrderLine) ([]SalesOrderLine, error) {
+	ids := make([]int64, len(lines))
+	for i, line := range lines {
+		ids[i] = line.ID
+	}
+	of, err := units.Of(ctx, r.db, units.SalesLines, ids)
+	for i := range lines {
+		lines[i].Written = of[lines[i].ID]
+	}
+	return lines, err
 }
 
 func mapLinesFromSqlc(rows []sqlc.GetSalesOrderLinesRow) []SalesOrderLine {

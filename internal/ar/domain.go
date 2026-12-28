@@ -5,6 +5,7 @@ import (
 
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // ARInvoiceStatus enumerates AR invoice statuses.
@@ -76,7 +77,12 @@ type ARInvoiceLine struct {
 	TaxAmount           float64
 	Total               float64
 	CreatedAt           time.Time
+	Unit                string // that the line is written in, as soon as one of the invoice is in a further unit
+	Written             units.Written
 }
+
+// Billed are the quantity and the price that stand on the line.
+func (l ARInvoiceLine) Billed() units.Written { return l.Written.Or(l.Quantity, l.UnitPrice) }
 
 // ARInvoiceWithDetails includes invoice with lines and payment allocation.
 // CustomerName comes from the embedded ARInvoice.
@@ -169,6 +175,10 @@ type CreateARInvoiceLineInput struct {
 	UnitPrice           float64
 	DiscountPct         float64
 	TaxPct              float64
+	Written             units.Written
+	// OfOrder says that the delivery or its order is in a further unit: the line then bills its part of what the line of the
+	// order costs, and the last one the rest.
+	OfOrder bool
 }
 
 // CreateARInvoiceFromDeliveryInput creates invoice from delivery order.
@@ -276,7 +286,12 @@ type ARCreditNoteLine struct {
 	TaxAmount                 float64
 	Total                     float64
 	CreatedAt                 time.Time
+	Unit                      string // as that of an ARInvoiceLine
+	Written                   units.Written
 }
+
+// Credited are the quantity and the price that stand on the line.
+func (l ARCreditNoteLine) Credited() units.Written { return l.Written.Or(l.Quantity, l.UnitPrice) }
 
 // ARCreditNoteWithDetails includes credit note with lines and allocation.
 type ARCreditNoteWithDetails struct {
@@ -315,6 +330,7 @@ type CreateARCreditNoteLineInput struct {
 	UnitPrice                 float64
 	DiscountPct               float64
 	TaxPct                    float64
+	Written                   units.Written
 }
 
 // CreateARCreditNoteFromReturnInput creates credit note from return delivery order.

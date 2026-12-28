@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -311,4 +312,146 @@ func TestACartonIsScanned(t *testing.T) {
 	scan("8991", "some", "36")
 	scan(sku, "1", "37")
 	scan(sku, "", "41")
+}
+
+// found adjusts the stock of a product.
+func (f *salesSuite) found(product int64, quantity, cost string) {
+	f.t.Helper()
+	at := f.c.do(http.MethodPost, "/inventory/adjustments", url.Values{"warehouse_id": {fmt.Sprint(f.warehouse)}, "note": {"count"}}, nil).Header().Get("Location")
+	require.Regexp(f.t, `/inventory/adjustments/\d+`, at)
+	f.c.tell(at+"/lines", url.Values{"product_id": {fmt.Sprint(product)}, "qty": {quantity}, "unit_cost": {cost}})
+	_, page := f.c.tell(at+"/post", nil)
+	require.EqualValues(f.t, 1, f.id(`SELECT COUNT(*) FROM inventory_balances WHERE product_id=$1`, product), page)
+}
+
+// TestSoldByTheCarton: one product from the quotation to the credit note. Boxes are ordered, pieces leave, and the invoices
+// come to what was ordered to the cent.
+func TestSoldByTheCarton(t *testing.T) {
+	f := newSalesSuite(t, "full")
+	ledger := f.controlAccounts()
+	cost := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','EXPENSE') RETURNING id`, "COST"+f.suffix[8:])
+	for _, key := range []string{"INVENTORY inventory.adjustment.inventory", "INVENTORY inventory.adjustment.loss", "INVENTORY inventory.adjustment.gain", "AR ar.return.cogs"} {
+		module, name, _ := strings.Cut(key, " ")
+		f.exec(`INSERT INTO account_mappings(module,key,account_id,company_id) VALUES($1,$2,$3,$4)`, module, name, cost, f.company)
+	}
+	base := f.text(`SELECT u.code FROM units u JOIN products p ON p.unit_id=u.id WHERE p.id=$1`, f.bolt)
+	carton := f.further(f.c, f.bolt, "CTN", "7", "")
+	f.found(f.bolt, "1000", "100")
+	last := func(table string) int64 {
+		return f.id(`SELECT COALESCE(MAX(id),0) FROM `+table+` WHERE company_id=$1`, f.company)
+	}
+
+	// Ten cartons at the price of seven pieces each: 8,753.50. The box has no price of its own.
+	form := f.quotation()
+	for name, value := range map[string]string{"product": f.skuBolt, "quantity": "10", "unit": carton, "unit_price": "", "discount_percent": "", "tax_percent": "0", "line_note": "", "line_description": ""} {
+		form[name] = []string{value}
+	}
+	wrong := url.Values{}
+	for name, value := range form {
+		wrong[name] = value
+	}
+	wrong["unit"] = []string{"BARREL"}
+	f.refused("/sales/quotations", wrong, "this product is sold by "+base+", "+carton+", not BARREL")
+	wrong["unit"], wrong["quantity"] = []string{carton}, []string{"0.00001"}
+	f.refused("/sales/quotations", wrong, "the nearest is 0.0001 "+carton)
+	page := f.press("/sales/quotations", form)
+	require.Contains(t, page, "8.753,50")
+	require.Contains(t, page, "87.535,00")
+	require.Contains(t, page, carton)
+	quotation := last("quotations")
+	require.Equal(t, "70.0000 "+base+" 1250.50 10.0000 "+carton+" 8753.50 87535.00 87535.00", f.text(`SELECT l.quantity||' '||l.uom||' '||l.unit_price||' '||l.written_qty||' '||l.written_unit||' '||TRIM(TO_CHAR(l.written_price,'9999990.00'))||' '||q.subtotal||' '||q.total_amount FROM quotation_lines l JOIN quotations q ON q.id=l.quotation_id WHERE q.id=$1`, quotation))
+	require.Contains(t, f.see(fmt.Sprintf("/sales/quotations/%d/edit", quotation)), fmt.Sprintf("value=%q", carton))
+
+	// Ordered as it was quoted, and one more carton with a discount.
+	at := fmt.Sprintf("/sales/quotations/%d", quotation)
+	f.press(at+"/submit", nil)
+	f.press(at+"/approve", nil)
+	f.press(at+"/convert", url.Values{"fulfillment_warehouse_id": {fmt.Sprint(f.warehouse)}})
+	order := last("sales_orders")
+	at = fmt.Sprintf("/sales/orders/%d", order)
+	require.Equal(t, "70.0000 10.0000 8753.5000", f.text(`SELECT quantity||' '||written_qty||' '||written_price FROM sales_order_lines WHERE sales_order_id=$1`, order))
+	require.Contains(t, f.see(at), "87.535,00")
+	f.press(at+"/confirm", nil)
+
+	// 3 cartons leave, then 10 pieces, then the rest; the forms propose cartons while these come out.
+	line := f.id(`SELECT id FROM sales_order_lines WHERE sales_order_id=$1`, order)
+	new := fmt.Sprintf("/delivery/orders/new?sales_order_id=%d&warehouse_id=%d", order, f.warehouse)
+	send := func(quantity, unit string) int64 {
+		t.Helper()
+		f.press("/delivery/orders", url.Values{"sales_order_id": {fmt.Sprint(order)}, "warehouse_id": {fmt.Sprint(f.warehouse)}, "delivery_date": {f.today}, "so_line_id[]": {fmt.Sprint(line)}, "product_id[]": {fmt.Sprint(f.bolt)}, "quantity[]": {quantity}, "unit[]": {unit}, "line_notes[]": {""}})
+		id := last("delivery_orders")
+		for _, step := range []string{"confirm", "ship", "complete"} {
+			f.press(fmt.Sprintf("/delivery/orders/%d/%s", id, step), url.Values{"delivered_at": {f.today}})
+		}
+		require.Equal(t, "DELIVERED", f.text(`SELECT status::text FROM delivery_orders WHERE id=$1`, id))
+		return id
+	}
+	require.Regexp(t, `value="10"[^>]*>(<select|\s)`, f.see(new))
+	_, page = f.c.tell("/delivery/orders", url.Values{"sales_order_id": {fmt.Sprint(order)}, "warehouse_id": {fmt.Sprint(f.warehouse)}, "delivery_date": {f.today}, "so_line_id[]": {fmt.Sprint(line)}, "product_id[]": {fmt.Sprint(f.bolt)}, "quantity[]": {"1"}, "unit[]": {"BARREL"}, "line_notes[]": {""}})
+	require.Contains(t, page, "Line 1: this product is not sold by BARREL")
+	first := send("3", carton)
+	require.Contains(t, f.see(fmt.Sprintf("/delivery/orders/%d", first)), carton)
+	second := send("10", "")
+	require.Regexp(t, `value="39"`, f.see(new), "39 pieces are no whole number of cartons")
+	third := send("39", base)
+	require.Equal(t, "930.0000", f.text(`SELECT qty::numeric(18,4)::text FROM inventory_balances WHERE product_id=$1`, f.bolt))
+	require.Equal(t, "21.0000 3.0000 8753.5000", f.text(`SELECT quantity_delivered||' '||written_qty||' '||written_price FROM delivery_order_lines WHERE delivery_order_id=$1`, first))
+	require.Equal(t, "COMPLETED", f.text(`SELECT status::text FROM sales_orders WHERE id=$1`, order))
+
+	// The invoices are 26,260.50 for three cartons, 12,505.00 for ten pieces, and the rest. One that is voided makes room.
+	bill := func(delivery int64) int64 {
+		t.Helper()
+		f.press(fmt.Sprintf("/finance/ar/invoices/from-delivery/%d", delivery), url.Values{"due_date": {f.later}})
+		return f.id(`SELECT MAX(id) FROM ar_invoices WHERE delivery_order_id=$1`, delivery)
+	}
+	cartons := bill(first)
+	pieces := bill(second)
+	require.Equal(t, "3.0000 "+carton+" 8753.5000 26260.50", f.text(`SELECT written_qty||' '||written_unit||' '||written_price||' '||subtotal::numeric(18,2) FROM ar_invoice_lines WHERE ar_invoice_id=$1`, cartons))
+	require.Contains(t, f.see(fmt.Sprintf("/finance/ar/invoices/%d", cartons)), carton)
+	f.press(fmt.Sprintf("/finance/ar/invoices/%d/post", pieces), nil)
+	f.press(fmt.Sprintf("/finance/ar/invoices/%d/void", pieces), url.Values{"reason": {"mistake"}})
+	rest := bill(third)
+	pieces = bill(second) // completes it now
+	require.Equal(t, "87535.00", f.text(`SELECT SUM(total)::numeric(18,2)::text FROM ar_invoices WHERE id=ANY($1)`, []int64{cartons, rest, pieces}))
+	for _, id := range []int64{cartons, rest, pieces} {
+		f.press(fmt.Sprintf("/finance/ar/invoices/%d/post", id), nil)
+	}
+	require.EqualValues(t, 87535, f.balance(ledger["AR"]))
+
+	// Half a carton comes back.
+	from := f.id(`SELECT id FROM delivery_order_lines WHERE delivery_order_id=$1`, first)
+	f.press(fmt.Sprintf("/delivery/orders/%d/returns", first), url.Values{"return_date": {f.today}, "reason": {"broken"}, "delivery_order_line_id[]": {fmt.Sprint(from)}, "product_id[]": {fmt.Sprint(f.bolt)}, "quantity[]": {"0.5"}, "unit[]": {carton}, "unit_price[]": {"1250.5"}, "restock_warehouse_id[]": {fmt.Sprint(f.warehouse)}})
+	back := last("return_delivery_orders")
+	require.Contains(t, f.see(fmt.Sprintf("/delivery/orders/returns/%d", back)), carton)
+	f.press(fmt.Sprintf("/delivery/orders/returns/%d/confirm", back), nil)
+	require.Equal(t, "933.5000", f.text(`SELECT qty::numeric(18,4)::text FROM inventory_balances WHERE product_id=$1`, f.bolt))
+	f.press(fmt.Sprintf("/finance/ar/credit-notes/from-return/%d", back), url.Values{"reason": {"broken"}})
+	require.Equal(t, "3.5000 0.5000 "+carton+" 8753.5000 4376.75", f.text(`SELECT quantity||' '||written_qty||' '||written_unit||' '||written_price||' '||subtotal::numeric(18,2) FROM ar_credit_note_lines WHERE product_id=$1`, f.bolt))
+}
+
+// TestPartsOfACartonComeToIt: a carton at 100.00 leaves by the piece. No piece costs a hidden fraction: each invoice has its
+// part in cents, and the last one the rest.
+func TestPartsOfACartonComeToIt(t *testing.T) {
+	f := newSalesSuite(t, "v0.11-finance")
+	f.controlAccounts()
+	carton := f.further(f.c, f.bolt, "CTN", "3", "")
+	f.found(f.bolt, "100", "1")
+	form := f.order()
+	for name, value := range map[string]string{"product": f.skuBolt, "fulfillment_warehouse_id": fmt.Sprint(f.warehouse), "quantity": "1", "unit": carton, "unit_price": "100", "price_reason": "x", "discount_percent": "", "tax_percent": "0", "line_note": "", "line_description": ""} {
+		form[name] = []string{value}
+	}
+	f.press("/sales/orders", form)
+	order := f.id(`SELECT MAX(id) FROM sales_orders WHERE company_id=$1`, f.company)
+	require.Equal(t, "33.33 100.00", f.text(`SELECT l.unit_price||' '||o.total_amount FROM sales_order_lines l JOIN sales_orders o ON o.id=l.sales_order_id WHERE o.id=$1`, order))
+	f.press(fmt.Sprintf("/sales/orders/%d/confirm", order), nil)
+	line := f.id(`SELECT id FROM sales_order_lines WHERE sales_order_id=$1`, order)
+	for range 3 {
+		f.press("/delivery/orders", url.Values{"sales_order_id": {fmt.Sprint(order)}, "warehouse_id": {fmt.Sprint(f.warehouse)}, "delivery_date": {f.today}, "so_line_id[]": {fmt.Sprint(line)}, "product_id[]": {fmt.Sprint(f.bolt)}, "quantity[]": {"1"}, "unit[]": {""}, "line_notes[]": {""}})
+		id := f.id(`SELECT MAX(id) FROM delivery_orders WHERE company_id=$1`, f.company)
+		for _, step := range []string{"confirm", "ship", "complete"} {
+			f.press(fmt.Sprintf("/delivery/orders/%d/%s", id, step), url.Values{"delivered_at": {f.today}})
+		}
+		f.press(fmt.Sprintf("/finance/ar/invoices/from-delivery/%d", id), url.Values{"due_date": {f.later}})
+	}
+	require.Equal(t, "33.3333 33.33,33.3333 33.33,33.3333 33.34", f.text(`SELECT STRING_AGG(l.unit_price::numeric(18,4)||' '||l.subtotal::numeric(18,2),',' ORDER BY l.id) FROM ar_invoice_lines l JOIN ar_invoices i ON i.id=l.ar_invoice_id WHERE i.so_id=$1`, order))
 }

@@ -13,7 +13,7 @@ import (
 // back an order in cartons as one in pieces.
 func TestUnitsBeforeAndAfter000303(t *testing.T) {
 	const name = "000303_units_of_products"
-	tx, run := rewind(t, name)
+	tx, run := rewind(t, "000304_units_in_sales", name)
 	id := func(query string, args ...any) (out int64) {
 		t.Helper()
 		require.NoError(t, tx.QueryRow(t.Context(), query, args...).Scan(&out), query)

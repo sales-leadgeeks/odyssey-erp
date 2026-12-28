@@ -21,6 +21,7 @@ function init() {
         rows.forEach((row) => {
             query.append('product', row.querySelector('[name=product]').value.trim());
             query.append('quantity', row.querySelector('[name=quantity]').value.trim());
+            query.append('unit', row.querySelector('[name=unit]')?.value.trim() || '');
         });
         const mine = ++asked;
         const res = await fetch(`${lines.dataset.prices}?${query}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } }).catch(() => null);

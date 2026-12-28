@@ -182,18 +182,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, createdBy int64
 
 		for _, reqLine := range req.Lines {
 			deliverable := deliverableMap[reqLine.SalesOrderLineID]
-			line := Line{
-				DeliveryOrderID:   doID,
-				SalesOrderLineID:  reqLine.SalesOrderLineID,
-				ProductID:         reqLine.ProductID,
-				QuantityToDeliver: reqLine.QuantityToDeliver,
-				QuantityDelivered: 0,
-				UOM:               deliverable.UOM,
-				UnitPrice:         deliverable.UnitPrice,
-				Notes:             reqLine.Notes,
-				LineOrder:         reqLine.LineOrder,
-			}
-			if _, err := tx.InsertLine(ctx, line); err != nil {
+			if _, err := tx.InsertLine(ctx, reqLine.ToLine(doID, deliverable)); err != nil {
 				return fmt.Errorf("insert line: %w", err)
 			}
 		}
@@ -290,18 +279,7 @@ func (s *Service) Update(ctx context.Context, id, companyID int64, req UpdateReq
 			}
 			for _, reqLine := range *req.Lines {
 				deliverable := deliverableMap[reqLine.SalesOrderLineID]
-				line := Line{
-					DeliveryOrderID:   id,
-					SalesOrderLineID:  reqLine.SalesOrderLineID,
-					ProductID:         reqLine.ProductID,
-					QuantityToDeliver: reqLine.QuantityToDeliver,
-					QuantityDelivered: 0,
-					UOM:               deliverable.UOM,
-					UnitPrice:         deliverable.UnitPrice,
-					Notes:             reqLine.Notes,
-					LineOrder:         reqLine.LineOrder,
-				}
-				if _, err := tx.InsertLine(ctx, line); err != nil {
+				if _, err := tx.InsertLine(ctx, reqLine.ToLine(id, deliverable)); err != nil {
 					return fmt.Errorf("insert line: %w", err)
 				}
 			}
@@ -836,6 +814,7 @@ func (s *Service) CreateReturnDeliveryOrder(ctx context.Context, req CreateRetur
 				SerialNumbers:         lineReq.SerialNumbers,
 				Notes:                 lineReq.Notes,
 				LineOrder:             lineReq.LineOrder,
+				Written:               priced(lineReq.Written, originalLineMap[lineReq.DeliveryOrderLineID].Written, originalLineMap[lineReq.DeliveryOrderLineID].UnitPrice),
 			}
 			if _, err := tx.InsertReturnLine(ctx, line); err != nil {
 				return fmt.Errorf("insert return line: %w", err)

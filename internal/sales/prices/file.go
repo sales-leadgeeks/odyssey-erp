@@ -84,7 +84,7 @@ func (s *Lists) Fill(ctx context.Context, companyID, actorID, list, id int64, na
 			removed = gone.RowsAffected()
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO price_list_lines(company_id,period_id,product_id,min_quantity,price) SELECT $1,$2,x.product,x.quantity::numeric,x.price::numeric FROM UNNEST($3::bigint[],$4::text[],$5::text[]) x(product,quantity,price)
-			ON CONFLICT (period_id,product_id,min_quantity) DO UPDATE SET price=EXCLUDED.price`, companyID, id, ids, quantities, prices); err != nil {
+			ON CONFLICT ON CONSTRAINT price_list_lines_once DO UPDATE SET price=EXCLUDED.price`, companyID, id, ids, quantities, prices); err != nil {
 			return err
 		}
 		return audit(ctx, tx, companyID, actorID, "price_list.filled_from_file", "price_list", list, map[string]any{"validity_id": id, "file": name, "prices": len(ids), "removed_before": removed})

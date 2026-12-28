@@ -31,7 +31,7 @@
                 <div class="form-group"><label class="form-label" for="expected_delivery_date">Diharapkan tiba / Expected on</label><input class="form-input" type="date" id="expected_delivery_date" name="expected_delivery_date" value="{{ index $form "expected_delivery_date" }}"></div>
                 <div class="form-group"><label class="form-label" for="notes">Catatan / Notes</label><textarea class="form-textarea" id="notes" name="notes" rows="2" maxlength="2000">{{ index $form "notes" }}</textarea></div>
             </div>
-            {{ template "partials/forms/sales_lines.html" (dict "Lines" .Data.Lines "Blank" .Data.Blank "Products" .Data.Products "Rates" .Data.Rates "Base" .Data.Base "Lists" .Data.Lists "Warehouses" .Data.Warehouses) }}
+            {{ template "partials/forms/sales_lines.html" (dict "Lines" .Data.Lines "Blank" .Data.Blank "Products" .Data.Products "Rates" .Data.Rates "Base" .Data.Base "Lists" .Data.Lists "Units" .Data.Units "Warehouses" .Data.Warehouses) }}
             <button type="submit" class="btn btn--primary mt-4">Simpan sebagai draf / Save as a draft</button>
         </form>
     </div>

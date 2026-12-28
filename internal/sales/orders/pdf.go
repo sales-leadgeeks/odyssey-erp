@@ -81,9 +81,9 @@ func emailDocument(order SalesOrder, customer customers.Customer) jobs.SalesOrde
 		}
 		doc.Lines = append(doc.Lines, jobs.SalesOrderEmailLine{
 			Description:     description,
-			Quantity:        line.Quantity,
-			UOM:             line.UOM,
-			UnitPrice:       line.UnitPrice,
+			Quantity:        line.Sold().Quantity,
+			UOM:             line.SoldBy(),
+			UnitPrice:       line.Sold().Price,
 			DiscountPercent: line.DiscountPercent,
 			TaxPercent:      line.TaxPercent,
 			TaxAmount:       line.TaxAmount,

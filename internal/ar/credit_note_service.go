@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -60,6 +62,7 @@ type ReturnDeliveryLineInfo struct {
 	DeliveryOrderLineID int64
 	ProductID           int64
 	Quantity            float64
+	Written             units.Written
 }
 
 // creditNoteForCompany is the company gate of every by-id credit-note
@@ -77,6 +80,18 @@ func (s *Service) creditNoteForCompany(ctx context.Context, companyID, id int64)
 		return ErrCreditNoteNotFound
 	}
 	return nil
+}
+
+// creditedIn is what went back as it was written, at the price that the invoice has for that unit.
+func creditedIn(w units.Written, billed ARInvoiceLine) units.Written {
+	switch {
+	case w.Base():
+	case w.ID == billed.Written.ID:
+		w.Price = billed.Written.Price
+	default:
+		w.Price = w.PriceFrom(billed.Written.Unit, fx.Exact(billed.Billed().Price), 4).Float64()
+	}
+	return w
 }
 
 func (s *Service) SetReturnDeliveryService(delivery ReturnDeliveryServicePort) {
@@ -138,6 +153,7 @@ func (s *Service) CreateARCreditNoteFromReturn(ctx context.Context, companyID in
 			Quantity:                  returnedLine.Quantity,
 			UnitPrice:                 invoiceLine.UnitPrice,
 			DiscountPct:               invoiceLine.DiscountPct,
+			Written:                   creditedIn(returnedLine.Written, invoiceLine),
 			TaxPct:                    invoiceLine.TaxPct,
 		})
 	}

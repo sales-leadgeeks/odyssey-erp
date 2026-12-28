@@ -55,13 +55,14 @@ func (s *Service) settle(ctx context.Context, terms prices.Terms, may bool, befo
 	}
 	asked := make([]prices.Line, len(lines))
 	for i, l := range lines {
-		asked[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Unit: l.UOM, Auto: l.Auto, Basis: prices.Basis{Reason: l.Basis.Reason}}
+		asked[i] = prices.Line{ProductID: l.ProductID, Quantity: l.sold().Quantity, Price: l.sold().Price, Discount: l.DiscountPercent, Unit: l.soldBy(), Of: l.Written.Unit, Known: l.Known, Auto: l.Auto, Basis: prices.Basis{Reason: l.Basis.Reason}}
 	}
 	if err := prices.Settle(ctx, s.lists, terms, may, before, asked); err != nil {
 		return err
 	}
 	for i, l := range asked {
-		lines[i].UnitPrice, lines[i].DiscountPercent, lines[i].Basis = l.Price, l.Discount, l.Basis
+		lines[i].DiscountPercent, lines[i].Basis = l.Discount, l.Basis
+		lines[i].Quantity, lines[i].UOM, lines[i].UnitPrice, lines[i].Written = l.Base.Quantity, l.Base.Unit, l.Base.Price, l.Base.Written
 	}
 	return nil
 }
@@ -73,7 +74,7 @@ func again(lines []QuotationLine) *[]CreateQuotationLineReq {
 	}
 	same := make([]CreateQuotationLineReq, len(lines))
 	for i, l := range lines {
-		same[i] = CreateQuotationLineReq{ProductID: l.ProductID, Description: l.Description, Quantity: l.Quantity, UOM: l.UOM, UnitPrice: l.UnitPrice, DiscountPercent: l.DiscountPercent, TaxPercent: l.TaxPercent, Notes: l.Notes, LineOrder: l.LineOrder, Auto: l.Found()}
+		same[i] = CreateQuotationLineReq{ProductID: l.ProductID, Description: l.Description, Quantity: l.Quantity, UOM: l.UOM, UnitPrice: l.UnitPrice, Written: l.Written, Known: true, DiscountPercent: l.DiscountPercent, TaxPercent: l.TaxPercent, Notes: l.Notes, LineOrder: l.LineOrder, Auto: l.Found()}
 	}
 	return &same
 }
@@ -82,7 +83,7 @@ func again(lines []QuotationLine) *[]CreateQuotationLineReq {
 func AsPriced(lines []QuotationLine) []prices.Line {
 	priced := make([]prices.Line, len(lines))
 	for i, l := range lines {
-		priced[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Unit: l.UOM, Basis: l.Basis}
+		priced[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Sold().Quantity, Price: l.Sold().Price, Discount: l.DiscountPercent, Unit: l.SoldBy(), Of: l.Written.Unit, Basis: l.Basis}
 	}
 	return priced
 }
@@ -127,8 +128,8 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 	var nets, taxes, totals []float64
 	for i, lineReq := range req.Lines {
 		discount, tax, lineTotal, net := shared.CalculateLineTotals(
-			lineReq.Quantity,
-			lineReq.UnitPrice,
+			lineReq.sold().Quantity,
+			lineReq.sold().Price,
 			lineReq.DiscountPercent,
 			lineReq.TaxPercent,
 		)
@@ -176,8 +177,8 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 
 		for i, lineReq := range req.Lines {
 			discount, tax, lineTotal, _ := shared.CalculateLineTotals(
-				lineReq.Quantity,
-				lineReq.UnitPrice,
+				lineReq.sold().Quantity,
+				lineReq.sold().Price,
 				lineReq.DiscountPercent,
 				lineReq.TaxPercent,
 			)
@@ -197,6 +198,7 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 				Notes:           lineReq.Notes,
 				LineOrder:       lineReq.LineOrder,
 				Basis:           lineReq.Basis,
+				Written:         lineReq.Written,
 			}
 			if line.LineOrder == 0 {
 				line.LineOrder = i + 1
@@ -274,8 +276,8 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateQuo
 		}
 		for i, lineReq := range *req.Lines {
 			discount, tax, lineTotal, net := shared.CalculateLineTotals(
-				lineReq.Quantity,
-				lineReq.UnitPrice,
+				lineReq.sold().Quantity,
+				lineReq.sold().Price,
 				lineReq.DiscountPercent,
 				lineReq.TaxPercent,
 			)
@@ -301,6 +303,7 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateQuo
 				Notes:           lineReq.Notes,
 				LineOrder:       lineReq.LineOrder,
 				Basis:           lineReq.Basis,
+				Written:         lineReq.Written,
 			}
 			if line.LineOrder == 0 {
 				line.LineOrder = i + 1

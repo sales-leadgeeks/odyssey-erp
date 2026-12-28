@@ -3,6 +3,8 @@ package units
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
@@ -20,6 +22,17 @@ const (
 	ReturnLines    Table = "goods_return_grn_lines"
 	BillLines      Table = "ap_invoice_lines"
 	DebitNoteLines Table = "ap_debit_note_lines"
+)
+
+// The tables of sales.
+const (
+	QuotationLines  Table = "quotation_lines"
+	SalesLines      Table = "sales_order_lines"
+	DeliveryLines   Table = "delivery_order_lines"
+	SentBackLines   Table = "return_delivery_order_lines"
+	InvoiceLines    Table = "ar_invoice_lines"
+	CreditNoteLines Table = "ar_credit_note_lines"
+	TicketLines     Table = "pos_ticket_lines"
 )
 
 // tooLarge is more than the columns hold.
@@ -53,6 +66,10 @@ func Keep(ctx context.Context, db sqlc.DBTX, table Table, line int64, w Written)
 	return Refused(err)
 }
 
+type reader interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 // written names every table, so that it is checked against the schema like other statements. Only the one asked for is read.
 const written = `SELECT id, written_unit_id, written_unit, written_num, written_den, written_qty::float8, COALESCE(written_price, 0)::float8 FROM (
 	SELECT 'pr_lines' AS source, id, written_unit_id, written_unit, written_num, written_den, written_qty, written_price FROM pr_lines
@@ -62,10 +79,17 @@ const written = `SELECT id, written_unit_id, written_unit, written_num, written_
 	UNION ALL SELECT 'goods_return_grn_lines' AS source, id, written_unit_id, written_unit, written_num, written_den, written_qty, written_price FROM goods_return_grn_lines
 	UNION ALL SELECT 'ap_invoice_lines' AS source, id, written_unit_id, written_unit, written_num, written_den, written_qty, written_price FROM ap_invoice_lines
 	UNION ALL SELECT 'ap_debit_note_lines' AS source, id, written_unit_id, written_unit, written_num, written_den, written_qty, written_price FROM ap_debit_note_lines
+	UNION ALL SELECT 'quotation_lines' AS source, id, written_unit_id, written_unit, written_num, written_den, written_qty, written_price FROM quotation_lines
+	UNION ALL SELECT 'sales_order_lines' AS source, id, written_unit_id, written_unit, written_num, written_den, written_qty, written_price FROM sales_order_lines
+	UNION ALL SELECT 'delivery_order_lines' AS source, id, written_unit_id, written_unit, written_num, written_den, written_qty, written_price FROM delivery_order_lines
+	UNION ALL SELECT 'return_delivery_order_lines' AS source, id, written_unit_id, written_unit, written_num, written_den, written_qty, written_price FROM return_delivery_order_lines
+	UNION ALL SELECT 'ar_invoice_lines' AS source, id, written_unit_id, written_unit, written_num, written_den, written_qty, written_price FROM ar_invoice_lines
+	UNION ALL SELECT 'ar_credit_note_lines' AS source, id, written_unit_id, written_unit, written_num, written_den, written_qty, written_price FROM ar_credit_note_lines
+	UNION ALL SELECT 'pos_ticket_lines' AS source, id, written_unit_id, written_unit, written_num, written_den, written_qty, written_price FROM pos_ticket_lines
 ) l WHERE source = $1::text AND id = ANY($2) AND written_unit_id IS NOT NULL`
 
 // Of returns those of the lines that were written in a further unit.
-func Of(ctx context.Context, db sqlc.DBTX, table Table, lines []int64) (map[int64]Written, error) {
+func Of(ctx context.Context, db reader, table Table, lines []int64) (map[int64]Written, error) {
 	rows, err := db.Query(ctx, written, string(table), lines)
 	if err != nil {
 		return nil, err

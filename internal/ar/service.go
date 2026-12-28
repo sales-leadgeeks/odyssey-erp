@@ -18,6 +18,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // Error definitions
@@ -131,6 +132,8 @@ type DeliveryLineInfo struct {
 	UnitPrice   float64
 	DiscountPct float64
 	TaxPct      float64
+	Written     units.Written // Quantity and UnitPrice are in the base unit
+	OfOrder     bool          // as in CreateARInvoiceLineInput
 }
 
 // AccountingServicePort posts receivables to the ledger, on the transaction that
@@ -389,6 +392,8 @@ func (s *Service) CreateARInvoiceFromDelivery(ctx context.Context, companyID int
 			UnitPrice:           line.UnitPrice,
 			DiscountPct:         line.DiscountPct,
 			TaxPct:              line.TaxPct,
+			Written:             line.Written,
+			OfOrder:             line.OfOrder,
 		})
 	}
 

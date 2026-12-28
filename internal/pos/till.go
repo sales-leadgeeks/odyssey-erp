@@ -271,12 +271,12 @@ func (t *Till) Sell(ctx context.Context, c Cashier, in Ticket) (Ticket, error) {
 		}
 		held := make([]prices.Held, len(out.Lines))
 		if t.lists {
-			products, quantities := make([]int64, len(out.Lines)), make([]float64, len(out.Lines))
+			asked := make([]prices.Asked, len(out.Lines))
 			for i, line := range out.Lines {
-				products[i], quantities[i] = line.ProductID, float64(line.Quantity)
+				asked[i] = prices.Asked{ProductID: line.ProductID, Quantity: float64(line.Quantity), Pieces: float64(line.Quantity)}
 			}
 			var err error
-			if held, err = prices.Find(ctx, tx, prices.Terms{CompanyID: c.CompanyID, Currency: out.Currency, Day: shared.BusinessToday()}, products, quantities); err != nil {
+			if held, err = prices.Find(ctx, tx, prices.Terms{CompanyID: c.CompanyID, Currency: out.Currency, Day: shared.BusinessToday()}, asked); err != nil {
 				return err
 			}
 		}
