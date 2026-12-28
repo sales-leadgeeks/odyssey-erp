@@ -62,10 +62,19 @@ func TestPricesAreRoundedOnce(t *testing.T) {
 
 func TestThePartsAreTheWhole(t *testing.T) {
 	d := fx.MustDecimal
-	value, whole, others, taken := d("100"), d("3"), d("0"), d("0")
-	for _, want := range []string{"33.3300000000", "33.3300000000", "33.3400000000"} {
-		part := Part(value, whole, others, taken, d("1"))
-		require.Equal(t, want, part.String())
-		others, taken = others.Add(d("1")), taken.Add(part)
+	for _, c := range []struct {
+		value, whole string
+		each, atMost string // a part is never more than a cent away from the others
+	}{{"100", "3", "33.33", "33.34"}, {"0.18", "12", "0.01", "0.02"}, {"0.06", "12", "0", "0.01"}, {"100", "144", "0.69", "0.70"}} {
+		others, taken := d("0"), d("0")
+		for others.Cmp(d(c.whole)) < 0 {
+			part := Part(d(c.value), d(c.whole), others, taken, d("1"))
+			require.True(t, part.Cmp(d(c.each)) >= 0 && part.Cmp(d(c.atMost)) <= 0, "%s for part %s of %s", part, others, c.value)
+			others, taken = others.Add(d("1")), taken.Add(part)
+		}
+		require.Zero(t, taken.Cmp(d(c.value)), "%s of %s", taken, c.value)
 	}
+	// One that was taken back, the first of three, is made up for by whoever comes next.
+	require.Equal(t, "33.3300000000", Part(d("100"), d("3"), d("2"), d("66.67"), d("1")).String())
+	require.Equal(t, "0.0000000000", Part(d("0.18"), d("12"), d("11"), d("0.22"), d("1")).String(), "others have more than their part")
 }

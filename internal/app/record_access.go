@@ -317,6 +317,7 @@ var otherPaths = map[string]string{
 	"/webhooks/connectors/{companyID}":                           "the provider signs for the connection",
 	"/webhooks/connectors/{companyID}/{connectionID}":            "the provider signs for the connection",
 	"/masterdata/products/{id}/units/{unit}":                     "see branches",
+	"/masterdata/products/{id}/units/{unit}/barcode":             "the barcode is that of the active company; products.saveBarcode finds the unit by its product",
 }
 
 // recordForm says which records the forms and JSON bodies of a module name.

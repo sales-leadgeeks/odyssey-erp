@@ -23,9 +23,12 @@ var (
 	// return delivery order that is not CONFIRMED when its row is locked.
 	// It is an ErrInvalidStatus.
 	ErrReturnNotConfirmed = fmt.Errorf("%w: return is not confirmed", ErrInvalidStatus)
+	// ErrNothingToCredit is returned for goods that are worth less than a cent beside what is credited already.
+	ErrNothingToCredit = errors.New("ar: credit note total must be positive")
 )
 
 func init() {
+	shared.RegisterUserSafeMessage(ErrNothingToCredit, "Nota kredit ini tidak bernilai: bersama yang sudah dikreditkan, barang ini tidak sampai satu sen lagi / This credit note is worth nothing: with what is credited already, these goods do not come to another cent")
 	shared.RegisterUserSafeMessage(ErrCreditNoteExists, "A credit note already exists for this return.")
 }
 

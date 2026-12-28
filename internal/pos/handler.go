@@ -564,6 +564,9 @@ func (h *Handler) listed(ctx context.Context, companyID int64, currency string, 
 	type sold struct{ product, unit int64 }
 	at := map[sold][]CatalogPrice{}
 	for i, p := range held {
+		if p.Price <= 0 && !asked[i].Unit.Base() {
+			continue // a unit without a price is not sold
+		}
 		key := sold{asked[i].ProductID, asked[i].Unit.ID}
 		at[key] = append(at[key], CatalogPrice{From: int64(asked[i].Quantity), Cents: cents(p.Price), List: p.List})
 	}

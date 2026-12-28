@@ -50,6 +50,15 @@ ALTER TABLE price_list_lines ADD COLUMN product_unit_id BIGINT, -- min_quantity 
     ADD CONSTRAINT price_list_lines_unit_fkey FOREIGN KEY (product_id, product_unit_id) REFERENCES product_units (product_id, id);
 ALTER TABLE price_list_lines DROP CONSTRAINT price_list_lines_period_id_product_id_min_quantity_key;
 ALTER TABLE price_list_lines ADD CONSTRAINT price_list_lines_once UNIQUE NULLS NOT DISTINCT (period_id, product_id, product_unit_id, min_quantity);
+
+-- A price is for what the unit is now, so the unit keeps its factor as it does for a line of a document.
+CREATE FUNCTION priced_in_unit() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE product_units SET used = TRUE WHERE id = NEW.product_unit_id AND NOT used;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER price_list_lines_unit BEFORE INSERT OR UPDATE ON price_list_lines FOR EACH ROW WHEN (NEW.product_unit_id IS NOT NULL) EXECUTE FUNCTION priced_in_unit();
 SELECT keep_numbers_finite('quotation_lines');
 SELECT keep_numbers_finite('sales_order_lines');
 SELECT keep_numbers_finite('delivery_order_lines');

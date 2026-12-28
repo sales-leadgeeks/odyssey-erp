@@ -1792,12 +1792,13 @@ func (q *Queries) UpdatePOLine(ctx context.Context, arg UpdatePOLineParams) erro
 }
 
 const valueReturnedPart = `-- name: ValueReturnedPart :exec
-UPDATE goods_return_grn_lines x SET value = CASE WHEN o.qty + x.quantity_returned = l.qty THEN l.value - o.value ELSE ROUND(l.value * x.quantity_returned / l.qty, 2) END
+UPDATE goods_return_grn_lines x SET value = GREATEST(ROUND(l.value * (o.qty + x.quantity_returned) / l.qty, 2) - o.value, 0)
 FROM grn_lines l CROSS JOIN LATERAL (SELECT COALESCE(SUM(y.quantity_returned), 0) AS qty, COALESCE(SUM(y.value), 0) AS value FROM goods_return_grn_lines y JOIN goods_return_grns h ON h.id = y.goods_return_grn_id WHERE y.grn_line_id = l.id AND y.id <> $1 AND h.status <> 'CANCELLED') o
 WHERE x.id = $1 AND l.id = x.grn_line_id AND l.value IS NOT NULL
 `
 
-// The part of a line of a receipt that goes back has its part of the value, and the last part the rest of it.
+// The part of a line of a receipt that goes back has its part of the value: that of all that went back up to it, rounded to
+// cents, less what the others have.
 func (q *Queries) ValueReturnedPart(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, valueReturnedPart, id)
 	return err

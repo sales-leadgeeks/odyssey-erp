@@ -62,7 +62,7 @@ func credit(returned []returnedGoods, billed []billedGoods) (map[int64][]CreateA
 						return err
 					}
 					if !b.Written.Base() { // its part of the line, which can have a cent of the order
-						part.net = b.Net.Mul(quantity).Div(b.Whole).Round(2)
+						part.net = units.Part(b.Net, b.Whole, b.Whole.Sub(b.Quantity), b.Net.Sub(b.Left.net), quantity)
 						part.tax = part.net.Mul(fx.Exact(b.TaxPct)).Div(fx.MustDecimal("100")).Round(2)
 					}
 					value = amounts{net: least(part.net, b.Left.net), tax: least(part.tax, b.Left.tax)}

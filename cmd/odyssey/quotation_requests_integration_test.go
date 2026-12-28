@@ -37,8 +37,10 @@ type quoting struct {
 	asker, chooser, both *sweepClient
 }
 
-func newQuoting(t *testing.T) *quoting {
-	q := &quoting{contracting: newContracting(t)}
+func newQuoting(t *testing.T) *quoting { return newQuotingFor(t, "full") }
+
+func newQuotingFor(t *testing.T, profile string) *quoting {
+	q := &quoting{contracting: newContractingFor(t, profile)}
 	tax := q.id(`INSERT INTO taxes(code,name,rate) VALUES($1,'PPN',11) RETURNING id`, "Q"+q.suffix)
 	q.bolt = q.goods(q.company, "BOLT", fmt.Sprintf("tax_id=%d", tax))
 	supplier := func(name, email string) int64 {

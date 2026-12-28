@@ -22,8 +22,10 @@ type tillSuite struct {
 	cashier, manager               *sweepClient
 }
 
-func newTillSuite(t *testing.T) *tillSuite {
-	f := &tillSuite{stockSuite: newStockSuite(t)}
+func newTillSuite(t *testing.T) *tillSuite { return newTillSuiteFor(t, "full") }
+
+func newTillSuiteFor(t *testing.T, profile string) *tillSuite {
+	f := &tillSuite{stockSuite: newStockSuiteFor(t, profile)}
 	f.cashierID, f.managerID = f.user("cashier", f.company, "pos.sell"), f.user("manager", f.company, "pos.manage")
 	f.user("viewer", f.company, "pos.view")
 	for product, rate := range map[int64]float64{f.a: 11.5, f.b: 0} {

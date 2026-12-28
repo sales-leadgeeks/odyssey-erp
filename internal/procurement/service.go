@@ -516,9 +516,9 @@ type ReceivedPart struct {
 	Value     *fx.Decimal
 }
 
-// valueParts gives lines of a receipt their part of what the order costs, where a further unit has to do with it. The part
-// that completes the quantity has the rest, so that 1,000 cartons at 100.00 come to 100,000.00 and not to 12,000 pieces at
-// 8.3333. A return makes room for another last part, which has what the returned goods cost.
+// valueParts gives lines of a receipt their part of what the order costs, where a further unit has to do with it. Each
+// part makes up for the rounding of those before it, so that 1,000 cartons at 100.00 come to 100,000.00 and not to 12,000 pieces at
+// 8.3333. What replaces returned goods costs what they did.
 func valueParts(order []POLine, before []ReceivedPart, lines []GRNLine) {
 	type taken struct{ quantity, value fx.Decimal }
 	zero := fx.MustDecimal("0")

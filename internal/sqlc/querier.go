@@ -1801,7 +1801,8 @@ type Querier interface {
 	ValueOfferedLines(ctx context.Context, arg ValueOfferedLinesParams) error
 	// The rate of the day of the award stays with the offers.
 	ValueOffersAt(ctx context.Context, arg ValueOffersAtParams) error
-	// The part of a line of a receipt that goes back has its part of the value, and the last part the rest of it.
+	// The part of a line of a receipt that goes back has its part of the value: that of all that went back up to it, rounded to
+	// cents, less what the others have.
 	ValueReturnedPart(ctx context.Context, id int64) error
 	VarGetRule(ctx context.Context, arg VarGetRuleParams) (VarianceRule, error)
 	VarInsertRule(ctx context.Context, arg VarInsertRuleParams) (VarianceRule, error)

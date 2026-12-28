@@ -174,8 +174,8 @@ func lineAmounts(quantity, unitPrice, discountPct, taxPct float64) (subtotal, ta
 type lineMoney struct{ subtotal, tax fx.Decimal }
 
 // invoiceAmounts are those of the lines of an invoice. Where some of them bill a part of an order in a further unit, the
-// totals of the invoice are made of them. Two invoices for the same line of an order wait for each other, or both would be
-// the last one, or neither.
+// totals of the invoice are made of them. Two invoices for the same line of an order wait for each other, or neither
+// would know what the other has.
 func invoiceAmounts(ctx context.Context, tx pgx.Tx, input *CreateARInvoiceInput) ([]lineMoney, error) {
 	amounts, parts := make([]lineMoney, len(input.Lines)), false
 	billed := map[int64][2]fx.Decimal{} // by lines before this one, which are not stored yet
@@ -215,6 +215,9 @@ func invoiceAmounts(ctx context.Context, tx pgx.Tx, input *CreateARInvoiceInput)
 			subtotal, tax = subtotal.Add(a.subtotal), tax.Add(a.tax)
 		}
 		input.Subtotal, input.TaxAmount, input.Total = subtotal.Float64(), tax.Float64(), subtotal.Add(tax).Float64()
+		if input.Total <= 0 {
+			return nil, ErrNothingToBill
+		}
 	}
 	return amounts, nil
 }

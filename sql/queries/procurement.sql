@@ -272,8 +272,9 @@ LEFT JOIN LATERAL (SELECT SUM(x.quantity_returned) AS qty, SUM(x.value) AS value
 WHERE g.po_id = @po_id::bigint AND g.company_id IS NOT DISTINCT FROM sqlc.narg(company_id)::bigint AND g.id <> @besides AND g.status IN ('DRAFT', 'POSTED') ORDER BY l.id;
 
 -- name: ValueReturnedPart :exec
--- The part of a line of a receipt that goes back has its part of the value, and the last part the rest of it.
-UPDATE goods_return_grn_lines x SET value = CASE WHEN o.qty + x.quantity_returned = l.qty THEN l.value - o.value ELSE ROUND(l.value * x.quantity_returned / l.qty, 2) END
+-- The part of a line of a receipt that goes back has its part of the value: that of all that went back up to it, rounded to
+-- cents, less what the others have.
+UPDATE goods_return_grn_lines x SET value = GREATEST(ROUND(l.value * (o.qty + x.quantity_returned) / l.qty, 2) - o.value, 0)
 FROM grn_lines l CROSS JOIN LATERAL (SELECT COALESCE(SUM(y.quantity_returned), 0) AS qty, COALESCE(SUM(y.value), 0) AS value FROM goods_return_grn_lines y JOIN goods_return_grns h ON h.id = y.goods_return_grn_id WHERE y.grn_line_id = l.id AND y.id <> $1 AND h.status <> 'CANCELLED') o
 WHERE x.id = $1 AND l.id = x.grn_line_id AND l.value IS NOT NULL;
 

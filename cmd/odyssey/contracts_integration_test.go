@@ -26,8 +26,10 @@ type contracting struct {
 	today time.Time
 }
 
-func newContracting(t *testing.T) *contracting {
-	c := &contracting{purchasing: newPurchasing(t, "full"), today: shared.BusinessToday()}
+func newContracting(t *testing.T) *contracting { return newContractingFor(t, "full") }
+
+func newContractingFor(t *testing.T, profile string) *contracting {
+	c := &contracting{purchasing: newPurchasing(t, profile), today: shared.BusinessToday()}
 	bossID, boss := c.everything("boss", c.company)
 	c.boss, c.wire = boss, c.goods(c.company, "WIRE", "")
 	policy := c.id(`INSERT INTO approval_policies(name,module,company_id,min_amount,created_by) VALUES('any','PO',$1,0,$2) RETURNING id`, c.company, bossID)

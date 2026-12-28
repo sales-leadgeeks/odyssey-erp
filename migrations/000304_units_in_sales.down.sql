@@ -94,6 +94,8 @@ DROP TRIGGER ar_credit_note_lines_written ON ar_credit_note_lines;
 ALTER TABLE ar_credit_note_lines DROP COLUMN written_unit_id, DROP COLUMN written_unit, DROP COLUMN written_num, DROP COLUMN written_den, DROP COLUMN written_qty, DROP COLUMN written_price;
 DROP TRIGGER pos_ticket_lines_written ON pos_ticket_lines;
 ALTER TABLE pos_ticket_lines DROP COLUMN written_unit_id, DROP COLUMN written_unit, DROP COLUMN written_num, DROP COLUMN written_den, DROP COLUMN written_qty, DROP COLUMN written_price;
+DROP TRIGGER price_list_lines_unit ON price_list_lines;
+DROP FUNCTION priced_in_unit();
 DELETE FROM price_list_lines WHERE product_unit_id IS NOT NULL;
 ALTER TABLE price_list_lines DROP CONSTRAINT price_list_lines_once;
 ALTER TABLE price_list_lines DROP COLUMN product_unit_id;

@@ -131,6 +131,11 @@ func TestALoadFromWhatWaitsToItsLastStop(t *testing.T) {
 
 	page := f.fetch("loader", fmt.Sprintf("/distribution/loads/new?warehouse_id=%d", f.from))
 	require.Contains(t, page, "Jl. Melati 1, Bogor, 16111")
+	unit := func(product int64) string {
+		return f.text(`SELECT p.name||' × %s '||u.code FROM products p JOIN units u ON u.id=p.unit_id WHERE p.id=$1`, product)
+	}
+	require.Contains(t, page, fmt.Sprintf(unit(f.milk), "2"))
+	require.Contains(t, page, fmt.Sprintf(unit(f.milk), "3")+", "+fmt.Sprintf(unit(f.bolts), "5"), "goods of a transfer")
 	require.Contains(t, page, "not known", "bolts have no weight")
 	require.Contains(t, page, "or more", "the transfer has milk and bolts")
 	require.NotContains(t, f.fetch("loader", fmt.Sprintf("/distribution/loads/new?warehouse_id=%d&q=melati", f.from)), third)

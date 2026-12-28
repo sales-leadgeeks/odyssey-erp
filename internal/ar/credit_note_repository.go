@@ -90,7 +90,7 @@ func credited(line CreateARCreditNoteLineInput, left creditedLine, known bool) (
 		return out, err
 	}
 	if left.wholeQuantity != nil {
-		out.subtotal = left.wholeSubtotal.Mul(quantity).Div(*left.wholeQuantity).Round(2)
+		out.subtotal = units.Part(*left.wholeSubtotal, *left.wholeQuantity, left.wholeQuantity.Sub(left.quantity), left.wholeSubtotal.Sub(left.subtotal), quantity)
 		out.tax = out.subtotal.Mul(fx.Exact(line.TaxPct)).Div(fx.MustDecimal("100")).Round(2)
 	}
 	if quantity.Cmp(left.quantity) >= 0 || out.subtotal.Cmp(left.subtotal) > 0 {
@@ -150,7 +150,7 @@ func createCreditNoteTx(ctx context.Context, tx creditNoteCreateTx, input Create
 	}
 	total := subtotal.Add(taxAmount)
 	if total.Cmp(fx.Decimal{}) <= 0 {
-		return nil, errors.New("ar: credit note total must be positive")
+		return nil, ErrNothingToCredit
 	}
 
 	creditNote := &ARCreditNote{

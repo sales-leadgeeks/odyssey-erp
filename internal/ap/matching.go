@@ -78,11 +78,8 @@ type OrderFact struct {
 	UnitPrice, LineValue, LineBilledNet fx.Decimal
 }
 
-// part is what a quantity of the line costs that is billed now. What completes the line has the rest of its value.
+// part is what a quantity of the line costs that is billed now, beside what is billed of the line already.
 func (f OrderFact) part(quantity fx.Decimal) fx.Decimal {
-	if f.LineBilled.Add(quantity).Cmp(f.LineOrdered) > 0 { // more than was ordered
-		return f.LineValue.Mul(quantity).Div(f.LineOrdered).Round(2)
-	}
 	return units.Part(f.LineValue, f.LineOrdered, f.LineBilled, f.LineBilledNet, quantity)
 }
 
@@ -291,11 +288,12 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts, freight m
 			}
 			net := now.quantity.Mul(fact.Price).Round(2)
 			if !fact.Unit.Base() && !fact.LineOrdered.IsZero() {
-				// Its part of the order. An invoice that was written before others were posted can have a cent more or
-				// less: the quantity times the price is right as well.
+				// Its part of the order. An invoice that was written before others were posted, or voided, can have the
+				// other of the two cents that the quantity times the price lies between: that is right as well.
 				net = fact.part(now.quantity)
-				if plain := fact.LineValue.Mul(now.quantity).Div(fact.LineOrdered).Round(2); plain.Cmp(fx.Exact(line.Subtotal).Round(2)) == 0 {
-					net = plain
+				billed, exact := fx.Exact(line.Subtotal).Round(2), fact.LineValue.Mul(now.quantity).Div(fact.LineOrdered)
+				if absolute(billed.Sub(exact)).Cmp(fx.MustDecimal("0.01")) < 0 {
+					net = billed
 				}
 				fact.LineBilled, fact.LineBilledNet = fact.LineBilled.Add(now.quantity), fact.LineBilledNet.Add(net)
 				facts[fact.POLineID] = fact

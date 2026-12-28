@@ -15,6 +15,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// withUnits runs a test in the profiles that offer further units.
+func withUnits(t *testing.T, test func(t *testing.T, profile string)) {
+	for _, profile := range []string{"full", "v0.11-finance"} {
+		t.Run(profile, func(t *testing.T) { test(t, profile) })
+	}
+}
+
 // further gives a product a unit on its page, and returns the name of it.
 func (f *httpSuite) further(c *sweepClient, product int64, name, factor, barcode string) string {
 	f.t.Helper()
@@ -28,8 +35,10 @@ func (f *httpSuite) further(c *sweepClient, product int64, name, factor, barcode
 
 // TestBoughtByTheCarton: one product from the request to the debit note, in cartons and in pieces. What was written is what
 // people read and pay; stock has pieces, and the ledger every cent.
-func TestBoughtByTheCarton(t *testing.T) {
-	m := newMatchingSuite(t)
+func TestBoughtByTheCarton(t *testing.T) { withUnits(t, boughtByTheCarton) }
+
+func boughtByTheCarton(t *testing.T, profile string) {
+	m := newMatchingSuiteFor(t, profile)
 	c := m.clerk
 	gain := m.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','EXPENSE') RETURNING id`, "GAIN"+m.suffix[8:])
 	for key, account := range map[string]int64{"loss": gain, "gain": gain, "inventory": m.ledger["INVENTORY"]} {
@@ -84,7 +93,7 @@ func TestBoughtByTheCarton(t *testing.T) {
 	_, text = c.tell(fmt.Sprintf("%s/units/%d", where, unit), url.Values{"factor": {"10"}, "buys": {"1"}, "active": {"1"}})
 	require.Contains(t, text, "This unit was used and stays as it is; switch it off and add another unit")
 	_, text = c.tell(fmt.Sprintf("%s/units/%d/remove", where, unit), nil)
-	require.Contains(t, text, "Documents have used this unit; switch it off instead")
+	require.Contains(t, text, "Documents or price lists have used this unit; switch it off instead")
 	other := m.id(`INSERT INTO units(code,name) VALUES($1,$1) RETURNING id`, "OTHER"+m.suffix)
 	edit := url.Values{"code": {label}, "name": {"Tea"}, "unit_id": {fmt.Sprint(other)}, "category_id": {m.text(`SELECT category_id::text FROM products WHERE id=$1`, product)}, "price": {"1"}, "cost_method": {"AVG"}, "is_active": {"on"}}
 	code, text = c.tell(where+"/edit", edit)
@@ -173,10 +182,89 @@ func TestBoughtByTheCarton(t *testing.T) {
 	require.Contains(t, page("/finance/ap/debit-notes/%d", last("ap_debit_notes")), carton)
 }
 
+// TestACartonArrivesByThePiece: each piece has its part of what the carton costs, never less than nothing, on receipts, on
+// what goes back, and on bills, which can be in pieces and have VAT.
+func TestACartonArrivesByThePiece(t *testing.T) { withUnits(t, aCartonArrivesByThePiece) }
+
+func aCartonArrivesByThePiece(t *testing.T, profile string) {
+	m := newMatchingSuiteFor(t, profile)
+	c, product := m.clerk, m.product(m.company, "TEA")
+	loss := m.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','EXPENSE') RETURNING id`, "LOSS"+m.suffix[8:])
+	for key, account := range map[string]int64{"loss": loss, "gain": loss, "inventory": m.ledger["INVENTORY"]} {
+		m.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES('INVENTORY',$1,$2) ON CONFLICT (module, key, company_id) DO UPDATE SET account_id=$2`, "inventory.adjustment."+key, account)
+	}
+	label := m.text(`SELECT sku FROM products WHERE id=$1`, product)
+	carton := m.further(c, product, "CTN", "12", "")
+	vat := m.id(`INSERT INTO taxes(code,name,rate) VALUES($1,'PPN',11) RETURNING id`, "V"+m.suffix)
+	order := func(price string) int64 {
+		t.Helper()
+		code, page := c.tell("/procurement/pos", url.Values{"product": {label}, "qty": {"1"}, "unit": {carton}, "price": {price}, "tax_id": {fmt.Sprint(vat)}, "supplier_id": {fmt.Sprint(m.supplier)}, "currency": {"IDR"}, "expected_warehouse_id": {fmt.Sprint(m.warehouse)}})
+		require.Equal(t, http.StatusSeeOther, code, page)
+		id := m.id(`SELECT MAX(id) FROM pos WHERE company_id=$1`, m.company)
+		m.exec(`UPDATE pos SET status='APPROVED', approved_at=NOW() WHERE id=$1`, id)
+		return id
+	}
+	receive := func(order int64, quantity, unit string) int64 {
+		t.Helper()
+		code, page := c.tell("/procurement/grns", url.Values{"po_id": {fmt.Sprint(order)}, "warehouse_id": {fmt.Sprint(m.warehouse)}, "received_at": {time.Now().Format(time.DateOnly)}, "product": {label}, "qty": {quantity}, "unit": {unit}, "unit_cost": {""}})
+		require.Equal(t, http.StatusSeeOther, code, page)
+		id := m.id(`SELECT MAX(id) FROM grns WHERE company_id=$1`, m.company)
+		c.tell(fmt.Sprintf("/procurement/grns/%d/post", id), nil)
+		require.Equal(t, "POSTED", m.text(`SELECT status FROM grns WHERE id=$1`, id))
+		return id
+	}
+
+	// Half a cent a piece: all twelve arrive.
+	cheap := order("0.06")
+	for range 12 {
+		receive(cheap, "1", "")
+	}
+	require.Equal(t, strings.Repeat("0.01,0.00,", 5)+"0.01,0.00", m.text(`SELECT STRING_AGG(l.value::text,',' ORDER BY l.id) FROM grn_lines l JOIN grns g ON g.id=l.grn_id WHERE g.po_id=$1`, cheap))
+
+	// A carton at 0.18 goes back by the piece.
+	receipt := receive(order("0.18"), "1", carton)
+	from := m.id(`SELECT id FROM grn_lines WHERE grn_id=$1`, receipt)
+	for range 12 {
+		code, page := c.tell(fmt.Sprintf("/procurement/grns/%d/return", receipt), url.Values{fmt.Sprintf("quantity_%d", from): {"1"}, "reason": {"wet"}})
+		require.Equal(t, http.StatusSeeOther, code, page)
+		c.tell(fmt.Sprintf("/procurement/returns/%d/confirm", m.id(`SELECT MAX(id) FROM goods_return_grns WHERE company_id=$1`, m.company)), nil)
+	}
+	require.Equal(t, strings.Repeat("0.02,0.01,", 5)+"0.02,0.01", m.text(`SELECT STRING_AGG(l.value::text,',' ORDER BY l.id) FROM goods_return_grn_lines l JOIN goods_return_grns r ON r.id=l.goods_return_grn_id AND r.status='CONFIRMED' WHERE l.grn_line_id=$1`, from))
+
+	// A carton at 100.00 with VAT is billed in pieces, by hand: 7, and then 5. The policy allows no difference.
+	po := order("100")
+	bill := func(quantity string) int64 {
+		t.Helper()
+		invoice := m.draft("grn", receive(po, quantity, ""))
+		line := m.text(`SELECT id::text FROM ap_invoice_lines WHERE ap_invoice_id=$1`, invoice)
+		_, page := c.tell(fmt.Sprintf("/finance/ap/matching/%d", invoice), url.Values{"document_number": {fmt.Sprintf("S%d%s", invoice, m.suffix)}, "due_date": {"2027-01-31"}, "line_id": {line}, "unit:" + line: {""}, "quantity:" + line: {quantity}, "unit_price:" + line: {"8.3333"}, "tax_pct:" + line: {"11"}})
+		require.Equal(t, "MATCHED", m.text(`SELECT status FROM ap_matching_runs WHERE ap_invoice_id=$1 ORDER BY id DESC LIMIT 1`, invoice), page)
+		m.post(m.boss, invoice)
+		return invoice
+	}
+	first, second := bill("7"), bill("5")
+	require.Equal(t, "POSTED 58.33 6.42 64.75,POSTED 41.67 4.58 46.25", m.text(`SELECT STRING_AGG(CONCAT_WS(' ',status,subtotal::numeric(18,2),tax_amount::numeric(18,2),total::numeric(18,2)),',' ORDER BY id) FROM ap_invoices WHERE id=ANY($1)`, []int64{first, second}))
+	require.EqualValues(t, 11, m.balance(m.ledger["VATIN"]))
+	require.Equal(t, "2", m.text(`SELECT COUNT(*)::text FROM ap_invoice_lines WHERE ap_invoice_id=ANY($1) AND written_unit_id IS NULL`, []int64{first, second}), "in pieces")
+
+	// And in cartons where the order is in pieces.
+	code, page := c.tell("/procurement/pos", url.Values{"product": {label}, "qty": {"24"}, "unit": {""}, "price": {"8.5"}, "tax_id": {fmt.Sprint(vat)}, "supplier_id": {fmt.Sprint(m.supplier)}, "currency": {"IDR"}, "expected_warehouse_id": {fmt.Sprint(m.warehouse)}})
+	require.Equal(t, http.StatusSeeOther, code, page)
+	po = m.id(`SELECT MAX(id) FROM pos WHERE company_id=$1`, m.company)
+	m.exec(`UPDATE pos SET status='APPROVED', approved_at=NOW() WHERE id=$1`, po)
+	invoice := m.draft("grn", receive(po, "24", ""))
+	line := m.text(`SELECT id::text FROM ap_invoice_lines WHERE ap_invoice_id=$1`, invoice)
+	c.tell(fmt.Sprintf("/finance/ap/matching/%d", invoice), url.Values{"document_number": {fmt.Sprintf("S%d%s", invoice, m.suffix)}, "due_date": {"2027-01-31"}, "line_id": {line}, "unit:" + line: {carton}, "quantity:" + line: {"2"}, "unit_price:" + line: {"102"}, "tax_pct:" + line: {"11"}})
+	require.Equal(t, "MATCHED", m.text(`SELECT status FROM ap_matching_runs WHERE ap_invoice_id=$1 ORDER BY id DESC LIMIT 1`, invoice))
+	require.Equal(t, "2.0000 "+carton+" 204.00 22.44 226.44", m.text(`SELECT CONCAT_WS(' ',l.written_qty,l.written_unit,i.subtotal::numeric(18,2),i.tax_amount::numeric(18,2),i.total::numeric(18,2)) FROM ap_invoices i JOIN ap_invoice_lines l ON l.ap_invoice_id=i.id WHERE i.id=$1`, invoice))
+}
+
 // TestAskedForByTheCarton: suppliers answer with a price for a carton, the order has it, and the contract is about pieces. In
 // a foreign currency each receipt has its part of the order at the rate of its day.
-func TestAskedForByTheCarton(t *testing.T) {
-	q := newQuoting(t)
+func TestAskedForByTheCarton(t *testing.T) { withUnits(t, askedForByTheCarton) }
+
+func askedForByTheCarton(t *testing.T, profile string) {
+	q := newQuotingFor(t, profile)
 	ledger := q.controlAccounts()
 	wire := q.id(`SELECT id FROM products WHERE sku=$1`, q.wire)
 	box := q.further(q.buyer, wire, "BOX", "7", "")
@@ -255,6 +343,23 @@ func TestWhoseUnits(t *testing.T) {
 		require.Equal(t, "12", f.text(`SELECT num::text FROM product_units WHERE id=$1`, unit))
 		_, page := c.tell(fmt.Sprintf("/masterdata/products/%d/units", shared), url.Values{"unit_id": {f.text(`SELECT unit_id::text FROM product_units WHERE id=$1`, unit)}, "factor": {"12"}})
 		require.Contains(t, page, "Every company uses this record")
+		// Each company has a barcode of its own for the carton of a product that all of them use, and changes nothing else.
+		of := f.id(`INSERT INTO product_units(product_id,unit_id,num,created_by) SELECT $1,unit_id,12,created_by FROM product_units WHERE id=$2 RETURNING id`, shared, unit)
+		at := fmt.Sprintf("/masterdata/products/%d", shared)
+		for who, code := range map[*sweepClient]string{c: "1" + barcode, stranger: "2" + barcode} {
+			form := who.do(http.MethodGet, at, nil, nil).Body.String()
+			require.Contains(t, form, fmt.Sprintf("%s/units/%d/barcode", at, of))
+			require.NotContains(t, form, `name="factor"`)
+			_, page = who.tell(fmt.Sprintf("%s/units/%d/barcode", at, of), url.Values{"barcode": {code}, "factor": {"5"}, "active": {""}})
+			require.Contains(t, page, "The barcode was saved")
+			require.Contains(t, page, code)
+			_, page = who.tell(fmt.Sprintf("%s/units/%d", at, of), url.Values{"barcode": {code}, "factor": {"5"}})
+			require.Contains(t, page, "Every company uses this record")
+		}
+		require.Equal(t, "12 true 2", f.text(`SELECT num||' '||active||' '||(SELECT COUNT(DISTINCT company_id) FROM wms_barcode_aliases WHERE product_unit_id=x.id) FROM product_units x WHERE id=$1`, of))
+		require.Equal(t, http.StatusNotFound, stranger.do(http.MethodPost, fmt.Sprintf("%s/units/%d/barcode", where, unit), url.Values{"barcode": {"x"}}, nil).Code)
+		require.Equal(t, http.StatusNotFound, c.do(http.MethodPost, fmt.Sprintf("%s/units/%d/barcode", at, unit), url.Values{"barcode": {"x"}}, nil).Code, "of another product")
+		require.Equal(t, http.StatusForbidden, reader.do(http.MethodPost, fmt.Sprintf("%s/units/%d/barcode", where, unit), nil, nil).Code)
 		again := f.text(`SELECT unit_id::text FROM product_units WHERE id=$1`, unit)
 		for factor, says := range map[string]string{"12": "The product has this unit already", "0": "a number or a fraction above zero", "1/0": "a number or a fraction above zero", "x": "a number or a fraction above zero", "1/x": "a number or a fraction above zero", "9999999999": "too large or too small"} {
 			_, page = c.tell(where+"/units", url.Values{"unit_id": {again}, "factor": {factor}})
@@ -289,8 +394,10 @@ func TestWhoseUnits(t *testing.T) {
 }
 
 // TestACartonIsScanned: the barcode of a carton counts what is in it.
-func TestACartonIsScanned(t *testing.T) {
-	f := newStockSuite(t)
+func TestACartonIsScanned(t *testing.T) { withUnits(t, aCartonIsScanned) }
+
+func aCartonIsScanned(t *testing.T, profile string) {
+	f := newStockSuiteFor(t, profile)
 	f.user("wave", f.company, "wms.manage", "master.view", "master.edit")
 	c := f.signIn("wave")
 	f.stock(f.a, 100, 100)
@@ -328,8 +435,10 @@ func (f *salesSuite) found(product int64, quantity, cost string) {
 
 // TestSoldByTheCarton: one product from the quotation to the credit note. Boxes are ordered, pieces leave, and the invoices
 // come to what was ordered to the cent.
-func TestSoldByTheCarton(t *testing.T) {
-	f := newSalesSuite(t, "full")
+func TestSoldByTheCarton(t *testing.T) { withUnits(t, soldByTheCarton) }
+
+func soldByTheCarton(t *testing.T, profile string) {
+	f := newSalesSuite(t, profile)
 	ledger := f.controlAccounts()
 	cost := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','EXPENSE') RETURNING id`, "COST"+f.suffix[8:])
 	for _, key := range []string{"INVENTORY inventory.adjustment.inventory", "INVENTORY inventory.adjustment.loss", "INVENTORY inventory.adjustment.gain", "AR ar.return.cogs"} {
@@ -432,9 +541,11 @@ func TestSoldByTheCarton(t *testing.T) {
 }
 
 // TestPartsOfACartonComeToIt: a carton at 100.00 leaves by the piece. No piece costs a hidden fraction: each invoice has its
-// part in cents, and the last one the rest.
-func TestPartsOfACartonComeToIt(t *testing.T) {
-	f := newSalesSuite(t, "v0.11-finance")
+// part in cents, and makes up for the rounding of those before it.
+func TestPartsOfACartonComeToIt(t *testing.T) { withUnits(t, partsOfACartonComeToIt) }
+
+func partsOfACartonComeToIt(t *testing.T, profile string) {
+	f := newSalesSuite(t, profile)
 	f.controlAccounts()
 	carton := f.further(f.c, f.bolt, "CTN", "3", "")
 	f.found(f.bolt, "100", "1")
@@ -444,24 +555,57 @@ func TestPartsOfACartonComeToIt(t *testing.T) {
 	}
 	f.press("/sales/orders", form)
 	order := f.id(`SELECT MAX(id) FROM sales_orders WHERE company_id=$1`, f.company)
-	require.Equal(t, "33.33 100.00", f.text(`SELECT l.unit_price||' '||o.total_amount FROM sales_order_lines l JOIN sales_orders o ON o.id=l.sales_order_id WHERE o.id=$1`, order))
-	f.press(fmt.Sprintf("/sales/orders/%d/confirm", order), nil)
-	line := f.id(`SELECT id FROM sales_order_lines WHERE sales_order_id=$1`, order)
-	for range 3 {
+	sendAndBill := func(order, line int64) string {
+		t.Helper()
 		f.press("/delivery/orders", url.Values{"sales_order_id": {fmt.Sprint(order)}, "warehouse_id": {fmt.Sprint(f.warehouse)}, "delivery_date": {f.today}, "so_line_id[]": {fmt.Sprint(line)}, "product_id[]": {fmt.Sprint(f.bolt)}, "quantity[]": {"1"}, "unit[]": {""}, "line_notes[]": {""}})
 		id := f.id(`SELECT MAX(id) FROM delivery_orders WHERE company_id=$1`, f.company)
 		for _, step := range []string{"confirm", "ship", "complete"} {
 			f.press(fmt.Sprintf("/delivery/orders/%d/%s", id, step), url.Values{"delivered_at": {f.today}})
 		}
-		f.press(fmt.Sprintf("/finance/ar/invoices/from-delivery/%d", id), url.Values{"due_date": {f.later}})
+		f.c.quiet()
+		_, page := f.c.tell(fmt.Sprintf("/finance/ar/invoices/from-delivery/%d", id), url.Values{"due_date": {f.later}})
+		return page
 	}
-	require.Equal(t, "33.3333 33.33,33.3333 33.33,33.3333 33.34", f.text(`SELECT STRING_AGG(l.unit_price::numeric(18,4)||' '||l.subtotal::numeric(18,2),',' ORDER BY l.id) FROM ar_invoice_lines l JOIN ar_invoices i ON i.id=l.ar_invoice_id WHERE i.so_id=$1`, order))
+	billed := func(order int64) string {
+		return f.text(`SELECT STRING_AGG(l.unit_price::numeric(18,4)||' '||l.subtotal::numeric(18,2),',' ORDER BY l.id) FROM ar_invoice_lines l JOIN ar_invoices i ON i.id=l.ar_invoice_id WHERE i.so_id=$1`, order)
+	}
+	require.Equal(t, "33.33 100.00", f.text(`SELECT l.unit_price||' '||o.total_amount FROM sales_order_lines l JOIN sales_orders o ON o.id=l.sales_order_id WHERE o.id=$1`, order))
+	f.press(fmt.Sprintf("/sales/orders/%d/confirm", order), nil)
+	line := f.id(`SELECT id FROM sales_order_lines WHERE sales_order_id=$1`, order)
+	for range 3 {
+		sendAndBill(order, line)
+	}
+	require.Equal(t, "33.3333 33.33,33.3333 33.34,33.3333 33.33", billed(order))
+
+	// Neither does a dozen of cheap ones: a piece is 0.015, and none of them is billed below zero. The last costs what others do.
+	dozen := f.further(f.c, f.bolt, "DOZ", "12", "")
+	form["unit"], form["unit_price"] = []string{dozen}, []string{"0.18"}
+	f.press("/sales/orders", form)
+	order = f.id(`SELECT MAX(id) FROM sales_orders WHERE company_id=$1`, f.company)
+	f.press(fmt.Sprintf("/sales/orders/%d/confirm", order), nil)
+	line = f.id(`SELECT id FROM sales_order_lines WHERE sales_order_id=$1`, order)
+	for range 12 {
+		sendAndBill(order, line)
+	}
+	require.Equal(t, strings.Repeat("0.0150 0.02,0.0150 0.01,", 5)+"0.0150 0.02,0.0150 0.01", billed(order))
+
+	// What is worth less than a cent has no invoice, and the page says why.
+	form["unit_price"] = []string{"0.06"}
+	f.press("/sales/orders", form)
+	order = f.id(`SELECT MAX(id) FROM sales_orders WHERE company_id=$1`, f.company)
+	f.press(fmt.Sprintf("/sales/orders/%d/confirm", order), nil)
+	line = f.id(`SELECT id FROM sales_order_lines WHERE sales_order_id=$1`, order)
+	sendAndBill(order, line)
+	require.Contains(t, sendAndBill(order, line), "This invoice is worth nothing")
+	require.Equal(t, "0.0050 0.01", billed(order))
 }
 
 // TestTheTillSellsCartons: at the price of the list for a carton, or of so many pieces; stock and reports have pieces, and
 // a carton comes back whole.
-func TestTheTillSellsCartons(t *testing.T) {
-	f := newTillSuite(t)
+func TestTheTillSellsCartons(t *testing.T) { withUnits(t, theTillSellsCartons) }
+
+func theTillSellsCartons(t *testing.T, profile string) {
+	f := newTillSuiteFor(t, profile)
 	_, clerk := f.everything("clerk", f.company)
 	p := newPricing(f.httpSuite, f.company)
 	name, sku := f.further(clerk, f.a, "CTN", "3", "8993"), f.text(`SELECT sku FROM products WHERE id=$1`, f.a)
@@ -497,6 +641,14 @@ func TestTheTillSellsCartons(t *testing.T) {
 	require.Empty(t, catalog(f.b), "a third is no quantity that can be sold")
 	require.NotEmpty(t, third)
 
+	// A thousandth of 4.00 is no cent: it is not sold, or five pieces would go with the ticket for nothing.
+	f.exec(`UPDATE products SET price=4 WHERE id=$1`, f.b)
+	tiny := f.further(clerk, f.b, "GRAIN", "1/1000", "")
+	require.Empty(t, catalog(f.b))
+	early := f.open(f.cashier, f.terminal, "100000")
+	f.refused(f.cashier, http.StatusBadRequest, "Give the unit a price in a price list", "/tickets", fmt.Sprintf(`{"session_id":%d,"lines":[{"product_id":%d,"quantity":1},{"product_id":%d,"unit":%q,"quantity":5000}]}`, early, f.a, f.b, tiny))
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM pos_tickets WHERE company_id=$1`, f.company))
+
 	// A list with 90.00 for a piece, 85.00 from six on, and for a carton 240.00, or 230.00 from two on out of a file.
 	p.tell("/sales/price-lists", url.Values{"name": {"Umum"}, "currency": {"IDR"}, "valid_from": {f.text(`SELECT CURRENT_DATE::text`)}}, "The list was made")
 	list := fmt.Sprintf("/sales/price-lists/%d", f.id(`SELECT MAX(id) FROM price_lists WHERE company_id=$1`, f.company))
@@ -510,11 +662,17 @@ func TestTheTillSellsCartons(t *testing.T) {
 	require.Contains(t, p.manager.do(http.MethodGet, draft, nil, nil).Body.String(), name)
 	p.tell(draft+"/release", nil, "The prices are released")
 	p.tell(list+"/edit", url.Values{"name": {"Umum"}, "is_default": {"1"}}, "was saved")
+	// The price is for a carton of three, so the carton stays one of three.
+	unitAt := fmt.Sprintf("/masterdata/products/%d/units/%d", f.a, f.id(`SELECT x.id FROM product_units x JOIN units u ON u.id=x.unit_id WHERE x.product_id=$1 AND u.code=$2`, f.a, name))
+	_, page := clerk.tell(unitAt, url.Values{"factor": {"30"}, "buys": {"1"}, "sells": {"1"}, "active": {"1"}, "barcode": {"8993"}})
+	require.Contains(t, page, "This unit was used and stays as it is; switch it off and add another unit")
+	_, page = clerk.tell(unitAt+"/remove", nil)
+	require.Contains(t, page, "Documents or price lists have used this unit; switch it off instead")
 	have = catalog(f.a)
 	require.Equal(t, "[{1 24000 Umum} {2 23000 Umum}] [{1 51000 Umum}]", fmt.Sprint(have[0].Prices, " ", have[1].Prices), "six pieces at 85.00")
 	require.Equal(t, six+" 6 "+f.text(`SELECT u.name FROM units u JOIN products p ON p.unit_id=u.id WHERE p.id=$1`, f.a), have[1].Name+" "+have[1].Is)
 
-	session := f.open(f.cashier, f.terminal, "100000")
+	session := early
 	line := func(unit string, quantity, cents int) string {
 		return fmt.Sprintf(`{"product_id":%d,"unit":%q,"quantity":%d,"unit_price_cents":%d}`, f.a, unit, quantity, cents)
 	}

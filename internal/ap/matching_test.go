@@ -7,6 +7,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 func orderFact(line, product int64, price, tax, ordered, received, billed string) OrderFact {
@@ -165,4 +166,19 @@ func TestLeftToBill(t *testing.T) {
 	require.Equal(t, map[int64]float64{1: 5, 2: 3}, quantities(bill))
 	_, err = billReceipt([]procurement.GRNLine{{ID: 9, ProductID: 99, Qty: 8}}, lines, nil)
 	require.ErrorIs(t, err, ErrGRNLineHasNoPOLine)
+}
+
+// TestAPartOfACartonMayBeACentOff: a dozen costs 0.18, so a piece is 0.015. Its bill has either cent, whatever was billed
+// or voided since it was written, and no other amount.
+func TestAPartOfACartonMayBeACentOff(t *testing.T) {
+	fact := orderFact(200, 7, "0.015", "0", "12", "12", "1")
+	fact.Unit = units.Unit{ID: 1, Name: "CTN", Num: 12, Den: 1}
+	fact.UnitPrice, fact.LineValue, fact.LineBilledNet = fx.MustDecimal("0.18"), fx.MustDecimal("0.18"), fx.MustDecimal("0.02")
+	order := int64(200)
+	for amount, want := range map[float64]string{0: MatchException, 0.01: MatchExact, 0.02: MatchExact, 0.03: MatchException} {
+		line := APInvoiceLine{ID: 1, POLineID: &order, ProductID: 7, Quantity: 1, UnitPrice: 0.015, Subtotal: amount}
+		run, err := match(APInvoiceWithDetails{APInvoice: APInvoice{ID: 1, Total: amount}, Lines: []APInvoiceLine{line}}, MatchingPolicy{ID: 3, RequireReceipt: true}, map[int64]OrderFact{200: fact}, nil)
+		require.NoError(t, err)
+		require.Equal(t, want, run.Status, "%v", amount)
+	}
 }

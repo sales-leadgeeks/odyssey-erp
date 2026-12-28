@@ -26,7 +26,7 @@ CREATE TABLE product_units (
     buys BOOLEAN NOT NULL DEFAULT TRUE,
     sells BOOLEAN NOT NULL DEFAULT TRUE,
     active BOOLEAN NOT NULL DEFAULT TRUE,
-    used BOOLEAN NOT NULL DEFAULT FALSE, -- by a line
+    used BOOLEAN NOT NULL DEFAULT FALSE, -- by a line of a document or, since 000304, of a price list
     created_by BIGINT NOT NULL REFERENCES users(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (product_id, unit_id),

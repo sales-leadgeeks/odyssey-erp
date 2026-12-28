@@ -130,11 +130,13 @@ func decimalText(r *big.Rat) string {
 	return r.RatString()
 }
 
-// Part is what a part of something costs whose whole costs value. The part that completes it has the rest, which is value
-// less what the others have, so that all of them together are value: that is how nobody loses a cent.
+// Part is what a part of something costs whose whole costs value: what all parts up to this one cost, rounded to cents, less
+// what the others have. So each part makes up for the rounding of those before it, and all of them together are value. It is
+// never below zero, whatever the others have.
 func Part(value, whole, others, othersValue, quantity fx.Decimal) fx.Decimal {
-	if others.Add(quantity).Cmp(whole) == 0 {
-		return value.Sub(othersValue).Round(2)
+	part := value.Mul(others.Add(quantity)).Div(whole).Round(2).Sub(othersValue).Round(2)
+	if part.Cmp(fx.Decimal{}) < 0 {
+		return fx.MustDecimal("0")
 	}
-	return value.Mul(quantity).Div(whole).Round(2)
+	return part
 }

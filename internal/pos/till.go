@@ -25,6 +25,7 @@ var (
 	ErrNoProduct     = errors.New("pos: product cannot be sold")
 	ErrDiscount      = errors.New("pos: discount is not allowed")
 	ErrUnit          = errors.New("pos: product is not sold in this unit")
+	ErrNoUnitPrice   = errors.New("pos: unit comes to nothing at the price of the base unit")
 	ErrUneven        = errors.New("pos: quantity does not come out in the base unit")
 	ErrPartOfUnit    = errors.New("pos: a part of a unit comes back")
 	ErrNothingToPay  = errors.New("pos: nothing to pay")
@@ -51,6 +52,7 @@ func init() {
 		ErrNoTax:         "Produk ini belum memiliki pajak; pilih pajaknya di data produk, 0% bila tidak kena pajak / This product has no tax yet; choose one in the product data, 0% if it is not taxed",
 		ErrNoProduct:     "Produk ini tidak dapat dijual / This product cannot be sold",
 		ErrUnit:          "Produk ini tidak dijual dalam satuan ini lagi; muat ulang katalog / This product is not sold in this unit any more; reload the catalog",
+		ErrNoUnitPrice:   "Satuan ini belum memiliki harga: menurut harga satuan dasarnya nilainya kurang dari satu sen. Isi harga untuk satuan ini di daftar harga / This unit has no price: at the price of the base unit it comes to less than a cent. Give the unit a price in a price list",
 		ErrUneven:        "Jumlah ini tidak pas dalam satuan dasar produknya; kembalikan lebih banyak, atau semuanya / This quantity does not come out in the base unit of the product; take back more of it, or all",
 		ErrPartOfUnit:    "Barang kembali dalam satuan pada tiket, misalnya satu karton utuh, karena harganya untuk satuan itu. Bila pelanggan menyimpan sebagian: terima kembali seluruh kartonnya, lalu jual yang disimpan sebagai penjualan baru / Goods come back in the unit of the ticket, such as a whole carton, because the price is for that. If the customer keeps some of it: take the whole carton back, and sell what is kept as a new sale",
 		ErrDiscount:      "Hanya pengelola yang dapat memberi diskon / Only a manager can give a discount",
@@ -317,6 +319,8 @@ func (t *Till) Sell(ctx context.Context, c Cashier, in Ticket) (Ticket, error) {
 				return err
 			case rate == nil:
 				return ErrNoTax
+			case !written[i].Base() && priceCents <= 0: // nobody has decided to give it away
+				return ErrNoUnitPrice
 			case line.UnitPriceCents != 0 && line.UnitPriceCents != priceCents:
 				return ErrPriceChanged
 			}

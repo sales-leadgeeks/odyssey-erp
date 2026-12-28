@@ -69,13 +69,14 @@ func factorOf(text string) (num, den int64, err error) {
 	return of.Num().Int64(), of.Denom().Int64(), nil
 }
 
-// changeUnits runs change for a product that the request may change, and writes down what was done.
-func (h *Handler) changeUnits(done string, change func(ctx context.Context, tx pgx.Tx, r *http.Request, product int64) (map[string]any, error)) http.HandlerFunc {
+// changeUnits runs change for a product that the request may change, or for one that it sees if ofCompany says that only
+// something of the company changes, and writes down what was done.
+func (h *Handler) changeUnits(done string, ofCompany bool, change func(ctx context.Context, tx pgx.Tx, r *http.Request, product int64) (map[string]any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		product, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 		scope := shared.ScopeFrom(r.Context())
 		err := pgx.BeginFunc(r.Context(), h.pool, func(tx pgx.Tx) error {
-			if err := shared.Find(r.Context(), tx, shared.Products, product, true); err != nil {
+			if err := shared.Find(r.Context(), tx, shared.Products, product, !ofCompany); err != nil {
 				return err
 			}
 			meta, err := change(r.Context(), tx, r, product)
@@ -153,6 +154,17 @@ func saveUnit(ctx context.Context, tx pgx.Tx, r *http.Request, product int64) (m
 	return meta, setBarcode(ctx, tx, product, unit, r.PostFormValue("barcode"))
 }
 
+// saveBarcode is what a company may change of a unit of a product that all companies use.
+func saveBarcode(ctx context.Context, tx pgx.Tx, r *http.Request, product int64) (map[string]any, error) {
+	unit, _ := strconv.ParseInt(chi.URLParam(r, "unit"), 10, 64)
+	var name string
+	if err := tx.QueryRow(ctx, `SELECT u.code FROM product_units x JOIN units u ON u.id=x.unit_id WHERE x.id=$1 AND x.product_id=$2 FOR SHARE OF x`, unit, product).Scan(&name); err != nil {
+		return nil, err
+	}
+	barcode := r.PostFormValue("barcode")
+	return map[string]any{"changed": name, "barcode": strings.TrimSpace(barcode)}, setBarcode(ctx, tx, product, unit, barcode)
+}
+
 func removeUnit(ctx context.Context, tx pgx.Tx, r *http.Request, product int64) (map[string]any, error) {
 	unit, _ := strconv.ParseInt(chi.URLParam(r, "unit"), 10, 64)
 	var name string
@@ -162,7 +174,7 @@ func removeUnit(ctx context.Context, tx pgx.Tx, r *http.Request, product int64) 
 		return nil, err
 	}
 	if used {
-		return nil, said("Satuan ini sudah dipakai di dokumen; nonaktifkan saja", "Documents have used this unit; switch it off instead")
+		return nil, said("Satuan ini sudah dipakai di dokumen atau daftar harga; nonaktifkan saja", "Documents or price lists have used this unit; switch it off instead")
 	}
 	_, err = tx.Exec(ctx, `DELETE FROM product_units WHERE id=$1 AND product_id=$2`, unit, product)
 	return map[string]any{"removed": name}, err
@@ -183,5 +195,7 @@ func (h *Handler) unitsOf(r *http.Request, product Product, base string, data ma
 	for _, right := range granted {
 		edits = edits || right == internalShared.PermMasterEdit
 	}
-	data["Further"], data["Units"], data["Edits"], data["Base"] = further, choices, edits, base
+	// Of a product that all companies use, a company has its own barcodes and no more.
+	shares := edits && errors.Is(shared.Find(r.Context(), h.pool, shared.Products, product.ID, true), shared.ErrSharedRecord)
+	data["Further"], data["Units"], data["Edits"], data["Barcodes"], data["Base"] = further, choices, edits && !shares, shares, base
 }

@@ -9,9 +9,9 @@ Not in `v0.10-core`.
 
 On the page of the product (`/masterdata/products/{id}`, right `master.edit`): the unit, how much one of it is, whether it
 is for buying, for selling or both, and its barcode. Every company sees the units of a shared product, and only an
-administrator of the organization changes them. Barcodes belong to the company.
+administrator of the organization changes them. Barcodes belong to the company, which sets its own also for a shared product.
 
-- Once a document has used a unit, how much it is does not change any more. Switch it off and add another unit with
+- Once a document or a price list has used a unit, how much it is does not change any more. Switch it off and add another unit with
   another name. What was ordered in it can still arrive, be billed and go back in it.
 - The base unit cannot be changed once anything counts in it: stock or movements, purchase or sales documents, price
   lists, recipes or production orders, or a further unit. The form says which. This holds in all profiles.
@@ -34,13 +34,14 @@ have `unit`.
 
 ## What goods cost
 
-1,000 cartons of 12 at 100.00 are 100,000.00 in the ledger, not 12,000 pieces at 8.3333. Each receipt gets its part of what
-the line of the order costs, in cents, and **the last part gets the rest**, so that all of them come to the order.
+1,000 cartons of 12 at 100.00 are 100,000.00 in the ledger, not 12,000 pieces at 8.3333. A receipt gets what all that has arrived of the
+line costs together, rounded to cents, less what the receipts before it have. So **each part makes up for the rounding of
+those before it**, never by more than a cent, and all of them come to the order: pieces from a carton of 12 at 0.18 cost
+0.02, 0.01, 0.02 and so on. No part is below zero.
 
-"Last" is the part that completes the ordered quantity. Drafts of receipts count, cancelled receipts and
-goods that were sent back do not. If the last part goes back or its receipt is cancelled, the one that fills the
-gap is the last. The same holds for the returns of a line of a receipt: the one that returns the last of it takes back the rest
-of its value. It holds for the bills of an order, too.
+Drafts of receipts count as arrived, cancelled receipts and goods that were sent back do not: what arrives instead of
+them costs what they did. The returns of a line of a receipt share its value in the same way, and so do the bills and debit
+notes of an order.
 
 A cost that somebody types on a receipt instead of the price of the order counts as it stands. The average cost of
 the stock has four decimals as before; what is left of a value by that shows in the difference between stock and ledger.
@@ -53,9 +54,9 @@ the stock has four decimals as before; what is left of a value by that shows in 
 - A delivery order proposes the unit of the order, or the base unit if what is left does not come out in that. Any
   unit in which the product is sold can be chosen, and also for goods that come back.
 - An invoice has the goods as they left, at the price of the order for that unit with up to four decimals. Its amount is the part
-  of the order in cents, and the last invoice of a line gets the rest: three invoices for a carton of three at 100.00 are 33.33,
-  33.33 and 33.34. An invoice that is voided no longer counts; the one that completes the quantity then is the last. A credit
-  note credits its part of the invoice.
+  of the order in cents, as [above](#what-goods-cost): three invoices for a carton of three at 100.00 are 33.33, 33.34 and 33.33.
+  An invoice that is voided no longer counts, and the next one makes up for it. Goods that do not come to another cent get no
+  invoice. A credit note credits its part of the invoice in the same way.
 - The file for Coretax has the unit, quantity and price of the invoice. Give further units their
   [tax code](tax-compliance.md) as well.
 - Orders from web shops stay in the base unit, and stock is reported to the shops in it.
@@ -66,7 +67,8 @@ the stock has four decimals as before; what is left of a value by that shows in 
 ## At the till
 
 A product that is sold in further units has them in the cart, and the barcode of a carton adds a carton. The till sells whole
-units, and only those of which one comes out in the base unit. The receipt names the unit.
+units, and only those of which one comes out in the base unit and that have a price: a thousandth of 4.00 is less than a
+cent, and needs one in a price list. The receipt names the unit.
 
 Goods come back in the unit of the ticket: a whole carton, not three pieces of it, because the price was for the carton and
 a piece may cost more by itself. If the customer keeps some of it, take the carton back and sell what is kept as a new
@@ -78,6 +80,6 @@ sale. There is no refund without a ticket.
   costs what the contract says for its pieces, rounded to four decimals, and is compared with that.
 - Suppliers answer a request for quotation with a price for the unit that was asked for.
 - Three-way matching compares quantities in the base unit and prices for the unit of the bill. A bill can be written in
-  another unit than its order; choose it beside the quantity. A line that nobody changes keeps its amount, with the
-  cent of the rest.
+  another unit than its order; choose it beside the quantity. A line that nobody changes keeps its amount. That of a
+  part can have either of the two cents that quantity times price lies between.
 - A debit note credits its part of what the bill charged.

@@ -96,7 +96,7 @@ func billedAmounts(w units.Written, discountPct, taxPct float64, net *fx.Decimal
 }
 
 // bill puts a quantity of a line of the order on an invoice, in the unit of the order if it comes out in that. The invoice
-// bills its part of what the line costs, and the last one the rest. facts remember it for the next line.
+// bills its part of what the line costs. facts remember it for the next line.
 func bill(line procurement.POLine, receiptLine *int64, facts map[int64]OrderFact, quantity fx.Decimal) CreateAPInvoiceLineInput {
 	fact := facts[line.ID]
 	billed := billLine(line, receiptLine, fact, quantity)
