@@ -259,10 +259,11 @@ func (s *Service) OpenInvoices(ctx context.Context, companyID, first int64) ([]O
 func (s *Service) KeepCredits(free Freer) { s.free = free }
 
 // PlannedAdvances uses the advances that somebody chose for an invoice when it is posted: Hold locks them before the
-// journal, and Use settles the invoice with them.
+// journal, and Use settles the invoice with them. GiveBack frees what an invoice has used of any advance when it is voided.
 type PlannedAdvances interface {
 	Hold(ctx context.Context, tx pgx.Tx, companyID, invoiceID int64) error
 	Use(ctx context.Context, tx pgx.Tx, companyID, invoiceID, actorID int64) error
+	GiveBack(ctx context.Context, tx pgx.Tx, companyID, invoiceID, actorID int64, why string) error
 }
 
 // UseAdvances lets invoices use advances as they are posted.
@@ -609,6 +610,17 @@ func (s *Service) VoidARInvoice(ctx context.Context, companyID int64, input Void
 		balances, err := tx.InvoiceBalancesTx(ctx, ids)
 		if err != nil {
 			return err
+		}
+		if s.planned != nil && balances[invoice.ID] < locked[0].Total-0.004 {
+			if err := s.planned.GiveBack(ctx, tx.PGXTx(), companyID, invoice.ID, input.VoidedBy, input.VoidReason); err != nil {
+				return err
+			}
+			if locked, err = tx.LockInvoicesForUpdate(ctx, ids); err != nil {
+				return err
+			}
+			if balances, err = tx.InvoiceBalancesTx(ctx, ids); err != nil {
+				return err
+			}
 		}
 		if math.Abs(balances[invoice.ID]-locked[0].Total) > 0.004 {
 			return ErrInvoicePartlySettled

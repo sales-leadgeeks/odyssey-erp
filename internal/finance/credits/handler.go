@@ -386,6 +386,12 @@ func (h *Handler) ForInvoice(side Side) func(r *http.Request, id int64, draft bo
 				h.logger.Error("planned advances of an invoice", slog.String("side", string(side)), slog.Any("error", err))
 			}
 		}
+		if company, _ := shared.CompanyIDFromContext(r.Context()); !draft {
+			var err error
+			if shown.Settled, err = h.service.OnlyAdvances(r.Context(), side, company, id); err != nil {
+				h.logger.Error("what has settled an invoice", slog.String("side", string(side)), slog.Any("error", err))
+			}
+		}
 		return h.shown(r, side, shown, func(company int64) ([]Credit, error) {
 			return h.service.Of(r.Context(), side, company, id)
 		})

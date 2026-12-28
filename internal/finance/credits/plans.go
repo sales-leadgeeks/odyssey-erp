@@ -136,3 +136,23 @@ func (p Planner) Use(ctx context.Context, tx pgx.Tx, companyID, invoiceID, actor
 	}
 	return nil
 }
+
+// GiveBack takes back that an invoice which is voided has used advances, with their VAT, on the day of the void. The invoice has
+// to be locked. What else has settled it stays.
+func (p Planner) GiveBack(ctx context.Context, tx pgx.Tx, companyID, invoiceID, actorID int64, why string) error {
+	rows, err := tx.Query(ctx, Mover{Side: p.Side}.sql(`SELECT p.id FROM {ar}_payments p WHERE p.company_id=$1 AND p.advance_account_id IS NOT NULL AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id)
+		AND (SELECT SUM(a.amount) FROM {ar}_payment_allocations a WHERE a.{ar}_payment_id=p.id AND a.{ar}_invoice_id=$2)>0 AND p.id IN (SELECT a.{ar}_payment_id FROM {ar}_payment_allocations a WHERE a.{ar}_invoice_id=$2) ORDER BY p.id FOR UPDATE`), companyID, invoiceID)
+	if err != nil {
+		return err
+	}
+	used, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	for _, id := range used {
+		if err := p.Service.release(ctx, tx, p.Side, companyID, actorID, id, invoiceID, why); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -14,7 +14,7 @@ ALTER TABLE tax_capture_outbox DROP CONSTRAINT tax_capture_outbox_source_type_ch
     ADD CONSTRAINT tax_capture_outbox_source_type_check CHECK (source_type IN ('AR_INVOICE','AR_CREDIT_NOTE','AP_INVOICE','AP_DEBIT_NOTE','AP_PAYMENT','POS_TICKET','POS_REFUND'));
 ALTER TABLE tax_documents DROP CONSTRAINT tax_documents_source_type_check,
     ADD CONSTRAINT tax_documents_source_type_check CHECK (source_type IN ('AR_INVOICE','AR_CREDIT_NOTE','AP_INVOICE','AP_DEBIT_NOTE','POS_TICKET','POS_REFUND'));
-DROP TABLE advance_plans;
+DROP TABLE advance_plans, tax_invoice_replacements;
 DROP FUNCTION unused_money(DATE);
 CREATE FUNCTION unused_money(as_of DATE) RETURNS TABLE (side TEXT, payment_id BIGINT, company_id BIGINT, party_id BIGINT, currency TEXT, rate NUMERIC, amount NUMERIC, advance_account_id BIGINT)
 LANGUAGE sql STABLE AS $$

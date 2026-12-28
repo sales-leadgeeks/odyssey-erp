@@ -271,14 +271,13 @@ func TestAdvancesOfBothSides(t *testing.T) {
 			require.Equal(t, "agreed by mail "+firstNumber, a.text(`SELECT (meta->>'note')||' '||(meta->>'order') FROM audit_logs WHERE entity=$1 AND action='settle' AND entity_id=$2 AND meta->>'note' IS NOT NULL`, s.name+"_payment", idOf(advance)))
 			require.Contains(t, a.page(a.carla, list, http.StatusOK), "Used up")
 
-			// An invoice that used it stands until the use is taken back.
-			a.carla.do(http.MethodPost, other+"/void", url.Values{"reason": {"x"}}, nil)
-			require.Equal(t, "POSTED", a.status(other))
+			// The use is taken back, by itself and with the invoice.
 			release := advance + "/invoices/" + idOf(other) + "/release"
 			a.refuses(a.carla, release, nil, "Give a reason")
 			a.does(a.carla, release, url.Values{"note": {"wrong order"}})
 			a.refuses(a.carla, release, url.Values{"note": {"twice"}}, "is not used for that invoice")
 			require.Equal(t, "250000 open, 100000 in advance", a.agrees(s))
+			a.does(a.carla, advance+"/settle", use(other, "100000", "agreed by mail"))
 			a.carla.do(http.MethodPost, other+"/void", url.Values{"reason": {"x"}}, nil)
 			require.Equal(t, "VOID", a.status(other))
 			require.Equal(t, "0 open, 100000 in advance", a.agrees(s))

@@ -307,47 +307,61 @@ func (s *Service) Release(ctx context.Context, side Side, companyID, actorID, id
 		return ErrReason
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		mover := Mover{Side: side, Ledger: s.ledger, Tax: s.tax}
+		mover := Mover{Side: side}
 		if _, err := tx.Exec(ctx, mover.sql(`SELECT 1 FROM {ar}_invoices WHERE id=$1 AND company_id=$2 FOR UPDATE`), invoiceID, companyID); err != nil {
 			return err
 		}
-		credit, _, err := free(ctx, tx, side, companyID, id)
-		if err != nil {
-			return err
-		}
-		if !credit.Advance {
-			return ErrNotFound
-		}
-		var number, text string
 		var vatted bool
-		err = tx.QueryRow(ctx, mover.sql(`SELECT i.number,SUM(a.amount)::text,SUM(a.vat_base)<>0 FROM {ar}_payment_allocations a JOIN {ar}_invoices i ON i.id=a.{ar}_invoice_id WHERE a.{ar}_payment_id=$1 AND i.id=$2 GROUP BY i.id HAVING SUM(a.amount)>0`), id, invoiceID).Scan(&number, &text, &vatted)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotUsed
-		}
-		if err != nil {
+		if err := tx.QueryRow(ctx, mover.sql(`SELECT COALESCE(SUM(a.vat_base),0)<>0 FROM {ar}_payment_allocations a JOIN {ar}_payments p ON p.id=a.{ar}_payment_id WHERE p.id=$1 AND p.company_id=$2 AND a.{ar}_invoice_id=$3`), id, companyID, invoiceID).Scan(&vatted); err != nil {
 			return err
 		}
-		if side == Receivable && vatted {
-			if written, err := written(ctx, tx, companyID, invoiceID); err != nil {
-				return err
-			} else if written {
-				return ErrWritten
-			}
-		}
-		used, err := fx.ParseDecimal(text)
-		if err != nil {
-			return err
-		}
-		if err := mover.off(ctx, tx, id, invoiceID, used, used, actorID); err != nil {
-			return err
-		}
-		if side == Payable { // receivables have a trigger for it
-			if _, err := tx.Exec(ctx, `UPDATE ap_invoices i SET status='POSTED',updated_at=NOW() WHERE i.id=$1 AND i.status='PAID' AND (SELECT b.balance FROM invoice_balances b WHERE b.side='ap' AND b.id=i.id)>0`, invoiceID); err != nil {
+		if vatted {
+			if err := unwritten(ctx, tx, side, companyID, invoiceID, ErrWritten); err != nil {
 				return err
 			}
 		}
-		return audit(ctx, tx, side, companyID, actorID, "release", id, map[string]any{"payment": credit.Number, "invoice": number, "amount": used.Round(2).String(), "note": note})
+		return s.release(ctx, tx, side, companyID, actorID, id, invoiceID, note)
 	})
+}
+
+// release is Release in a transaction that has locked the invoice, whatever its tax invoice says.
+func (s *Service) release(ctx context.Context, tx pgx.Tx, side Side, companyID, actorID, id, invoiceID int64, note string) error {
+	credit, _, err := free(ctx, tx, side, companyID, id)
+	if err != nil {
+		return err
+	}
+	if !credit.Advance {
+		return ErrNotFound
+	}
+	mover := Mover{Side: side, Ledger: s.ledger, Tax: s.tax}
+	var number, text string
+	err = tx.QueryRow(ctx, mover.sql(`SELECT i.number,SUM(a.amount)::text FROM {ar}_payment_allocations a JOIN {ar}_invoices i ON i.id=a.{ar}_invoice_id WHERE a.{ar}_payment_id=$1 AND i.id=$2 GROUP BY i.id HAVING SUM(a.amount)>0`), id, invoiceID).Scan(&number, &text)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotUsed
+	}
+	if err != nil {
+		return err
+	}
+	used, err := fx.ParseDecimal(text)
+	if err != nil {
+		return err
+	}
+	if err := mover.off(ctx, tx, id, invoiceID, used, used, actorID); err != nil {
+		return err
+	}
+	if side == Payable { // receivables have a trigger for it
+		if _, err := tx.Exec(ctx, `UPDATE ap_invoices i SET status='POSTED',updated_at=NOW() WHERE i.id=$1 AND i.status='PAID' AND (SELECT b.balance FROM invoice_balances b WHERE b.side='ap' AND b.id=i.id)>0`, invoiceID); err != nil {
+			return err
+		}
+	}
+	return audit(ctx, tx, side, companyID, actorID, "release", id, map[string]any{"payment": credit.Number, "invoice": number, "amount": used.Round(2).String(), "note": note})
+}
+
+// OnlyAdvances says whether advances alone, and tax that was withheld, have settled an invoice, so that it can be voided.
+func (s *Service) OnlyAdvances(ctx context.Context, side Side, companyID, invoiceID int64) (only bool, err error) {
+	err = s.pool.QueryRow(ctx, Mover{Side: side}.sql(`SELECT COALESCE((SELECT i.status='PAID' AND i.opening_id IS NULL AND i.total<=(SELECT COALESCE(SUM(a.amount),0) FROM {ar}_payment_allocations a JOIN {ar}_payments p ON p.id=a.{ar}_payment_id WHERE a.{ar}_invoice_id=i.id AND (p.advance_account_id IS NOT NULL OR p.amount=0))
+		FROM {ar}_invoices i WHERE i.id=$1 AND i.company_id=$2),FALSE)`), invoiceID, companyID).Scan(&only)
+	return only, err
 }
 
 // Advances returns the advances of a company that were not reversed, those that are not used up first, at most 500.
@@ -525,5 +539,6 @@ type Shown struct {
 	InvoiceID int64  // or zero for an order
 	Draft     bool   // the invoice cannot use any yet
 	Uses      bool   // the viewer may use them
+	Settled   bool   // the invoice is paid with advances alone, and can be voided
 	New       string // where the viewer records one for the order
 }

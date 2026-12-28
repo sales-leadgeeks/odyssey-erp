@@ -35,7 +35,7 @@ another order needs a reason, which is kept in the audit.
   moment in which the invoice is posted, also when it is posted by itself after matching. If too little is left by then, the
   invoice stays in draft and says so. Nothing is reserved: another invoice can be faster.
 - Taking a use back: on the page of the advance, with a reason. The invoice is open again and the money is an advance as before.
-  An invoice that used one can be voided only after that.
+- Voiding an invoice frees the advances that it has used, on that day. Payments have to be reversed before.
 - A credit or debit note on a settled invoice gives the money back to the advance.
 - Paid back: record it on the page of the advance; that can be taken back as well. If an invoice has used some in between, the
   cents of a foreign currency may round another way; that cent is an exchange difference.
@@ -71,9 +71,11 @@ an advance to a supplier the number of their tax invoice is needed. The books ha
   takes them. `/tax/coretax` lists both to be entered in Coretax itself; their numbers are entered here like others. An advance
   that was reversed in the same tax period, before it had a number, needs none.
 - A tax invoice says what of it an advance has had. So plan an advance with VAT on the draft: once the tax invoice of a customer's
-  invoice has its number, or is in a file for Coretax, such an advance is refused, and a use cannot be taken back before the file
-  is withdrawn, or the tax record cancelled because the invoice is to be voided. The advance can still be reversed, and a credit note written: `/tax/coretax` then lists
-  the invoice as one whose tax invoice has to be replaced, until its number was entered again.
+  invoice has its number, or is in a file for Coretax, such an advance is refused, and a use cannot be taken back: void the
+  invoice, or withdraw a file that has no numbers yet. The same holds if the tax record of the invoice was cancelled by hand.
+- **To be replaced.** A credit note, a refund and the reversal of an advance are still possible after the number. `/tax/coretax`
+  then lists the invoice, or the advance itself, as one whose tax invoice has to be replaced or cancelled in Coretax. Somebody
+  marks it when that is done, also in a locked period; who and when is in the audit. A later change lists it again.
 - An advance from the opening balances is taken over without its VAT, as the trial balance has it, and with the VAT beside it if
   its tax invoice was made in the old program. Only its use is in the tax records here.
 

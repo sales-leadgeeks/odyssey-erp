@@ -160,10 +160,11 @@ func (s *Service) SetIntegrationHandler(handler procurement.IntegrationHandler) 
 func (s *Service) KeepCredits(free Freer) { s.free = free }
 
 // PlannedAdvances uses the advances that somebody chose for an invoice when it is posted: Hold locks them before the
-// journal, and Use settles the invoice with them.
+// journal, and Use settles the invoice with them. GiveBack frees what an invoice has used of any advance when it is voided.
 type PlannedAdvances interface {
 	Hold(ctx context.Context, tx pgx.Tx, companyID, invoiceID int64) error
 	Use(ctx context.Context, tx pgx.Tx, companyID, invoiceID, actorID int64) error
+	GiveBack(ctx context.Context, tx pgx.Tx, companyID, invoiceID, actorID int64, why string) error
 }
 
 // UseAdvances lets invoices use advances as they are posted.
@@ -564,6 +565,15 @@ func (s *Service) VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) e
 		current, ok := locked[inv.ID]
 		if !ok {
 			return ErrInvoiceNotFound
+		}
+		if s.planned != nil && !current.InBatch && current.Balance.Cmp(current.Total) != 0 {
+			if err := s.planned.GiveBack(ctx, tx.PGXTx(), input.CompanyID, inv.ID, input.VoidedBy, input.VoidReason); err != nil {
+				return err
+			}
+			if locked, err = tx.LockInvoices(ctx, []int64{inv.ID}); err != nil {
+				return err
+			}
+			current = locked[inv.ID]
 		}
 		posted := current.Status == APStatusPosted
 		if posted && !current.InBatch && current.Balance.Cmp(current.Total) != 0 {

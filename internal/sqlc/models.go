@@ -7174,6 +7174,14 @@ type TaxInvoiceNumberRange struct {
 	Digits        pgtype.Int2        `json:"digits"`
 }
 
+type TaxInvoiceReplacement struct {
+	ID            int64              `json:"id"`
+	TaxDocumentID int64              `json:"tax_document_id"`
+	Vat           int64              `json:"vat"`
+	ReplacedBy    int64              `json:"replaced_by"`
+	ReplacedAt    pgtype.Timestamptz `json:"replaced_at"`
+}
+
 type TaxLedgerEntry struct {
 	ID                  int64              `json:"id"`
 	CompanyID           int64              `json:"company_id"`

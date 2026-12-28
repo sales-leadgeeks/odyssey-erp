@@ -173,7 +173,7 @@ func (r *Repository) Coretax(ctx context.Context, companyID, periodID int64) (pa
 	if page.Advances, err = r.advances(ctx, companyID, periodID); err != nil {
 		return page, err
 	}
-	if page.Outdated, err = r.outdated(ctx, companyID, periodID); err != nil {
+	if page.Outdated, err = outdatedOf(ctx, r.pool, companyID, periodID, 0); err != nil {
 		return page, err
 	}
 	units, products := []int64{}, []int64{}
@@ -230,30 +230,57 @@ func (r *Repository) advances(ctx context.Context, companyID, periodID int64) ([
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Advance])
 }
 
-// Outdated is an invoice whose tax invoice says that advances have had more VAT of it than they have now, or less: one was
-// reversed, or a credit note gave its money back, after the tax invoice got its number.
+// Outdated is an invoice or an advance whose tax invoice says that advances have more VAT than they have now, or less: one was
+// reversed or paid back, or a credit note gave its money back, after the tax invoice got its number.
 type Outdated struct {
-	ID               int64
-	Number, Customer string
-	Day              time.Time
-	TaxNumber        string
-	Said, Now        Money
+	DocumentID, SourceID int64
+	Advance              bool
+	Number, Customer     string
+	Day                  time.Time
+	TaxNumber            string
+	Said, Now            Money
 }
 
-// outdated returns those of a period, and those that became so in it.
-func (r *Repository) outdated(ctx context.Context, companyID, periodID int64) ([]Outdated, error) {
-	rows, err := r.pool.Query(ctx, `SELECT d.source_id,d.source_number,d.counterparty_name,d.issue_date::timestamptz,d.tax_number,u.said::bigint,u.now::bigint
-		FROM (SELECT DISTINCT a.ar_invoice_id AS id FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE p.company_id=$1 AND a.vat_base<>0) i
-		JOIN v_tax_document_status d ON d.company_id=$1 AND d.source_type='AR_INVOICE' AND d.source_id=i.id AND d.status='ISSUED' AND d.tax_number IS NOT NULL
+// outdated are those of company $1 that period $2 has or that became so in it; or document $3, whatever its period. moved is
+// all that has changed the VAT of advances that a document speaks of. What a tax invoice says is what there was when it got
+// its number, or when somebody last said that it was replaced.
+const outdated = `WITH moved AS (
+		SELECT 'AR_INVOICE' AS source_type,a.ar_invoice_id AS source_id,a.vat_base AS vat,a.created_at,'AR_ADVANCE_USE' AS change,a.id FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE p.company_id=$1 AND a.vat_base<>0
+		UNION ALL SELECT 'AR_ADVANCE',COALESCE(p.refunds_id,p.reverses_id,p.id),p.vat_base,p.created_at,'AR_ADVANCE',p.id FROM ar_payments p WHERE p.company_id=$1 AND p.vat_base<>0)
+	SELECT d.id,d.source_id,d.source_type='AR_ADVANCE',d.source_number,d.counterparty_name,d.issue_date::timestamptz,d.tax_number,COALESCE(MAX(m.vat),SUM(x.vat) FILTER (WHERE x.created_at<=w.at),0)::bigint,SUM(x.vat)::bigint
+	FROM moved x JOIN v_tax_document_status d ON d.company_id=$1 AND d.source_type=x.source_type AND d.source_id=x.source_id AND d.sign=1 AND d.status='ISSUED' AND d.tax_number IS NOT NULL
+		LEFT JOIN tax_documents o ON o.source_type=x.change AND o.source_id=x.id
 		CROSS JOIN LATERAL (SELECT COALESCE((SELECT n.entered_at FROM tax_document_numbers n WHERE n.tax_document_id=d.id),d.created_at) AS at) w
-		CROSS JOIN LATERAL (SELECT COALESCE(SUM(a.vat_base) FILTER (WHERE a.created_at<=w.at),0) AS said,SUM(a.vat_base) AS now,
-				BOOL_OR(a.created_at>w.at AND EXISTS (SELECT 1 FROM tax_documents o WHERE o.source_type='AR_ADVANCE_USE' AND o.source_id=a.id AND o.tax_period_id=$2)) AS here
-			FROM ar_payment_allocations a WHERE a.ar_invoice_id=i.id AND a.vat_base<>0) u
-		WHERE u.said<>u.now AND (d.tax_period_id=$2 OR u.here) ORDER BY d.issue_date,d.id LIMIT 200`, companyID, periodID)
+		LEFT JOIN LATERAL (SELECT r.vat,r.replaced_at FROM tax_invoice_replacements r WHERE r.tax_document_id=d.id AND r.replaced_at>=w.at ORDER BY r.id DESC LIMIT 1) m ON TRUE
+	WHERE $3::bigint=0 OR d.id=$3
+	GROUP BY d.id,d.source_id,d.source_type,d.source_number,d.counterparty_name,d.issue_date,d.tax_number,d.tax_period_id
+	HAVING COALESCE(MAX(m.vat),SUM(x.vat) FILTER (WHERE x.created_at<=w.at),0)<>SUM(x.vat) AND ($3<>0 OR d.tax_period_id=$2 OR COALESCE(BOOL_OR(o.tax_period_id=$2 AND x.created_at>COALESCE(m.replaced_at,w.at)),FALSE))
+	ORDER BY d.issue_date,d.id LIMIT 200`
+
+func outdatedOf(ctx context.Context, db rowsOrRow, companyID, periodID, documentID int64) ([]Outdated, error) {
+	rows, err := db.Query(ctx, outdated, companyID, periodID, documentID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Outdated])
+}
+
+// MarkReplaced notes that somebody has replaced a tax invoice in Coretax, or cancelled it, so that it says now what the page
+// has shown. It changes no number and no tax, and may be said in a locked period. A later change asks for it again.
+func (r *Repository) MarkReplaced(ctx context.Context, companyID, actorID, documentID int64, now string) error {
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		found, err := outdatedOf(ctx, tx, companyID, 0, documentID)
+		if err != nil {
+			return err
+		}
+		if documentID <= 0 || len(found) != 1 || strconv.FormatInt(int64(found[0].Now), 10) != now {
+			return invalid("Uang mukanya sudah berubah lagi, atau ini sudah ditandai; lihat daftarnya", "Its advances have changed again, or this was marked already; look at the list")
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO tax_invoice_replacements(tax_document_id,vat,replaced_by) VALUES($1,$2,$3)`, documentID, int64(found[0].Now), actorID); err != nil {
+			return err
+		}
+		return coretaxAudit(ctx, tx, companyID, actorID, "replaced", "tax_document", documentID, map[string]any{"number": found[0].Number, "tax_number": found[0].TaxNumber, "from": found[0].Said, "to": found[0].Now})
+	})
 }
 
 // TemplateContent returns an official file as it was uploaded.
@@ -585,8 +612,7 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 				bad(e.line, "faktur "+e.ours+" sudah punya nomor "+k.Has, "invoice "+e.ours+" has number "+k.Has+" already")
 				continue
 			}
-			// Replacing a number by itself says that the tax invoice was replaced under it.
-			if seen[k.ID] = e.line; k.Has == e.theirs && !replace || len(wrong) > 0 {
+			if seen[k.ID] = e.line; k.Has == e.theirs || len(wrong) > 0 {
 				continue
 			}
 			var taken bool

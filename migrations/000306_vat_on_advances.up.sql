@@ -98,6 +98,15 @@ ALTER TABLE tax_documents DROP CONSTRAINT tax_documents_source_type_check,
     ADD CONSTRAINT tax_documents_source_type_check CHECK (source_type IN ('AR_INVOICE','AR_CREDIT_NOTE','AP_INVOICE','AP_DEBIT_NOTE','POS_TICKET','POS_REFUND','AR_ADVANCE','AR_ADVANCE_USE','AP_ADVANCE','AP_ADVANCE_USE'));
 ALTER TABLE tax_capture_outbox DROP CONSTRAINT tax_capture_outbox_source_type_check,
     ADD CONSTRAINT tax_capture_outbox_source_type_check CHECK (source_type IN ('AR_INVOICE','AR_CREDIT_NOTE','AP_INVOICE','AP_DEBIT_NOTE','AP_PAYMENT','POS_TICKET','POS_REFUND','AR_ADVANCE','AR_ADVANCE_USE','AP_ADVANCE','AP_ADVANCE_USE'));
+-- Somebody has replaced or cancelled a tax invoice at the tax office since its advances changed. vat is what it says of them now.
+CREATE TABLE tax_invoice_replacements (
+    id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    tax_document_id BIGINT NOT NULL REFERENCES tax_documents(id) ON DELETE RESTRICT,
+    vat             BIGINT NOT NULL,
+    replaced_by     BIGINT NOT NULL REFERENCES users(id),
+    replaced_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX tax_invoice_replacements_document ON tax_invoice_replacements(tax_document_id,id);
 CREATE FUNCTION enqueue_advance_tax() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_TABLE_NAME IN ('ar_payments','ap_payments') THEN

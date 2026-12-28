@@ -36,6 +36,7 @@ var (
 	ErrLessVAT    = errors.New("credits: invoice has less VAT than the part of the advance")
 	ErrNumbered   = errors.New("credits: tax invoice was written without the advance")
 	ErrWritten    = errors.New("credits: tax invoice was written with the advance")
+	ErrUnrecorded = errors.New("credits: tax record of the invoice was cancelled")
 	ErrTooLarge   = errors.New("credits: amount is too large for the books")
 )
 
@@ -54,7 +55,8 @@ func init() {
 		ErrReason:     "Tulis alasannya / Give a reason",
 		ErrLessVAT:    "PPN faktur ini lebih kecil daripada PPN bagian uang muka itu; pakai lebih sedikit, atau catat pengembaliannya / This invoice has less VAT than that part of the advance; use less of it, or record that it was paid back",
 		ErrNumbered:   "Faktur pajak dari faktur ini sudah bernomor atau ada di berkas untuk Coretax, tanpa uang muka ini. Uang muka dengan PPN direncanakan pada draf faktur; untuk yang ini tarik dahulu berkasnya / The tax invoice of this invoice has its number, or is in a file for Coretax, without this advance. Advances with VAT are planned on the draft of an invoice; for this one withdraw the file first",
-		ErrWritten:    "Faktur pajak dari faktur ini sudah bernomor atau ada di berkas untuk Coretax, dan memuat uang muka ini. Tarik dahulu berkasnya; atau, bila fakturnya akan dibatalkan, batalkan dahulu catatannya di halaman Pajak. Nota kredit tetap dapat dibuat / The tax invoice of this invoice has its number, or is in a file for Coretax, and has this advance. First withdraw the file; or, if the invoice is to be voided, first cancel its record on the tax page. A credit note is possible nevertheless",
+		ErrWritten:    "Faktur pajak dari faktur ini sudah bernomor atau ada di berkas untuk Coretax, dan memuat uang muka ini. Batalkan fakturnya, dan uang mukanya kembali; berkas yang belum bernomor dapat ditarik dahulu / The tax invoice of this invoice has its number, or is in a file for Coretax, and has this advance. Void the invoice, and the advance is free again; a file without numbers can be withdrawn first",
+		ErrUnrecorded: "Catatan pajak dari faktur ini sudah dibatalkan atau diganti, jadi PPN uang muka tidak dapat berubah dengannya. Batalkan fakturnya / The tax record of this invoice was cancelled or replaced, so VAT of an advance cannot change with it. Void the invoice",
 		ErrOtherOrder: "Uang muka ini untuk pesanan lain; tulis alasannya bila tetap dipakai untuk faktur ini / This advance is for another order; give a reason to use it for this invoice nevertheless",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
@@ -302,16 +304,29 @@ func (s *Service) Settle(ctx context.Context, side Side, companyID, actorID, id,
 	})
 }
 
-// written says whether the tax invoice of an invoice of a customer has its number or is in a file for Coretax, and lets nobody
-// write one until the transaction ends. The invoice has to be locked.
-func written(ctx context.Context, tx pgx.Tx, companyID, invoiceID int64) (is bool, err error) {
+// unwritten refuses to change what an invoice has used of advances with VAT: with already, if it is one of a customer whose tax
+// invoice has its number or is in a file for Coretax, and if its tax record was cancelled by hand, as the ledger would change
+// without it. Nobody can do either until the transaction ends. The invoice has to be locked.
+func unwritten(ctx context.Context, tx pgx.Tx, side Side, companyID, invoiceID int64, already error) error {
+	source := strings.ToUpper(string(side)) + "_INVOICE"
 	// A file is written with the tax period locked, and may have this invoice in a moment.
-	if _, err = tx.Exec(ctx, `SELECT 1 FROM tax_periods WHERE id=(SELECT d.tax_period_id FROM tax_documents d WHERE d.company_id=$2 AND d.source_type='AR_INVOICE' AND d.source_id=$1) FOR SHARE`, invoiceID, companyID); err != nil {
-		return
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM tax_periods WHERE id=(SELECT d.tax_period_id FROM tax_documents d WHERE d.company_id=$2 AND d.source_type=$3 AND d.source_id=$1) FOR SHARE`, invoiceID, companyID, source); err != nil {
+		return err
 	}
-	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM v_tax_document_status d WHERE d.company_id=$2 AND d.source_type='AR_INVOICE' AND d.source_id=$1 AND d.status='ISSUED' AND (d.tax_number IS NOT NULL
-		OR EXISTS (SELECT 1 FROM tax_invoice_file_documents x JOIN tax_invoice_files f ON f.id=x.file_id AND f.withdrawn_at IS NULL WHERE x.tax_document_id=d.id)))`, invoiceID, companyID).Scan(&is)
-	return
+	var issued, written bool
+	err := tx.QueryRow(ctx, `SELECT d.status='ISSUED',d.source_type='AR_INVOICE' AND (d.tax_number IS NOT NULL OR EXISTS (SELECT 1 FROM tax_invoice_file_documents x JOIN tax_invoice_files f ON f.id=x.file_id AND f.withdrawn_at IS NULL WHERE x.tax_document_id=d.id))
+		FROM v_tax_document_status d WHERE d.company_id=$2 AND d.source_type=$3 AND d.source_id=$1`, invoiceID, companyID, source).Scan(&issued, &written)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil // not recorded yet
+	case err != nil:
+		return err
+	case !issued:
+		return ErrUnrecorded
+	case written:
+		return already
+	}
+	return nil
 }
 
 // settle is Settle in a transaction. planned says that the invoice is posted by it, so that nobody has written a tax invoice
@@ -344,13 +359,12 @@ func (s *Service) settle(ctx context.Context, tx pgx.Tx, side Side, companyID, a
 	if credit.OrderID != 0 && !same && note == "" {
 		return ErrOtherOrder
 	}
-	if side == Receivable && !planned && credit.Taxed() {
-		if written, err := written(ctx, tx, companyID, invoiceID); err != nil {
+	if !planned && credit.Taxed() {
+		if err := unwritten(ctx, tx, side, companyID, invoiceID, ErrNumbered); err != nil {
 			return err
-		} else if written {
-			return ErrNumbered
 		}
 	}
+
 	due, err := fx.ParseDecimal(left)
 	if err != nil {
 		return err

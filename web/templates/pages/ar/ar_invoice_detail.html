@@ -42,8 +42,8 @@
                 <button type="submit" class="btn btn--danger">Batalkan draft / Discard</button>
             </form>
             {{ end }}
-            {{ if and (eq (printf "%s" $inv.Status) "POSTED") (not $inv.OpeningID) }}
-            <form action="/finance/ar/invoices/{{ $inv.ID }}/void" method="post" class="inline-form" data-confirm="Jurnal faktur akan dibalik. Lanjutkan?">
+            {{ if and (not $inv.OpeningID) (or (eq (printf "%s" $inv.Status) "POSTED") (and $.Data.Advances $.Data.Advances.Settled)) }}
+            <form action="/finance/ar/invoices/{{ $inv.ID }}/void" method="post" class="inline-form" data-confirm="Jurnal faktur akan dibalik, dan uang muka yang dipakainya kembali menjadi uang muka. Lanjutkan?">
                 <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
                 <input type="text" name="reason" class="form-input" aria-label="Alasan pembatalan" placeholder="Alasan pembatalan" required maxlength="500">
                 <button type="submit" class="btn btn--danger">Batalkan faktur / Void</button>

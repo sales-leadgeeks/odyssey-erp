@@ -253,6 +253,7 @@ var pathRecords = map[string]string{
 	"/settings/integrations/events/{event}":                 ownedBy("outbox_events"),
 	"/tax/documents/{id}":                                   ownedBy("tax_documents"),
 	"/tax/periods/{id}":                                     ownedBy("tax_periods"),
+	"/tax/coretax/documents/{id}":                           ownedBy("tax_documents"),
 	"/tax/coretax/files/{id}":                               ownedBy("tax_invoice_files"),
 	"/tax/settings/identity/{id}":                           ownedBy("company_tax_identities"),
 	"/tax/settings/account/{id}":                            ownedBy("tax_account_mappings"),

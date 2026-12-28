@@ -34,6 +34,9 @@ func (s *SettingsHandler) mountCoretax(r chi.Router) {
 		r.Post("/coretax/files/{id}/withdraw", s.coretaxChange(func(r *http.Request, company, actor int64) (string, error) {
 			return "Berkas dibatalkan; fakturnya masuk ke berkas berikutnya / The file was withdrawn; its invoices go into the next one", s.repo.WithdrawInvoiceFile(r.Context(), company, actor, pathID(r), r.PostFormValue("reason"))
 		}))
+		r.Post("/coretax/documents/{id}/replaced", s.coretaxChange(func(r *http.Request, company, actor int64) (string, error) {
+			return "Dicatat: faktur pajaknya sudah diganti atau dibatalkan di Coretax / Noted: the tax invoice was replaced or cancelled in Coretax", s.repo.MarkReplaced(r.Context(), company, actor, pathID(r), r.PostFormValue("now"))
+		}))
 		r.Post("/coretax/numbers", s.coretaxChange(func(r *http.Request, company, actor int64) (string, error) {
 			stored, voided, err := s.repo.EnterNumbers(r.Context(), company, coretaxPeriod(r), actor, r.PostFormValue("numbers"), r.PostFormValue("replace") == "1")
 			indonesian, english := fmt.Sprintf("%d nomor disimpan", stored), fmt.Sprintf("%d numbers were stored", stored)
