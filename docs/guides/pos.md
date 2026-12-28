@@ -46,6 +46,7 @@ to `v0.11-finance` and `full`.
 - A ticket can be paid in parts (`CASH`, `CARD`, `BANK`). The payment that settles it
   completes it, takes the goods out of stock and posts the journal in one
   transaction; when one of them is refused, nothing is saved.
+- A product can be sold in further [units](units.md#at-the-till), such as a carton; its barcode adds one to the cart.
 - Each payment carries an `idempotency_key`. Repeating it returns the first payment
   and the status of its ticket, so a lost connection does not charge twice. The page
   keeps such a sale until the server has said what became of it, and does not let the
@@ -64,7 +65,7 @@ several methods debits the account of each.
 
 "Refund" at the till returns all that is left of a ticket. The page of the ticket
 (`/pos/history/tickets/{id}`, also from the list of tickets at the till) takes single
-lines back, in whole pieces.
+lines back, in whole pieces, or in whole cartons if they were sold by the [carton](units.md#at-the-till).
 
 - Each return needs a reason. It takes the goods back at the cost at which they left.
 - A line gives back its part of price, discount and tax. In money and in the accounts of

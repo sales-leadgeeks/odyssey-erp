@@ -229,7 +229,11 @@ func (h *Handler) setPrice(a act, list, period int64) error {
 	if err = cmp.Or(err, err2); err != nil {
 		return err
 	}
-	return h.lists.SetPrice(a.r.Context(), a.company, a.user, list, period, product.ID, quantity, price)
+	unit, err := product.UnitNamed(a.text("unit"), choices.Selling)
+	if err != nil {
+		return err
+	}
+	return h.lists.SetPrice(a.r.Context(), a.company, a.user, list, period, product.ID, unit, quantity, price)
 }
 
 // show renders a page with what read finds.
@@ -371,9 +375,11 @@ func (h *Handler) validity(w http.ResponseWriter, r *http.Request, status int, w
 		data["Wrong"], data["WrongRows"], data["Most"] = wrong, count, mostPrices
 		if validity.Released == nil {
 			// With more than these the page gets too large, and people know the code or have a file.
-			if data["Products"], err = h.choices.Products(r.Context(), company); len(data["Products"].([]choices.Product)) > 1000 {
-				data["Products"] = nil
+			var products []choices.Product
+			if products, err = h.choices.Products(r.Context(), company); len(products) <= 1000 {
+				data["Products"] = products
 			}
+			data["Units"] = choices.UnitNames(products, choices.Selling)
 		}
 		return err
 	})

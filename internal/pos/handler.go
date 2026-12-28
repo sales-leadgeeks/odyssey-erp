@@ -19,6 +19,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
@@ -104,7 +105,7 @@ func answer(w http.ResponseWriter, r *http.Request, status int, result any, err 
 		shared.WriteHTTPError(w, http.StatusBadRequest, shared.UserSafeMessage(err)+" ("+part.Number+")")
 	case errors.Is(err, ErrNotFound):
 		http.Error(w, "not found", http.StatusNotFound)
-	case errors.Is(err, ErrPriceChanged), errors.Is(err, ErrTerminalBusy):
+	case errors.Is(err, ErrPriceChanged), errors.Is(err, ErrUnit), errors.Is(err, ErrTerminalBusy):
 		shared.WriteErrorStatus(w, http.StatusConflict, err)
 	default:
 		slog.WarnContext(r.Context(), "till refused", slog.String("path", r.URL.Path), slog.Any("error", err))
@@ -359,6 +360,17 @@ type CatalogProduct struct {
 	Barcode        string `json:"barcode"`
 	// Prices are those of a price list, by the quantity from which each counts. PriceCents is that of one.
 	Prices []CatalogPrice `json:"prices,omitempty" db:"-"`
+	Units  []CatalogUnit  `json:"units,omitempty" db:"-"`
+}
+
+// CatalogUnit is a further unit that a product is sold in, such as a carton, with what one of it costs. Its prices count from
+// so many of it on.
+type CatalogUnit struct {
+	Name       string         `json:"name"`
+	Is         string         `json:"is"` // such as 12 PCS
+	Barcode    string         `json:"barcode"`
+	PriceCents int64          `json:"price_cents"`
+	Prices     []CatalogPrice `json:"prices,omitempty"`
 }
 
 // CatalogPrice is what a product costs from a quantity on. List names the price list, if it is from one.
@@ -479,42 +491,112 @@ func (h *Handler) loadCatalog(ctx context.Context, c Cashier) (CatalogResponse, 
 	return data, nil
 }
 
-// listed gives products the prices of the general price list.
+// step is a quantity from which a price of the general price list can count: of a further unit if it has one, and of the base
+// unit otherwise.
+type step struct {
+	product, unit int64
+	from          float64
+}
+
+// listed gives products the prices of the general price list, and the further units that they are sold in.
 func (h *Handler) listed(ctx context.Context, companyID int64, currency string, products []CatalogProduct) error {
 	if h.till == nil || !h.till.lists {
 		return nil
 	}
-	// Whole pieces are sold, so a price from 2.5 on begins with three. What holds at each step is for prices.Find to say.
-	rows, err := h.pool.Query(ctx, `SELECT l.product_id,x.step::float8 FROM price_list_lines l CROSS JOIN LATERAL (VALUES (1),(GREATEST(CEIL(l.min_quantity),1))) x(step)
+	rows, err := h.pool.Query(ctx, `SELECT l.product_id,COALESCE(l.product_unit_id,0),l.min_quantity::float8 FROM price_list_lines l
 		WHERE l.company_id=$1 AND l.period_id=ANY(ARRAY(SELECT v.id FROM price_lists p JOIN price_list_periods v ON v.price_list_id=p.id AND v.company_id=p.company_id
-			WHERE p.company_id=$1 AND p.is_default AND v.released_at IS NOT NULL AND v.valid_from<=$2 AND (v.valid_to IS NULL OR v.valid_to>=$2))) GROUP BY 1,2 ORDER BY 1,2`, companyID, shared.BusinessToday().Format(time.DateOnly))
+			WHERE p.company_id=$1 AND p.is_default AND v.released_at IS NOT NULL AND v.valid_from<=$2 AND (v.valid_to IS NULL OR v.valid_to>=$2))) ORDER BY 1,3`, companyID, shared.BusinessToday().Format(time.DateOnly))
 	if err != nil {
 		return err
 	}
-	var asked []prices.Asked
-	var id int64
-	var step float64
-	if _, err := pgx.ForEachRow(rows, []any{&id, &step}, func() error {
-		asked = append(asked, prices.Asked{ProductID: id, Quantity: step, Pieces: step})
+	steps := map[int64][]step{}
+	var one step
+	if _, err := pgx.ForEachRow(rows, []any{&one.product, &one.unit, &one.from}, func() error {
+		steps[one.product] = append(steps[one.product], one)
 		return nil
-	}); err != nil || len(asked) == 0 {
+	}); err != nil {
 		return err
+	}
+	of, barcodes, err := h.soldBy(ctx, companyID)
+	if err != nil {
+		return err
+	}
+	// Whole units are sold, so a price from 2.5 on begins with three. What holds at each step is for prices.Find to say.
+	var asked []prices.Asked
+	ask := func(product int64, unit units.Unit) {
+		at := []float64{1}
+		for _, s := range steps[product] {
+			from := s.from
+			if s.unit == 0 && !unit.Base() {
+				from = from * float64(unit.Den) / float64(unit.Num)
+			} else if s.unit != unit.ID {
+				continue
+			}
+			at = append(at, math.Max(math.Ceil(from-1e-9), 1))
+		}
+		slices.Sort(at)
+		for _, quantity := range slices.Compact(at) {
+			pieces := quantity
+			if !unit.Base() {
+				var err error
+				if pieces, err = unit.ToBase(quantity, unit.Name); err != nil {
+					continue // so many of it cannot be sold
+				}
+			}
+			asked = append(asked, prices.Asked{ProductID: product, Unit: unit, Quantity: quantity, Pieces: pieces})
+		}
+	}
+	for _, p := range products {
+		if len(steps[p.ID]) > 0 {
+			ask(p.ID, units.Unit{})
+		}
+		for _, unit := range of[p.ID] {
+			ask(p.ID, unit)
+		}
+	}
+	if len(asked) == 0 {
+		return nil
 	}
 	held, err := prices.Find(ctx, h.pool, prices.Terms{CompanyID: companyID, Currency: currency, Day: shared.BusinessToday()}, asked)
 	if err != nil {
 		return err
 	}
-	at := map[int64][]CatalogPrice{}
+	type sold struct{ product, unit int64 }
+	at := map[sold][]CatalogPrice{}
 	for i, p := range held {
-		product := asked[i].ProductID
-		at[product] = append(at[product], CatalogPrice{From: int64(asked[i].Quantity), Cents: cents(p.Price), List: p.List})
+		key := sold{asked[i].ProductID, asked[i].Unit.ID}
+		at[key] = append(at[key], CatalogPrice{From: int64(asked[i].Quantity), Cents: cents(p.Price), List: p.List})
 	}
 	for i := range products {
-		if found := at[products[i].ID]; slices.ContainsFunc(found, func(p CatalogPrice) bool { return p.List != "" }) {
-			products[i].Prices, products[i].PriceCents = found, found[0].Cents
+		p := &products[i]
+		if found := at[sold{p.ID, 0}]; slices.ContainsFunc(found, func(p CatalogPrice) bool { return p.List != "" }) {
+			p.Prices, p.PriceCents = found, found[0].Cents
+		}
+		for _, unit := range of[p.ID] {
+			if found := at[sold{p.ID, unit.ID}]; len(found) > 0 {
+				p.Units = append(p.Units, CatalogUnit{Name: unit.Name, Is: unit.Factor(p.Unit), Barcode: barcodes[unit.ID], PriceCents: found[0].Cents, Prices: found})
+			}
 		}
 	}
 	return nil
+}
+
+// soldBy returns the further units that the products of a company are sold in, and their barcodes.
+func (h *Handler) soldBy(ctx context.Context, companyID int64) (map[int64][]units.Unit, map[int64]string, error) {
+	rows, err := h.pool.Query(ctx, `SELECT x.product_id,x.id,u.code,x.num,x.den,COALESCE((SELECT MIN(b.barcode) FROM wms_barcode_aliases b WHERE b.product_unit_id=x.id AND b.company_id=$1),'')
+		FROM product_units x JOIN units u ON u.id=x.unit_id JOIN products p ON p.id=x.product_id WHERE x.sells AND x.active AND (p.company_id=$1 OR p.company_id IS NULL) ORDER BY x.product_id,x.num::numeric/x.den,x.id`, companyID)
+	if err != nil {
+		return nil, nil, err
+	}
+	of, barcodes := map[int64][]units.Unit{}, map[int64]string{}
+	var product int64
+	var unit units.Unit
+	var barcode string
+	_, err = pgx.ForEachRow(rows, []any{&product, &unit.ID, &unit.Name, &unit.Num, &unit.Den, &barcode}, func() error {
+		of[product], barcodes[unit.ID] = append(of[product], unit), barcode
+		return nil
+	})
+	return of, barcodes, err
 }
 
 // recentTickets lists those that are paid in part first, as they keep a session

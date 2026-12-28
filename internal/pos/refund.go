@@ -1,6 +1,7 @@
 package pos
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -172,7 +173,7 @@ func (t *Till) Refund(ctx context.Context, c Cashier, ticketID int64, in Return)
 	return sold, nil
 }
 
-// linesBack writes down what comes back, or all that is left. Price and tax of a line are divided by its quantity
+// linesBack writes down what comes back, so many of the unit of each line, or all that is left. Price and tax of a line are divided by its quantity
 // without losing a cent: what is left takes the rest. all says that nothing stays, and whole that it all came back
 // at once.
 func linesBack(ctx context.Context, tx pgx.Tx, refund, ticketID int64, wanted map[int64]int64) (all, whole bool, gross, taxes int64, err error) {
@@ -188,12 +189,16 @@ func linesBack(ctx context.Context, tx pgx.Tx, refund, ticketID int64, wanted ma
 	if len(wanted) > 0 && len(lines) == 0 {
 		return false, false, 0, 0, ErrInvalidAmount
 	}
+	var uneven bool // a third of a kilo is no quantity: with the two others it is
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pos_ticket_lines l JOIN UNNEST($2::bigint[],$3::bigint[]) AS w(line,quantity) ON w.line=l.id WHERE l.ticket_id=$1 AND MOD(w.quantity*l.written_num*10000,l.written_den)<>0)`, ticketID, lines, quantities).Scan(&uneven); err != nil || uneven {
+		return false, false, 0, 0, cmp.Or(err, ErrUneven)
+	}
 	written, err := tx.Exec(ctx, `INSERT INTO pos_refund_lines(refund_id,ticket_line_id,quantity,amount,tax_amount)
-		SELECT $1,l.id,b.quantity,ROUND((l.quantity*l.unit_price-l.discount)*(g.quantity+b.quantity)/l.quantity,2)-g.amount,ROUND(l.tax_amount*(g.quantity+b.quantity)/l.quantity,2)-g.tax
+		SELECT $1,l.id,b.quantity,ROUND((COALESCE(l.written_qty*l.written_price,l.quantity*l.unit_price)-l.discount)*(g.quantity+b.quantity)/l.quantity,2)-g.amount,ROUND(l.tax_amount*(g.quantity+b.quantity)/l.quantity,2)-g.tax
 		FROM pos_ticket_lines l
 		CROSS JOIN LATERAL (SELECT COALESCE(SUM(quantity),0) AS quantity,COALESCE(SUM(amount),0) AS amount,COALESCE(SUM(tax_amount),0) AS tax FROM pos_refund_lines WHERE ticket_line_id=l.id) g
 		LEFT JOIN UNNEST($3::bigint[],$4::bigint[]) AS w(line,quantity) ON w.line=l.id
-		CROSS JOIN LATERAL (SELECT CASE WHEN CARDINALITY($3::bigint[])=0 THEN l.quantity-g.quantity ELSE w.quantity END AS quantity) b
+		CROSS JOIN LATERAL (SELECT CASE WHEN CARDINALITY($3::bigint[])=0 THEN l.quantity-g.quantity ELSE w.quantity*COALESCE(l.written_num,1)/COALESCE(l.written_den,1) END AS quantity) b
 		WHERE l.ticket_id=$2 AND b.quantity>0`, refund, ticketID, lines, quantities)
 	if err != nil {
 		return false, false, 0, 0, err

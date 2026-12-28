@@ -71,7 +71,7 @@ func (r *Repository) CaptureAPDebitNote(ctx context.Context, companyID, id, acto
 const linesBack = ` FROM pos_refund_lines b WHERE b.refund_id=f.id`
 
 // taxedLines is the taxed part of ticket t.
-const taxedLines = `COALESCE((SELECT ROUND(SUM(l.quantity*l.unit_price-l.discount)) FROM pos_ticket_lines l WHERE l.ticket_id=t.id AND l.tax_amount>0),0)::bigint,ROUND(t.tax_amount)::bigint,ROUND(t.total)::bigint`
+const taxedLines = `COALESCE((SELECT ROUND(SUM(COALESCE(l.written_qty*l.written_price,l.quantity*l.unit_price)-l.discount)) FROM pos_ticket_lines l WHERE l.ticket_id=t.id AND l.tax_amount>0),0)::bigint,ROUND(t.tax_amount)::bigint,ROUND(t.total)::bigint`
 
 // CaptureTicket records the tax of a sale at the till, also of one that has been refunded since:
 // the refund has a record of its own. Tickets without completed_at are of releases that booked no

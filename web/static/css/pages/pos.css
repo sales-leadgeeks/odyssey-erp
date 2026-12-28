@@ -889,3 +889,13 @@ button.pos-card:focus-visible { outline: 2px solid var(--pos-primary, #1d4ed8); 
     .pos-catalog-pane { overflow: visible; padding: 0.75rem; }
     .pos-cart-pane { width: 100%; border-left: 0; border-top: 1px solid var(--pos-border); }
 }
+
+.pos-unit {
+    min-height: 2rem;
+    max-width: 10rem;
+    padding: 0 0.5rem;
+    color: inherit;
+    background-color: var(--pos-surface);
+    border: 1px solid var(--pos-border);
+    border-radius: 6px;
+}

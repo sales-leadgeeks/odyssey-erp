@@ -18,8 +18,10 @@ administrator of the organization changes them. Barcodes belong to the company.
 
 ## On documents
 
-Requests, orders, requests for quotation, receipts, returns, bills, quotations, sales orders and deliveries ask for a unit in
-each line as soon as some product has a further one. Left out, it is the base unit. Programs send `unit` with its name, or `uom` with `product_id` for quotations and orders.
+Requests, orders, requests for quotation, receipts, returns, bills, quotations, sales orders, deliveries, the till and price
+lists ask for a unit in each line as soon as some product has a further one. Left out, it is the base unit. Programs send
+`unit` with its name, or `uom` with `product_id` for quotations and orders. A line of `POST /pos/tickets` can
+have `unit`.
 
 - A line keeps the unit it was written in, the quantity in it, the price for one of it, and how much the unit was on that
   day. That is what pages, PDFs and emails show, and what totals are made of: quantity times price as they stand there.
@@ -57,6 +59,18 @@ the stock has four decimals as before; what is left of a value by that shows in 
 - The file for Coretax has the unit, quantity and price of the invoice. Give further units their
   [tax code](tax-compliance.md) as well.
 - Orders from web shops stay in the base unit, and stock is reported to the shops in it.
+- A price list can name a price for a further unit, from a quantity of that unit on, on its page or in the column `Unit` of its file.
+  Each list is asked in turn, as [before](sales.md#prices); in a list the price for the unit counts first, and without one that
+  of the base unit for so many pieces, times the factor.
+
+## At the till
+
+A product that is sold in further units has them in the cart, and the barcode of a carton adds a carton. The till sells whole
+units, and only those of which one comes out in the base unit. The receipt names the unit.
+
+Goods come back in the unit of the ticket: a whole carton, not three pieces of it, because the price was for the carton and
+a piece may cost more by itself. If the customer keeps some of it, take the carton back and sell what is kept as a new
+sale. There is no refund without a ticket.
 
 ## Prices, contracts and matching
 

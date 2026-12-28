@@ -156,7 +156,7 @@ var parts = []Part{
 			column("lot", "Nomor lot", "Lot number", importfile.Text, such("", "Untuk produk yang dilacak per lot / For products that are tracked by lot")),
 			column("expiry", "Kedaluwarsa", "Expiry date", importfile.Date, such("", "")),
 			column("serials", "Nomor seri", "Serial numbers", importfile.Text, several, such("", "Dipisah dengan koma atau baris baru / Separated by commas or new lines")),
-			column("quantity", "Jumlah", "Quantity", importfile.Quantity, digits(10), needed, such("200", "")),
+			column("quantity", "Jumlah", "Quantity", importfile.Quantity, digits(10), needed, such("200", "Dalam satuan dasar produk / In the base unit of the product")),
 			column("value", "Nilai", "Value", importfile.Money, such("300000", "Dari seluruh baris / Of the whole row")),
 			column("cost", "Harga pokok per satuan", "Unit cost", importfile.Quantity, digits(10), such("", "Bila nilai tidak diisi / If there is no value")),
 		},

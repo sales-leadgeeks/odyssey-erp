@@ -15,11 +15,7 @@ import (
 // So whatever multiplies the two also has to know what was written, or say here why it need not.
 var knowsBetter = map[string]string{
 	"internal/reporting/sql.go m.qty * m.cost":                                 "stock, which is in the base unit",
-	"internal/procurement/sourcing_repository.go l.quantity*l.unit_price_base": "compares offers of the pages before the present ones, which have no units",
-	"internal/reporting/sql.go l.quantity * l.unit_price":                      "the till, which sells in the base unit",
-	"internal/tax/repository.go l.quantity*l.unit_price":                       "the till",
-	"internal/pos/history.go l.quantity*l.unit_price":                          "the till",
-	"internal/pos/refund.go l.quantity*l.unit_price":                           "the till",
+	"internal/procurement/sourcing_repository.go l.quantity*l.unit_price_base": "the programs of v0.10-core, which has no further units",
 }
 
 func TestMoneyIsMadeOfWhatWasWritten(t *testing.T) {

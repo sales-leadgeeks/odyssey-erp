@@ -16,7 +16,7 @@ that of the product unless another rate is chosen, and the unit is that of the p
 
 Not under `v0.10-core`. `/sales/price-lists` (`sales.price.manage`; administrators have it at first; `v0.11-finance`
 also asks for a right to see customers, quotations or orders) has the price lists of a company. A list has a name,
-a currency, and prices per product **from a quantity on**, without VAT.
+a currency, and prices per product **from a quantity on**, without VAT, for its base unit or for a [further one](units.md).
 
 **Which price holds** is decided in one place (`prices.Find`) for quotations, orders, deals that become a quotation, and the till:
 
@@ -37,7 +37,7 @@ released last, so a mistake of today can be put right today. One with a last day
 then the older counts again; it replaces the whole list for these days, not single products. A release that has not
 begun can be taken back as long as no document has used it.
 
-**From a file.** A draft can be filled from a CSV or XLSX file with product code, from quantity (empty for any) and price, up to
+**From a file.** A draft can be filled from a CSV or XLSX file with product code, unit (empty for the base unit), from quantity (empty for any) and price, up to
 20,000 rows; the page has a template. Prices for the same product and quantity are replaced, and all others too if
 somebody chooses that. If one row is wrong, nothing is taken and the page says which rows and why. It is still a draft then: look at it,
 and release it.
@@ -56,8 +56,8 @@ quotation. **Quote again** takes today's prices for lines whose price was of a l
 Not under `v0.10-core` either: quantities have at most four decimals, prices and discounts are rounded to two before they are summed
 up, and a line is in a unit in which its product is sold. A draft keeps the unit that it was written with.
 
-The quantity of a line in a further unit counts in pieces for the steps of a list, and its price is that of a piece times what is in it,
-rounded to two decimals. That rounded price is the one on the document and in its totals. 12 pieces at 8.33 are a carton at 99.96.
+A line in a further unit has the price that the list has for that unit. Without one its quantity counts in pieces for the steps of
+the list, and its price is that of a piece times what is in it, rounded to two decimals. That rounded price is the one on the document and in its totals. 12 pieces at 8.33 are a carton at 99.96.
 
 | Reads its price from | |
 | --- | --- |

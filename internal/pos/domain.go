@@ -18,6 +18,9 @@ type Line struct {
 	UnitPriceCents int64 `json:"unit_price_cents"`
 	DiscountCents  int64 `json:"discount_cents"`
 	TaxCents       int64 `json:"tax_cents"`
+	// Unit names a further unit of the product, such as a carton. Quantity and price are for that; without it they are for the
+	// base unit.
+	Unit string `json:"unit,omitempty"`
 }
 
 func (l *Line) UnmarshalJSON(data []byte) error {

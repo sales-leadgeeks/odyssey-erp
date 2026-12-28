@@ -1,6 +1,7 @@
 package pos
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -189,6 +190,7 @@ type LineRow struct {
 	Product, Quantity, Price, Discount, Tax, Total string
 	Back, Left                                     string
 	List                                           string // the price list that the price is from
+	Unit, Pieces                                   string // of a line in a further unit: its name, and the quantity in the base unit
 }
 
 // RefundRow is what went back at once.
@@ -242,8 +244,9 @@ func (h *Handler) ticket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := map[string]any{"Ticket": found[0], "Request": uuid.NewString(), "Methods": strings.Fields(found[0].Methods)}
-	rows, err := h.pool.Query(r.Context(), `SELECT l.id,p.sku||' — '||p.name,TRIM_SCALE(l.quantity)::text,l.unit_price::text,l.discount::text,l.tax_amount::text,(l.quantity*l.unit_price-l.discount+l.tax_amount)::numeric(20,2)::text,TRIM_SCALE(b.quantity)::text,TRIM_SCALE(l.quantity-b.quantity)::text,COALESCE(x.name,'')
-		FROM pos_ticket_lines l JOIN products p ON p.id=l.product_id LEFT JOIN price_list_periods v ON v.id=l.price_list_period_id LEFT JOIN price_lists x ON x.id=v.price_list_id CROSS JOIN LATERAL (SELECT COALESCE(SUM(quantity),0) AS quantity FROM pos_refund_lines WHERE ticket_line_id=l.id) b WHERE l.ticket_id=$1 ORDER BY l.id`, id)
+	rows, err := h.pool.Query(r.Context(), `SELECT l.id,p.sku||' — '||p.name,TRIM_SCALE(COALESCE(l.written_qty,l.quantity))::text,COALESCE(l.written_price,l.unit_price)::text,l.discount::text,l.tax_amount::text,(COALESCE(l.written_qty*l.written_price,l.quantity*l.unit_price)-l.discount+l.tax_amount)::numeric(20,2)::text,TRIM_SCALE(b.quantity*f.den/f.num)::text,TRIM_SCALE((l.quantity-b.quantity)*f.den/f.num)::text,COALESCE(x.name,''),
+			COALESCE(l.written_unit,''),TRIM_SCALE(l.quantity)::text||' '||n.code
+		FROM pos_ticket_lines l JOIN products p ON p.id=l.product_id JOIN units n ON n.id=p.unit_id CROSS JOIN LATERAL (SELECT COALESCE(l.written_num,1)::numeric AS num,COALESCE(l.written_den,1) AS den) f LEFT JOIN price_list_periods v ON v.id=l.price_list_period_id LEFT JOIN price_lists x ON x.id=v.price_list_id CROSS JOIN LATERAL (SELECT COALESCE(SUM(quantity),0) AS quantity FROM pos_refund_lines WHERE ticket_line_id=l.id) b WHERE l.ticket_id=$1 ORDER BY l.id`, id)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -253,7 +256,7 @@ func (h *Handler) ticket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rows, err = h.pool.Query(r.Context(), `SELECT r.id,r.created_at,COALESCE(NULLIF(u.name,''),u.email),r.reason,COALESCE((SELECT SUM(amount) FROM pos_refund_payments WHERE refund_id=r.id),0)::text,COALESCE((SELECT STRING_AGG(method||'='||amount,' ' ORDER BY method DESC) FROM pos_refund_payments WHERE refund_id=r.id),''),
-			COALESCE((SELECT STRING_AGG(TRIM_SCALE(b.quantity)||' × '||p.sku,', ' ORDER BY l.id) FROM pos_refund_lines b JOIN pos_ticket_lines l ON l.id=b.ticket_line_id JOIN products p ON p.id=l.product_id WHERE b.refund_id=r.id),''),r.session_id
+			COALESCE((SELECT STRING_AGG(TRIM_SCALE(b.quantity*COALESCE(l.written_den,1)/COALESCE(l.written_num,1))||COALESCE(' '||l.written_unit,'')||' × '||p.sku,', ' ORDER BY l.id) FROM pos_refund_lines b JOIN pos_ticket_lines l ON l.id=b.ticket_line_id JOIN products p ON p.id=l.product_id WHERE b.refund_id=r.id),''),r.session_id
 		FROM pos_refunds r JOIN users u ON u.id=r.created_by WHERE r.ticket_id=$1 ORDER BY r.id`, id); err != nil {
 		h.fail(w, r, err)
 		return
@@ -308,7 +311,9 @@ func (h *Handler) giveBack(w http.ResponseWriter, r *http.Request) {
 			}
 			quantity, quantityErr := strconv.ParseInt(strings.TrimSpace(quantities[i]), 10, 64)
 			if lineErr != nil || quantityErr != nil || quantity < 0 {
-				err = ErrInvalidAmount
+				if err = ErrInvalidAmount; lineErr == nil {
+					err = h.partOf(r.Context(), c.CompanyID, line, quantities[i])
+				}
 			}
 			in.Lines[line] = quantity
 		}
@@ -319,6 +324,16 @@ func (h *Handler) giveBack(w http.ResponseWriter, r *http.Request) {
 		returned, err = h.till.Refund(r.Context(), c, id, in)
 	}
 	h.outcome(w, r, ticketPath(id), giveOut(returned.Currency, returned.Returned), err)
+}
+
+// partOf says why a quantity such as 0.25 of a line is not taken.
+func (h *Handler) partOf(ctx context.Context, companyID, line int64, text string) error {
+	var further bool
+	err := h.pool.QueryRow(ctx, `SELECT l.written_unit_id IS NOT NULL FROM pos_ticket_lines l JOIN pos_tickets t ON t.id=l.ticket_id WHERE l.id=$1 AND t.company_id=$2`, line, companyID).Scan(&further)
+	if quantity, parsed := shared.ParseAmount(text); err == nil && parsed == nil && quantity > 0 && further {
+		return ErrPartOfUnit
+	}
+	return ErrInvalidAmount
 }
 
 func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {

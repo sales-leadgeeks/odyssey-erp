@@ -3,6 +3,8 @@
 package main
 
 import (
+	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -454,4 +456,102 @@ func TestPartsOfACartonComeToIt(t *testing.T) {
 		f.press(fmt.Sprintf("/finance/ar/invoices/from-delivery/%d", id), url.Values{"due_date": {f.later}})
 	}
 	require.Equal(t, "33.3333 33.33,33.3333 33.33,33.3333 33.34", f.text(`SELECT STRING_AGG(l.unit_price::numeric(18,4)||' '||l.subtotal::numeric(18,2),',' ORDER BY l.id) FROM ar_invoice_lines l JOIN ar_invoices i ON i.id=l.ar_invoice_id WHERE i.so_id=$1`, order))
+}
+
+// TestTheTillSellsCartons: at the price of the list for a carton, or of so many pieces; stock and reports have pieces, and
+// a carton comes back whole.
+func TestTheTillSellsCartons(t *testing.T) {
+	f := newTillSuite(t)
+	_, clerk := f.everything("clerk", f.company)
+	p := newPricing(f.httpSuite, f.company)
+	name, sku := f.further(clerk, f.a, "CTN", "3", "8993"), f.text(`SELECT sku FROM products WHERE id=$1`, f.a)
+	six := f.further(clerk, f.a, "SIX", "6", "")
+	third := f.further(clerk, f.b, "THIRD", "1/3", "")
+	type unit struct {
+		Name, Is, Barcode string
+		PriceCents        int64 `json:"price_cents"`
+		Prices            []struct {
+			From, Cents int64
+			List        string
+		}
+	}
+	catalog := func(product int64) []unit {
+		t.Helper()
+		var out struct {
+			Products []struct {
+				ID    int64
+				Units []unit
+			}
+		}
+		require.NoError(t, json.Unmarshal(f.cashier.do(http.MethodGet, "/pos/catalog", nil, http.Header{"Accept": {"application/json"}}).Body.Bytes(), &out))
+		for _, p := range out.Products {
+			if p.ID == product {
+				return p.Units
+			}
+		}
+		return nil
+	}
+	have := catalog(f.a)
+	require.Len(t, have, 2)
+	require.Equal(t, name+" 8993 30000", fmt.Sprint(have[0].Name, " ", have[0].Barcode, " ", have[0].PriceCents), "three at 100.00")
+	require.Empty(t, catalog(f.b), "a third is no quantity that can be sold")
+	require.NotEmpty(t, third)
+
+	// A list with 90.00 for a piece, 85.00 from six on, and for a carton 240.00, or 230.00 from two on out of a file.
+	p.tell("/sales/price-lists", url.Values{"name": {"Umum"}, "currency": {"IDR"}, "valid_from": {f.text(`SELECT CURRENT_DATE::text`)}}, "The list was made")
+	list := fmt.Sprintf("/sales/price-lists/%d", f.id(`SELECT MAX(id) FROM price_lists WHERE company_id=$1`, f.company))
+	draft := p.newest(list)
+	for _, price := range [][3]string{{"", "0", "90"}, {"", "6", "85"}, {name, "0", "240"}} {
+		p.tell(draft+"/prices", url.Values{"product": {sku}, "unit": {price[0]}, "min_quantity": {price[1]}, "price": {price[2]}}, "The price was saved")
+	}
+	p.tell(draft+"/prices", url.Values{"product": {sku}, "unit": {"BARREL"}, "min_quantity": {"0"}, "price": {"1"}}, "not BARREL")
+	require.Contains(t, p.manager.send(t, draft+"/file", "p.csv", "SKU,Unit,From quantity,Price\n"+sku+",BARREL,0,1\n", nil).Body.String(), "is not sold by BARREL")
+	p.manager.send(t, draft+"/file", "p.csv", "SKU,Unit,From quantity,Price\n"+sku+","+strings.ToLower(name)+",2,230\n", nil)
+	require.Contains(t, p.manager.do(http.MethodGet, draft, nil, nil).Body.String(), name)
+	p.tell(draft+"/release", nil, "The prices are released")
+	p.tell(list+"/edit", url.Values{"name": {"Umum"}, "is_default": {"1"}}, "was saved")
+	have = catalog(f.a)
+	require.Equal(t, "[{1 24000 Umum} {2 23000 Umum}] [{1 51000 Umum}]", fmt.Sprint(have[0].Prices, " ", have[1].Prices), "six pieces at 85.00")
+	require.Equal(t, six+" 6 "+f.text(`SELECT u.name FROM units u JOIN products p ON p.unit_id=u.id WHERE p.id=$1`, f.a), have[1].Name+" "+have[1].Is)
+
+	session := f.open(f.cashier, f.terminal, "100000")
+	line := func(unit string, quantity, cents int) string {
+		return fmt.Sprintf(`{"product_id":%d,"unit":%q,"quantity":%d,"unit_price_cents":%d}`, f.a, unit, quantity, cents)
+	}
+	f.refused(f.cashier, http.StatusConflict, "has changed", "/tickets", fmt.Sprintf(`{"session_id":%d,"lines":[%s]}`, session, line(name, 2, 24000)))
+	f.refused(f.cashier, http.StatusConflict, "not sold in this unit", "/tickets", fmt.Sprintf(`{"session_id":%d,"lines":[%s]}`, session, line("BARREL", 2, 0)))
+	ticket := f.sell(f.cashier, session, line(name, 2, 23000)+","+line("", 1, 9000))
+	require.Equal(t, "6.0000 76.67 2.0000 230.0000,1.0000 90.00", f.text(`SELECT STRING_AGG(CONCAT_WS(' ',quantity,unit_price,written_qty,written_price),',' ORDER BY id) FROM pos_ticket_lines WHERE ticket_id=$1`, ticket))
+	require.Equal(t, "550.00 63.25 613.25", f.text(`SELECT subtotal::numeric(18,2)||' '||tax_amount::numeric(18,2)||' '||total::numeric(18,2) FROM pos_tickets WHERE id=$1`, ticket))
+	f.did(f.cashier, fmt.Sprintf("/tickets/%d/payments", ticket), `{"method":"CASH","amount_cents":61325,"idempotency_key":"a"}`)
+	left := func() string {
+		return f.text(`SELECT TRIM_SCALE(qty)::text FROM inventory_balances WHERE product_id=$1`, f.a)
+	}
+	require.Equal(t, "3", left())
+
+	// The report has pieces, and the money of the ticket.
+	f.user("reader", f.company, "report.run", "finance.ar.view", "pos.view")
+	rows, err := csv.NewReader(strings.NewReader(f.signIn("reader").do(http.MethodGet, "/reports/export.csv?"+url.Values{"dataset": {"sales"}, "c": {"quantity", "unit", "net"}, "period": {"this-month"}, "sort": {"net"}}.Encode(), nil, nil).Body.String())).ReadAll()
+	require.NoError(t, err)
+	require.Contains(t, fmt.Sprint(rows), "Satuan dasar / Base unit")
+	require.Regexp(t, `7 \S+ 550\.00`, fmt.Sprint(rows), "six pieces and one, for 460.00 and 90.00")
+
+	// A quarter of a carton is not taken back, and the page says what to do; one carton is, at its part of the price.
+	at := fmt.Sprintf("/pos/history/tickets/%d", ticket)
+	shown := f.manager.do(http.MethodGet, at, nil, nil).Body.String()
+	require.Contains(t, shown, name)
+	require.Contains(t, shown, "Sell what the customer keeps as a new sale")
+	carton := f.text(`SELECT MIN(id)::text FROM pos_ticket_lines WHERE ticket_id=$1`, ticket)
+	back := func(quantity string) string {
+		_, page := f.manager.tell(at+"/return", url.Values{"ticket_line_id": {carton}, "quantity": {quantity}, "reason": {"broken"}, "request": {quantity}})
+		return page
+	}
+	require.Contains(t, back("0.25"), "take the whole carton back, and sell what is kept as a new sale")
+	require.Contains(t, back("3"), "More than what is left of the ticket")
+	require.Contains(t, back("1"), "1 "+name)
+	require.Equal(t, "3.0000 230.00 26.45", f.text(`SELECT quantity||' '||amount||' '||tax_amount FROM pos_refund_lines WHERE ticket_line_id=$1::text::bigint`, carton))
+	require.Equal(t, "6", left())
+	f.manager.tell(at+"/return", url.Values{"all": {"1"}, "reason": {"broken"}, "request": {"all"}})
+	require.Equal(t, "REFUNDED 613.25", f.text(`SELECT t.status||' '||(SELECT SUM(b.amount+b.tax_amount) FROM pos_refund_lines b JOIN pos_ticket_lines l ON l.id=b.ticket_line_id WHERE l.ticket_id=t.id) FROM pos_tickets t WHERE t.id=$1`, ticket))
+	require.Equal(t, "10", left())
 }
