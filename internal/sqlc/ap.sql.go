@@ -287,10 +287,12 @@ SELECT
     d.currency, d.reason, d.subtotal, d.tax_amount, d.total,
     d.status, d.posted_at, d.posted_by, d.voided_at, d.voided_by, d.void_reason,
     d.created_by, d.created_at, d.updated_at,
-    COALESCE(i.number, '') AS invoice_number
+    COALESCE(i.number, '') AS invoice_number,
+    COALESCE(d.account_id, 0)::bigint AS account_id, COALESCE(a.code || ' ' || a.name, '')::text AS account_name
 FROM ap_debit_notes d
 LEFT JOIN suppliers s ON s.id = d.supplier_id
 LEFT JOIN ap_invoices i ON i.id = d.ap_invoice_id
+LEFT JOIN accounts a ON a.id = d.account_id
 WHERE d.id = $1 AND d.company_id = $2::bigint
 `
 
@@ -321,6 +323,8 @@ type GetAPDebitNoteRow struct {
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 	InvoiceNumber    string             `json:"invoice_number"`
+	AccountID        int64              `json:"account_id"`
+	AccountName      string             `json:"account_name"`
 }
 
 func (q *Queries) GetAPDebitNote(ctx context.Context, arg GetAPDebitNoteParams) (GetAPDebitNoteRow, error) {
@@ -348,6 +352,8 @@ func (q *Queries) GetAPDebitNote(ctx context.Context, arg GetAPDebitNoteParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.InvoiceNumber,
+		&i.AccountID,
+		&i.AccountName,
 	)
 	return i, err
 }
@@ -358,7 +364,7 @@ SELECT
     i.supplier_document_number, i.attachment_hash, i.duplicate_status,
     subtotal, tax_amount, total, status, due_at, 
     posted_at, posted_by, voided_at, voided_by, void_reason,
-    created_by, created_at, updated_at 
+    created_by, created_at, updated_at, COALESCE(i.opening_id, 0)::bigint AS opening_id, i.issued_at
 FROM ap_invoices i
 JOIN suppliers s ON s.id = i.supplier_id
 WHERE i.id = $1 AND COALESCE(i.company_id, s.company_id) = $2::bigint
@@ -393,6 +399,8 @@ type GetAPInvoiceRow struct {
 	CreatedBy              pgtype.Int8        `json:"created_by"`
 	CreatedAt              pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	OpeningID              int64              `json:"opening_id"`
+	IssuedAt               pgtype.Date        `json:"issued_at"`
 }
 
 func (q *Queries) GetAPInvoice(ctx context.Context, arg GetAPInvoiceParams) (GetAPInvoiceRow, error) {
@@ -422,6 +430,8 @@ func (q *Queries) GetAPInvoice(ctx context.Context, arg GetAPInvoiceParams) (Get
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OpeningID,
+		&i.IssuedAt,
 	)
 	return i, err
 }

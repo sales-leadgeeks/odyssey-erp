@@ -176,7 +176,7 @@ func (s *Service) postInbound(ctx context.Context, tx TxRepository, input Inboun
 	entry, err := s.postMovement(ctx, tx, balance, movementParams{
 		Code: input.Code, WarehouseID: input.WarehouseID, ProductID: input.ProductID,
 		QtyChange: input.Qty, UnitCost: input.UnitCost, Value: input.Value, TxType: TransactionTypeIn, Note: input.Note,
-		ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID,
+		ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID, at: input.at,
 		lots: arriving(input.LotNumber, input.ExpiryDate, input.Qty, input.UnitCost),
 	})
 	if err != nil {
@@ -562,6 +562,7 @@ type movementParams struct {
 	lots        []lotShare // that goods arrive in
 	keep        int64      // of the stock without a lot, on hold: taken last
 	returns     int64      // the movement whose goods come back
+	at          time.Time  // when it was, zero for now
 }
 
 // postMovement books one movement against a balance the caller has locked.
@@ -603,7 +604,10 @@ func (s *Service) moveStock(ctx context.Context, tx TxRepository, balance Balanc
 		}
 	}
 
-	now := time.Now()
+	now := params.at
+	if now.IsZero() {
+		now = time.Now()
+	}
 	code := params.Code
 	if code == "" {
 		code = fmt.Sprintf("INV-%d", now.UnixNano())

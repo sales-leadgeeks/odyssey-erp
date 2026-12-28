@@ -298,7 +298,7 @@ func (r *Repository) SetInvoiceDetails(ctx context.Context, companyID, actorID, 
 		return invalid("Pilih kode transaksi, dan tulis uraian paling banyak 500 huruf", "Choose a transaction code, and describe it with at most 500 letters")
 	}
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		done, err := tx.Exec(ctx, `INSERT INTO tax_invoice_details(ar_invoice_id,transaction_code,description,service) SELECT i.id,NULLIF($3,''),$4,$5 FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=$1 AND c.company_id=$2
+		done, err := tx.Exec(ctx, `INSERT INTO tax_invoice_details(ar_invoice_id,transaction_code,description,service) SELECT i.id,NULLIF($3,''),$4,$5 FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=$1 AND c.company_id=$2 AND i.opening_id IS NULL
 			ON CONFLICT (ar_invoice_id) DO UPDATE SET transaction_code=NULLIF($3,''),description=$4,service=$5`, invoiceID, companyID, code, description, service)
 		if err != nil {
 			return err

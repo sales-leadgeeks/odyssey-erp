@@ -276,10 +276,11 @@ func (r *Repository) GetARCreditNote(ctx context.Context, companyID, id int64) (
 		SELECT cn.id, cn.number, cn.customer_id, cn.ar_invoice_id, cn.return_delivery_order_id,
 		       cn.currency, cn.reason, cn.subtotal, cn.tax_amount, cn.total, cn.status,
 		       cn.posted_at, cn.posted_by, cn.voided_at, cn.voided_by, cn.void_reason,
-		       cn.created_by, cn.created_at, cn.updated_at, c.name, i.number
+		       cn.created_by, cn.created_at, cn.updated_at, c.name, i.number, COALESCE(cn.account_id, 0), COALESCE(a.code || ' ' || a.name, '')
 		FROM ar_credit_notes cn
 		JOIN customers c ON c.id = cn.customer_id
 		JOIN ar_invoices i ON i.id = cn.ar_invoice_id
+		LEFT JOIN accounts a ON a.id = cn.account_id
 		WHERE cn.id = $1 AND cn.company_id = $2`
 	var note ARCreditNote
 	var returnID, postedBy, voidedBy pgtype.Int8
@@ -289,7 +290,7 @@ func (r *Repository) GetARCreditNote(ctx context.Context, companyID, id int64) (
 		&note.ID, &note.Number, &note.CustomerID, &note.ARInvoiceID, &returnID,
 		&note.Currency, &note.Reason, &note.Subtotal, &note.TaxAmount, &note.Total, &note.Status,
 		&postedAt, &postedBy, &voidedAt, &voidedBy, &voidReason,
-		&note.CreatedBy, &note.CreatedAt, &note.UpdatedAt, &note.CustomerName, &note.InvoiceNumber,
+		&note.CreatedBy, &note.CreatedAt, &note.UpdatedAt, &note.CustomerName, &note.InvoiceNumber, &note.AccountID, &note.AccountName,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrCreditNoteNotFound

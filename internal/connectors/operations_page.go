@@ -49,6 +49,16 @@ type MessageSettings interface {
 // SetMessages adds them. It has to be called before the routes are registered.
 func (h *AdminHandler) SetMessages(messages MessageSettings) { h.messages = messages }
 
+// CarrierSettings is what a company lets the interface of a carrier do, on the page of its connection.
+type CarrierSettings interface {
+	// Show returns what the page shows. typed is what somebody has just typed, if that was refused.
+	Show(ctx context.Context, companyID, connectionID int64, typed url.Values) (any, error)
+	Save(ctx context.Context, companyID, actorID, connectionID int64, form url.Values) error
+}
+
+// SetCarriers adds them. It has to be called before the routes are registered.
+func (h *AdminHandler) SetCarriers(carriers CarrierSettings) { h.carriers = carriers }
+
 // SetOperations adds the page of each connection, and the news that have stopped.
 func (h *AdminHandler) SetOperations(operations *Operations) { h.operations = operations }
 
@@ -71,6 +81,9 @@ func (h *AdminHandler) mountOperations(r chi.Router) {
 		edit.Post("/{id}/messages/templates", h.changeMessages("Daftar templat diambil / The list of templates was fetched", func(ctx context.Context, companyID, _, connectionID int64, _ url.Values) error {
 			return h.messages.Fetch(ctx, companyID, connectionID)
 		}))
+	}
+	if h.carriers != nil {
+		edit.Post("/{id}/carrier", h.saveCarrier)
 	}
 	edit.Post("/{id}/test", h.test)
 	edit.Post("/{id}/secret", h.replaceSecret)
@@ -135,6 +148,15 @@ func (h *AdminHandler) detail(w http.ResponseWriter, r *http.Request, status int
 			return
 		}
 	}
+	if entry.Type == ShippingType && h.carriers != nil {
+		data["SeesLoads"] = h.holds(r, shared.LoadReaders()...)
+		typed, _ := shown["Typed"].(url.Values)
+		if data["Carrier"], err = h.carriers.Show(r.Context(), who.CompanyID, found.Connection.ID, typed); err != nil {
+			h.logger.ErrorContext(r.Context(), "show what a carrier may do", slog.Any("error", err))
+			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+			return
+		}
+	}
 	for name, value := range shown {
 		data[name] = value
 	}
@@ -172,14 +194,23 @@ func (h *AdminHandler) changeMessages(message string, do func(ctx context.Contex
 }
 
 func (h *AdminHandler) saveShop(w http.ResponseWriter, r *http.Request) {
+	h.save(w, r, MarketplaceType, h.shops.Save)
+}
+
+func (h *AdminHandler) saveCarrier(w http.ResponseWriter, r *http.Request) {
+	h.save(w, r, ShippingType, h.carriers.Save)
+}
+
+// save stores the settings of a connection of a type.
+func (h *AdminHandler) save(w http.ResponseWriter, r *http.Request, kind string, store func(ctx context.Context, companyID, actorID, connectionID int64, form url.Values) error) {
 	who, _ := shared.IdentityFromContext(r.Context())
 	id := number(r, "id")
 	conn, err := h.operations.service.repo.GetConnection(r.Context(), who.CompanyID, id)
-	if entry, _ := LookupCatalog(conn.Provider); err == nil && entry.Type != MarketplaceType {
+	if entry, _ := LookupCatalog(conn.Provider); err == nil && entry.Type != kind {
 		err = ErrNothingToDo
 	}
 	if err == nil {
-		err = h.shops.Save(r.Context(), who.CompanyID, who.UserID, id, r.PostForm)
+		err = store(r.Context(), who.CompanyID, who.UserID, id, r.PostForm)
 	}
 	if err != nil {
 		h.refusedWith(w, r, err, map[string]any{"Typed": r.PostForm})

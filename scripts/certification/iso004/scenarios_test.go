@@ -406,7 +406,7 @@ var citationAnchors = map[string]string{
 	"jobs/ap_invoice.go:129-133":         "asynq.SkipRetry",
 	"cmd/worker/main.go:722":             "ap.ErrActorMismatch",
 	"cmd/worker/main.go:318-328":         "TypeCashForecastRefresh",
-	"cmd/worker/main.go:348-350":         "ReleaseProfileV010Core",
+	"cmd/worker/main.go:349-351":         "ReleaseProfileV010Core",
 	"jobs/asynq_server.go:188-195":       "TaskID(payload.CorrelationID)",
 	"jobs/bi_export.go:71-73":            "sender.Run",
 	"jobs/tasks.go:147-149":              "ErrPayslipNotFound",

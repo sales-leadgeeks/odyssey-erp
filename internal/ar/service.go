@@ -31,8 +31,10 @@ var (
 	// ErrInvoicePartlySettled refuses to void an invoice that has payments or
 	// credit notes.
 	ErrInvoicePartlySettled = errors.New("ar: invoice has payments or credit notes")
-	ErrVoidReasonRequired   = errors.New("ar: void reason required")
-	ErrAlreadyInvoiced      = errors.New("ar: delivery order already invoiced")
+	// ErrOfOpening refuses to void or send an invoice that came with the opening balances.
+	ErrOfOpening          = errors.New("ar: the invoice is part of the opening balances")
+	ErrVoidReasonRequired = errors.New("ar: void reason required")
+	ErrAlreadyInvoiced    = errors.New("ar: delivery order already invoiced")
 	// ErrDuplicateInvoiceNumber is returned when ar_invoices.number (globally
 	// unique) is already taken.
 	ErrDuplicateInvoiceNumber = errors.New("ar: invoice number already exists")
@@ -51,6 +53,7 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrAlreadyInvoiced, "This delivery order already has an invoice.")
 	shared.RegisterUserSafeMessage(ErrDuplicateInvoiceNumber, "Invoice number already exists.")
 	shared.RegisterUserSafeMessage(ErrInvoiceTotalsMismatch, "Subtotal plus tax must equal the total.")
+	shared.RegisterUserSafeMessage(ErrOfOpening, "Faktur ini berasal dari saldo awal: batalkan saldo awalnya, atau buat nota kredit. Fakturnya dicetak di program lama / This invoice came with the opening balances: undo those, or make a credit note. The old program prints it")
 	shared.RegisterUserSafeMessage(ErrInvoicePartlySettled, "This invoice has payments or credit notes and cannot be voided. Correct it with a credit note.")
 	shared.RegisterUserSafeMessage(ErrInvalidStatus, "This is not possible in the current status of the document. Reload the page to see it.")
 	shared.RegisterUserSafeMessage(ErrVoidReasonRequired, "Give the reason for voiding.")
@@ -565,6 +568,9 @@ func (s *Service) VoidARInvoice(ctx context.Context, companyID int64, input Void
 	}
 	if invoice == nil {
 		return ErrInvoiceNotFound
+	}
+	if invoice.OpeningID != 0 {
+		return ErrOfOpening
 	}
 	return s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
 		ids := []int64{invoice.ID}

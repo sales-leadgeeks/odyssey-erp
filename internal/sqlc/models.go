@@ -881,6 +881,7 @@ type ApDebitNote struct {
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 	CompanyID        pgtype.Int8        `json:"company_id"`
+	AccountID        pgtype.Int8        `json:"account_id"`
 }
 
 type ApDebitNoteAllocation struct {
@@ -978,6 +979,7 @@ type ApInvoice struct {
 	AttachmentHash         pgtype.Text        `json:"attachment_hash"`
 	DuplicateStatus        string             `json:"duplicate_status"`
 	FilledInBy             []int64            `json:"filled_in_by"`
+	OpeningID              pgtype.Int8        `json:"opening_id"`
 }
 
 type ApInvoiceLine struct {
@@ -1255,6 +1257,7 @@ type ArCreditNote struct {
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
 	CompanyID             pgtype.Int8        `json:"company_id"`
+	AccountID             pgtype.Int8        `json:"account_id"`
 }
 
 type ArCreditNoteAllocation struct {
@@ -1327,6 +1330,8 @@ type ArInvoice struct {
 	FxRateLockedAt             pgtype.Timestamptz `json:"fx_rate_locked_at"`
 	LastRemindedAt             pgtype.Timestamptz `json:"last_reminded_at"`
 	CompanyID                  pgtype.Int8        `json:"company_id"`
+	OpeningID                  pgtype.Int8        `json:"opening_id"`
+	IssuedOn                   pgtype.Date        `json:"issued_on"`
 }
 
 type ArInvoiceLine struct {
@@ -1487,6 +1492,7 @@ type BankAccount struct {
 	IsActive       bool               `json:"is_active"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	InitialOn      pgtype.Date        `json:"initial_on"`
 }
 
 type BankConnection struct {
@@ -1672,6 +1678,80 @@ type Carrier struct {
 	SupplierID            pgtype.Int8        `json:"supplier_id"`
 }
 
+type CarrierBooking struct {
+	ID             int64              `json:"id"`
+	CompanyID      int64              `json:"company_id"`
+	ConnectionID   int64              `json:"connection_id"`
+	LoadID         int64              `json:"load_id"`
+	Reference      string             `json:"reference"`
+	State          string             `json:"state"`
+	Asked          []byte             `json:"asked"`
+	AskedAt        pgtype.Timestamptz `json:"asked_at"`
+	BookedAt       pgtype.Timestamptz `json:"booked_at"`
+	TrackingNumber string             `json:"tracking_number"`
+	Proven         bool               `json:"proven"`
+	Typed          bool               `json:"typed"`
+	MissingAt      pgtype.Timestamptz `json:"missing_at"`
+	Price          pgtype.Numeric     `json:"price"`
+	Currency       string             `json:"currency"`
+	Trouble        string             `json:"trouble"`
+	Pickup         string             `json:"pickup"`
+	PickupNumber   string             `json:"pickup_number"`
+	PickupTrouble  string             `json:"pickup_trouble"`
+	PickupReason   string             `json:"pickup_reason"`
+	Standing       string             `json:"standing"`
+	StandingAt     pgtype.Timestamptz `json:"standing_at"`
+	RecordedAt     pgtype.Timestamptz `json:"recorded_at"`
+	RecordAfter    pgtype.Timestamptz `json:"record_after"`
+	Pieces         int32              `json:"pieces"`
+	PiecesArrived  int32              `json:"pieces_arrived"`
+	NextLookAt     pgtype.Timestamptz `json:"next_look_at"`
+	CreatedBy      int64              `json:"created_by"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	TidiedAt       pgtype.Timestamptz `json:"tidied_at"`
+}
+
+type CarrierBookingDocument struct {
+	BookingID      int64 `json:"booking_id"`
+	CompanyID      int64 `json:"company_id"`
+	LoadDocumentID int64 `json:"load_document_id"`
+	Open           bool  `json:"open"`
+}
+
+type CarrierNews struct {
+	BookingID  int64              `json:"booking_id"`
+	CompanyID  int64              `json:"company_id"`
+	HappenedAt pgtype.Timestamptz `json:"happened_at"`
+	Code       string             `json:"code"`
+	Said       string             `json:"said"`
+	Place      string             `json:"place"`
+	SignedBy   string             `json:"signed_by"`
+}
+
+type CarrierPaper struct {
+	BookingID int64  `json:"booking_id"`
+	CompanyID int64  `json:"company_id"`
+	Kind      string `json:"kind"`
+	Format    string `json:"format"`
+	Content   []byte `json:"content"`
+}
+
+type CarrierSetting struct {
+	ConnectionID    int64              `json:"connection_id"`
+	CompanyID       int64              `json:"company_id"`
+	CarrierID       pgtype.Int8        `json:"carrier_id"`
+	Book            bool               `json:"book"`
+	Follow          bool               `json:"follow"`
+	ProductDomestic string             `json:"product_domestic"`
+	ProductAbroad   string             `json:"product_abroad"`
+	RanAt           pgtype.Timestamptz `json:"ran_at"`
+	Failures        int32              `json:"failures"`
+	PausedUntil     pgtype.Timestamptz `json:"paused_until"`
+	Trouble         string             `json:"trouble"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
 type Category struct {
 	ID        int64              `json:"id"`
 	Code      string             `json:"code"`
@@ -1751,10 +1831,11 @@ type Company struct {
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 	BaseCurrency string             `json:"base_currency"`
 	// Days between overdue reminders for one AR invoice; NULL sends none
-	ArReminderIntervalDays pgtype.Int4 `json:"ar_reminder_interval_days"`
-	FiscalYearStartMonth   int16       `json:"fiscal_year_start_month"`
-	RefuseExpiredLots      bool        `json:"refuse_expired_lots"`
-	ExpiryNoticeDays       pgtype.Int4 `json:"expiry_notice_days"`
+	ArReminderIntervalDays pgtype.Int4        `json:"ar_reminder_interval_days"`
+	FiscalYearStartMonth   int16              `json:"fiscal_year_start_month"`
+	RefuseExpiredLots      bool               `json:"refuse_expired_lots"`
+	ExpiryNoticeDays       pgtype.Int4        `json:"expiry_notice_days"`
+	OpeningByOneSince      pgtype.Timestamptz `json:"opening_by_one_since"`
 }
 
 type CompanyLogo struct {
@@ -1775,6 +1856,24 @@ type CompanyModuleFeature struct {
 	Config          []byte             `json:"config"`
 	EnabledAt       pgtype.Timestamptz `json:"enabled_at"`
 	EnabledBy       pgtype.Int8        `json:"enabled_by"`
+}
+
+type CompanyOpening struct {
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
+	Key          pgtype.UUID        `json:"key"`
+	Day          pgtype.Date        `json:"day"`
+	Status       string             `json:"status"`
+	Version      int32              `json:"version"`
+	CreatedBy    int64              `json:"created_by"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	ChangedBy    int64              `json:"changed_by"`
+	ChangedAt    pgtype.Timestamptz `json:"changed_at"`
+	PostedBy     pgtype.Int8        `json:"posted_by"`
+	PostedAt     pgtype.Timestamptz `json:"posted_at"`
+	UndoneBy     pgtype.Int8        `json:"undone_by"`
+	UndoneAt     pgtype.Timestamptz `json:"undone_at"`
+	UndoneReason string             `json:"undone_reason"`
 }
 
 type CompanyPolicy struct {
@@ -2725,6 +2824,7 @@ type FixedAsset struct {
 	CreatedAt               pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt               pgtype.Timestamptz `json:"updated_at"`
 	CustodianEmployeeID     pgtype.Int8        `json:"custodian_employee_id"`
+	OpeningID               pgtype.Int8        `json:"opening_id"`
 }
 
 type FixedAssetCategory struct {
@@ -3806,10 +3906,11 @@ type LoadDocument struct {
 	// documents for one place have the same number
 	Stop int32 `json:"stop"`
 	// false once the load was cancelled or the goods came back: another load may take the document
-	Active    bool               `json:"active"`
-	FailedAt  pgtype.Timestamptz `json:"failed_at"`
-	Reason    string             `json:"reason"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	Active         bool               `json:"active"`
+	FailedAt       pgtype.Timestamptz `json:"failed_at"`
+	Reason         string             `json:"reason"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	TrackingNumber string             `json:"tracking_number"`
 }
 
 type LoadItem struct {
@@ -4662,6 +4763,79 @@ type NumberConsent struct {
 	Given       bool               `json:"given"`
 	How         string             `json:"how"`
 	At          pgtype.Timestamptz `json:"at"`
+}
+
+type OpeningAccount struct {
+	ID        int64          `json:"id"`
+	OpeningID int64          `json:"opening_id"`
+	CompanyID int64          `json:"company_id"`
+	AccountID int64          `json:"account_id"`
+	Debit     pgtype.Numeric `json:"debit"`
+	Credit    pgtype.Numeric `json:"credit"`
+}
+
+type OpeningAsset struct {
+	ID          int64          `json:"id"`
+	OpeningID   int64          `json:"opening_id"`
+	CompanyID   int64          `json:"company_id"`
+	CategoryID  int64          `json:"category_id"`
+	Number      string         `json:"number"`
+	Name        string         `json:"name"`
+	AcquiredOn  pgtype.Date    `json:"acquired_on"`
+	InServiceOn pgtype.Date    `json:"in_service_on"`
+	Cost        pgtype.Numeric `json:"cost"`
+	Residual    pgtype.Numeric `json:"residual"`
+	LifeMonths  int32          `json:"life_months"`
+	Depreciated pgtype.Numeric `json:"depreciated"`
+}
+
+type OpeningBank struct {
+	ID            int64          `json:"id"`
+	OpeningID     int64          `json:"opening_id"`
+	CompanyID     int64          `json:"company_id"`
+	BankAccountID int64          `json:"bank_account_id"`
+	Amount        pgtype.Numeric `json:"amount"`
+	Before        pgtype.Numeric `json:"before"`
+}
+
+type OpeningInvoice struct {
+	ID         int64          `json:"id"`
+	OpeningID  int64          `json:"opening_id"`
+	CompanyID  int64          `json:"company_id"`
+	Side       string         `json:"side"`
+	CustomerID pgtype.Int8    `json:"customer_id"`
+	SupplierID pgtype.Int8    `json:"supplier_id"`
+	Number     string         `json:"number"`
+	IssuedOn   pgtype.Date    `json:"issued_on"`
+	DueOn      pgtype.Date    `json:"due_on"`
+	Currency   string         `json:"currency"`
+	Rate       pgtype.Numeric `json:"rate"`
+	Amount     pgtype.Numeric `json:"amount"`
+	BaseAmount pgtype.Numeric `json:"base_amount"`
+}
+
+type OpeningLeave struct {
+	ID          int64          `json:"id"`
+	OpeningID   int64          `json:"opening_id"`
+	CompanyID   int64          `json:"company_id"`
+	EmployeeID  int64          `json:"employee_id"`
+	LeaveTypeID int64          `json:"leave_type_id"`
+	Year        int32          `json:"year"`
+	Entitled    pgtype.Numeric `json:"entitled"`
+	Used        pgtype.Numeric `json:"used"`
+}
+
+type OpeningStock struct {
+	ID          int64          `json:"id"`
+	OpeningID   int64          `json:"opening_id"`
+	CompanyID   int64          `json:"company_id"`
+	WarehouseID int64          `json:"warehouse_id"`
+	ProductID   int64          `json:"product_id"`
+	Lot         string         `json:"lot"`
+	Expiry      pgtype.Date    `json:"expiry"`
+	Serials     []string       `json:"serials"`
+	Quantity    pgtype.Numeric `json:"quantity"`
+	Value       pgtype.Numeric `json:"value"`
 }
 
 type OutboxEvent struct {

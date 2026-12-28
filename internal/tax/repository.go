@@ -55,16 +55,16 @@ func rupiah(document string) string {
 }
 
 func (r *Repository) CaptureARInvoice(ctx context.Context, companyID, id, actorID int64) (Document, error) {
-	return r.capture(ctx, companyID, id, actorID, `SELECT c.company_id,i.id,'AR_INVOICE',i.number,'INVOICE','OUTPUT',COALESCE(i.posted_at,i.created_at),c.name,COALESCE(c.tax_id,''),`+rupiah("i")+`,1 FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=$1 AND i.company_id=$2 AND i.status IN ('POSTED','PAID') FOR NO KEY UPDATE OF i`)
+	return r.capture(ctx, companyID, id, actorID, `SELECT c.company_id,i.id,'AR_INVOICE',i.number,'INVOICE','OUTPUT',COALESCE(i.posted_at,i.created_at),c.name,COALESCE(c.tax_id,''),`+rupiah("i")+`,1 FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=$1 AND i.company_id=$2 AND i.status IN ('POSTED','PAID') AND i.opening_id IS NULL FOR NO KEY UPDATE OF i`)
 }
 func (r *Repository) CaptureARCreditNote(ctx context.Context, companyID, id, actorID int64) (Document, error) {
-	return r.capture(ctx, companyID, id, actorID, `SELECT c.company_id,n.id,'AR_CREDIT_NOTE',n.number,'CREDIT_NOTE','OUTPUT',COALESCE(n.posted_at,n.created_at),c.name,COALESCE(c.tax_id,''),`+rupiah("n")+`,-1 FROM ar_credit_notes n JOIN ar_invoices i ON i.id=n.ar_invoice_id JOIN customers c ON c.id=n.customer_id WHERE n.id=$1 AND n.company_id=$2 AND n.status='POSTED' FOR NO KEY UPDATE OF n`)
+	return r.capture(ctx, companyID, id, actorID, `SELECT c.company_id,n.id,'AR_CREDIT_NOTE',n.number,'CREDIT_NOTE','OUTPUT',COALESCE(n.posted_at,n.created_at),c.name,COALESCE(c.tax_id,''),`+rupiah("n")+`,-1 FROM ar_credit_notes n JOIN ar_invoices i ON i.id=n.ar_invoice_id JOIN customers c ON c.id=n.customer_id WHERE n.id=$1 AND n.company_id=$2 AND n.status='POSTED' AND i.opening_id IS NULL FOR NO KEY UPDATE OF n`)
 }
 func (r *Repository) CaptureAPInvoice(ctx context.Context, companyID, id, actorID int64) (Document, error) {
-	return r.capture(ctx, companyID, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),i.id,'AP_INVOICE',i.number,'INVOICE','INPUT',COALESCE(i.posted_at,i.created_at),s.name,COALESCE(s.tax_id,''),`+rupiah("i")+`,1 FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$1 AND COALESCE(i.company_id,s.company_id)=$2 AND i.status IN ('POSTED','PAID') FOR NO KEY UPDATE OF i`)
+	return r.capture(ctx, companyID, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),i.id,'AP_INVOICE',i.number,'INVOICE','INPUT',COALESCE(i.posted_at,i.created_at),s.name,COALESCE(s.tax_id,''),`+rupiah("i")+`,1 FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$1 AND COALESCE(i.company_id,s.company_id)=$2 AND i.status IN ('POSTED','PAID') AND i.opening_id IS NULL FOR NO KEY UPDATE OF i`)
 }
 func (r *Repository) CaptureAPDebitNote(ctx context.Context, companyID, id, actorID int64) (Document, error) {
-	return r.capture(ctx, companyID, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),n.id,'AP_DEBIT_NOTE',n.number,'DEBIT_NOTE','INPUT',COALESCE(n.posted_at,n.created_at),s.name,COALESCE(s.tax_id,''),`+rupiah("n")+`,-1 FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE n.id=$1 AND COALESCE(i.company_id,s.company_id)=$2 AND n.status='POSTED' FOR NO KEY UPDATE OF n`)
+	return r.capture(ctx, companyID, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),n.id,'AP_DEBIT_NOTE',n.number,'DEBIT_NOTE','INPUT',COALESCE(n.posted_at,n.created_at),s.name,COALESCE(s.tax_id,''),`+rupiah("n")+`,-1 FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE n.id=$1 AND COALESCE(i.company_id,s.company_id)=$2 AND n.status='POSTED' AND i.opening_id IS NULL FOR NO KEY UPDATE OF n`)
 }
 
 // linesBack are the lines of refund f, and what of them had tax.
@@ -521,12 +521,12 @@ func (r *Repository) ListPeriods(ctx context.Context, companyID int64) ([]Period
 
 // postedSources lists the documents of company $1 that were posted in its tax period $2, but not
 // payments: what was withheld with them is recorded for itself. Tickets of releases that booked no tax for them
-// are missing.
+// are missing. Invoices from before the company kept its books here, and notes on them, are the business of the old books.
 const postedSources = `SELECT source_type,source_id,source_date FROM (
-		 SELECT 'AR_INVOICE' source_type,i.id source_id,COALESCE(i.posted_at,i.created_at)::date source_date FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE c.company_id=$1 AND i.status IN ('POSTED','PAID')
-		 UNION ALL SELECT 'AR_CREDIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE c.company_id=$1 AND n.status='POSTED'
-		 UNION ALL SELECT 'AP_INVOICE',i.id,COALESCE(i.posted_at,i.created_at)::date FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND i.status IN ('POSTED','PAID')
-		 UNION ALL SELECT 'AP_DEBIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND n.status='POSTED'
+		 SELECT 'AR_INVOICE' source_type,i.id source_id,COALESCE(i.posted_at,i.created_at)::date source_date FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE c.company_id=$1 AND i.status IN ('POSTED','PAID') AND i.opening_id IS NULL
+		 UNION ALL SELECT 'AR_CREDIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ar_credit_notes n JOIN ar_invoices i ON i.id=n.ar_invoice_id JOIN customers c ON c.id=n.customer_id WHERE c.company_id=$1 AND n.status='POSTED' AND i.opening_id IS NULL
+		 UNION ALL SELECT 'AP_INVOICE',i.id,COALESCE(i.posted_at,i.created_at)::date FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND i.status IN ('POSTED','PAID') AND i.opening_id IS NULL
+		 UNION ALL SELECT 'AP_DEBIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND n.status='POSTED' AND i.opening_id IS NULL
 		 UNION ALL SELECT 'POS_TICKET',t.id,t.completed_at::date FROM pos_tickets t WHERE t.company_id=$1 AND t.tax_amount>0 AND t.completed_at IS NOT NULL AND t.status IN ('COMPLETED','REFUNDED')
 		 UNION ALL SELECT 'POS_REFUND',f.id,f.created_at::date FROM pos_tickets t JOIN pos_refunds f ON f.ticket_id=t.id WHERE t.company_id=$1 AND t.completed_at IS NOT NULL AND EXISTS (SELECT 1 FROM pos_refund_lines b WHERE b.refund_id=f.id AND b.tax_amount>0)
 		) sources JOIN (SELECT ap.start_date,ap.end_date FROM tax_periods tp JOIN accounting_periods ap ON ap.id=tp.accounting_period_id WHERE tp.id=$2 AND tp.company_id=$1) bounds ON source_date BETWEEN bounds.start_date AND bounds.end_date`

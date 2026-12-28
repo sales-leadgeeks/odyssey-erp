@@ -325,6 +325,12 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- `/accounting/opening` takes over the balances of the old books: the trial balance, open invoices of both sides, stock by lot and
+  serial number, fixed assets with their depreciation, banks and leave. All of it is posted at once when the parts agree with
+  the trial balance, by a second person, and can be undone while nothing has used it. Migration `000287`. Choose the account
+  `opening.clearing` in the account mappings. A note on such an invoice is an amount with a reason and an account of your choice,
+  without VAT (`000288`). Not part of `v0.10-core`. See
+  [Starting a company](guides/starting-a-company.md#opening-balances).
 - `/getting-started` lists what a company still needs before its first posting, with a link for each step, and the dashboard says so
   until all is there. Not part of `v0.10-core`. See [Starting a company](guides/starting-a-company.md#what-is-missing).
 - The chart of accounts, units, categories, products, customers, suppliers and employees come from CSV or XLSX files, with a
@@ -343,6 +349,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Reports are sent by a timetable with the file, by email and in the program, to people who may see their data at that
   moment, and to a connected S3 bucket. See [By a timetable](guides/reports.md#by-a-timetable).
 - A large file can be downloaded over a slow line: reports as files have three minutes, not `APP_WRITE_TIMEOUT`.
+- DHL Express takes the parcels of a load (`full` only, migration `000299`): booking with label and courier, cancelling, and
+  tracking that completes deliveries. Two switches on the page of the connection, both off. A booking whose answer never came is
+  not made twice, and the price of DHL is only proposed for a freight charge. The adapter had spoken an interface that DHL does not
+  have; `base_url` is not needed any more. Not tried with DHL yet. See [Booking a carrier](guides/carriers-by-interface.md).
 - Web shops (Shopify): orders become drafts of sales orders with the total of the shop, discounts, tax and shipping included, or
   the page says what is missing or differs. The shop is told of shipments and of what can still be sold. The adapter speaks
   release `2026-07` of the API instead of `2024-04`, which is not supported any more, and an answer in the 400s no longer counts

@@ -22,6 +22,8 @@ type APDebitNote struct {
 	APInvoiceID      int64
 	InvoiceNumber    string
 	GoodsReturnGRNID *int64
+	AccountID        int64  // that somebody has chosen for a note on an invoice from the opening balances, 0 for others
+	AccountName      string // with its code
 	Currency         string
 	Reason           string
 	Subtotal         float64

@@ -246,7 +246,7 @@ func (s *Service) PostARCreditNote(ctx context.Context, companyID int64, input P
 	}); err != nil {
 		return err
 	}
-	if s.tax != nil {
+	if s.tax != nil && creditNote.AccountID == 0 { // the tax of an invoice from the old books is corrected there
 		taxLater(ctx, "credit note", creditNote.ID, s.tax.RecordARCreditNote(ctx, companyID, creditNote.ID, input.PostedBy))
 	}
 	return nil

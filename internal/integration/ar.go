@@ -106,9 +106,11 @@ func (h *Hooks) CreateARCreditNoteJournalTx(ctx context.Context, tx pgx.Tx, note
 	if err != nil {
 		return err
 	}
-	revenue, err := h.resolveAccount(ctx, "AR", "ar.invoice.revenue")
-	if err != nil {
-		return err
+	revenue := note.AccountID // chosen, on an invoice that was sold in the old books
+	if revenue == 0 {
+		if revenue, err = h.resolveAccount(ctx, "AR", "ar.invoice.revenue"); err != nil {
+			return err
+		}
 	}
 	total, err := inBase(note.Total, invoice)
 	if err != nil {

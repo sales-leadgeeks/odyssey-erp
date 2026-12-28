@@ -69,6 +69,7 @@ pick up new ones; it does not change the password unless told to.
 | `/distribution/planning/rules` | `distribution.planning.view` | `distribution.planning.manage` |
 | `/distribution/transfers` | `distribution.transfers.view` | one permission per duty; approving a transfer is `distribution.transfers.approve`, writing off what never arrived `distribution.transfers.close` |
 | `/getting-started` | one of `finance.gl.edit`, `finance.period.close`, `master.edit`, `tax.config.manage`, `users.edit` | the right of the step |
+| `/accounting/opening` | `finance.gl.view`; the part for leave `hr.leave.admin` | `finance.gl.edit`; posting by somebody else than who changed the draft last; letting one person do both also `org.edit` |
 | `/masterdata/import` | `master.import`, and the rights of the forms of what is imported ([guide](../guides/starting-a-company.md#who-may)) | the same |
 | `/report` | `report.view` | `report.view` |
 | `/reports` | `report.run`, and the permission of the data ([guide](../guides/reports.md)) | sharing `report.share`; timetables `report.schedule.manage`; the settings `report.settings.manage` |
@@ -149,7 +150,7 @@ not found.
 | `finance.ar.view` | Invoice list, new-invoice form, invoice detail, payment list and form, aging, customer statement |
 | `finance.ar.edit` | Create invoice (including from a delivery order), record payment, post, void, email and pay-online on an invoice |
 | `finance.ar.credit_note.view` | Credit-note list, detail and PDF |
-| `finance.ar.credit_note.create` | `POST /credit-notes/from-return/{returnID}` |
+| `finance.ar.credit_note.create` | `POST /credit-notes/from-return/{returnID}`, `POST /invoices/{id}/credit-note` for invoices from the opening balances |
 | `finance.ar.credit_note.post` | `POST /credit-notes/{id}/post` |
 | `finance.ar.credit_note.void` | `POST /credit-notes/{id}/void` |
 

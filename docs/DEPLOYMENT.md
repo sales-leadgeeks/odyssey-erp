@@ -414,6 +414,8 @@ in this order, with `RELEASE_PROFILE=v0.11-finance` or `full`; `/getting-started
    `/masterdata/import` takes accounts, units, products, customers, suppliers and employees from files; see
    [Starting a company](guides/starting-a-company.md).
 5. `/users/new` for the people, with roles made at `/access/templates`. Set `WORKER_SYSTEM_USER_ID` to an account that nobody uses.
+6. `/accounting/opening`: what the company has from its old books, before goods move here; see
+   [Opening balances](guides/starting-a-company.md#opening-balances).
 
 `v0.10-core` has no pages for steps 1 to 3 and for the templates: set such an installation up with `v0.11-finance`, which serves
 all that `v0.10-core` does, then write `RELEASE_PROFILE=v0.10-core` into the environment and restart. Another account, mapping or

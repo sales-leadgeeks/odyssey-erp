@@ -261,7 +261,7 @@ func (r *Repository) GetARInvoice(ctx context.Context, companyID, id int64) (*AR
 		SELECT id, number, customer_id, so_id, delivery_order_id, currency,
 			subtotal, tax_amount, total, status, due_at,
 			posted_at, posted_by, voided_at, voided_by, void_reason,
-			created_by, created_at, updated_at
+			created_by, created_at, updated_at, COALESCE(opening_id, 0), issued_on
 		FROM ar_invoices
 		WHERE id = $1 AND company_id = $2`
 
@@ -275,7 +275,7 @@ func (r *Repository) GetARInvoice(ctx context.Context, companyID, id int64) (*AR
 		&inv.ID, &inv.Number, &inv.CustomerID, &soID, &doID, &inv.Currency,
 		&subtotal, &taxAmount, &inv.Total, &inv.Status, &inv.DueAt,
 		&postedAt, &postedBy, &voidedAt, &voidedBy, &voidReason,
-		&createdBy, &inv.CreatedAt, &inv.UpdatedAt,
+		&createdBy, &inv.CreatedAt, &inv.UpdatedAt, &inv.OpeningID, &inv.IssuedOn,
 	)
 
 	if err == pgx.ErrNoRows {

@@ -143,6 +143,7 @@ type InboundInput struct {
 	LotNumber     string
 	ExpiryDate    *time.Time
 	SerialNumbers []string
+	at            time.Time // of the movement; zero is now. Only PostOpeningTx gives another
 }
 
 // ProductTraceability determines how a product must be received and valued.

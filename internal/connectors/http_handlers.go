@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -44,6 +45,7 @@ type AdminHandler struct {
 	rules      SignInRules
 	shops      ShopSettings
 	messages   MessageSettings
+	carriers   CarrierSettings
 }
 
 func NewAdminHandler(service *Service, logger *slog.Logger, templates *view.Engine, csrf *shared.CSRFManager, rbacMiddleware rbac.Middleware) *AdminHandler {
@@ -150,13 +152,13 @@ func (h *AdminHandler) catalogViews(connections []Connection) []CatalogView {
 // connections (org.edit). Lookup failures render the page read-only.
 func (h *AdminHandler) canManage(r *http.Request) bool { return h.holds(r, shared.PermOrgEdit) }
 
-func (h *AdminHandler) holds(r *http.Request, permission string) bool {
+func (h *AdminHandler) holds(r *http.Request, permissions ...string) bool {
 	perms, err := h.rbac.Granted(r)
 	if err != nil {
 		return false
 	}
 	for _, perm := range perms {
-		if strings.EqualFold(strings.TrimSpace(perm), permission) {
+		if slices.ContainsFunc(permissions, func(one string) bool { return strings.EqualFold(strings.TrimSpace(perm), one) }) {
 			return true
 		}
 	}

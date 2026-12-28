@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
@@ -195,6 +196,10 @@ func (c *Client) RefundTransaction(ctx context.Context, req RefundRequest) (*Web
 	var result WebhookNotification
 	if err := json.Unmarshal(responseBody, &result); err != nil {
 		return nil, fmt.Errorf("midtrans: invalid refund response: %w", err)
+	}
+	// A refusal may also stand in the answer only, beside the state that the payment has from an earlier refund.
+	if code, _ := strconv.Atoi(result.StatusCode); code >= 400 {
+		return nil, apiError(code, responseBody)
 	}
 	if result.OrderID == "" {
 		result.OrderID = req.OrderID

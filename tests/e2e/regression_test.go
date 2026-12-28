@@ -264,6 +264,7 @@ var nonPageExactPaths = map[string]struct{}{
 	"/procurement/variances":           {},
 	"/pos/terminal":                    {},
 	"/reports/widgets/board":           {}, // a part of the dashboard, which has loaded it
+	"/sales/prices":                    {}, // answers the form of an order, in JSON
 }
 
 // nonPageSuffixes are GET routes that return a file or data payload rather

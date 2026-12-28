@@ -25,6 +25,8 @@ type APInvoice struct {
 	SupplierID     int64
 	CompanyID      *int64
 	SupplierName   string
+	OpeningID      int64     // of the opening balances that brought it, 0 for an invoice of these books
+	IssuedAt       time.Time // the date on it
 	GRNID          *int64
 	POID           *int64
 	Currency       string

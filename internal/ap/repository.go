@@ -523,6 +523,8 @@ func (r *pgRepository) GetAPInvoice(ctx context.Context, companyID, id int64) (A
 		Number:                 dbInv.Number,
 		SupplierID:             dbInv.SupplierID,
 		SupplierName:           dbInv.SupplierName,
+		OpeningID:              dbInv.OpeningID,
+		IssuedAt:               dbInv.IssuedAt.Time,
 		GRNID:                  toInt64Ptr(dbInv.GrnID),
 		POID:                   toInt64Ptr(dbInv.PoID),
 		Currency:               dbInv.Currency,

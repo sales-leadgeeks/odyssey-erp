@@ -1095,7 +1095,9 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, tx pgx.Tx, evt procur
 	}
 	tax := round2(evt.BaseTax)
 	var goods []share
-	if evt.GoodsReturnID != 0 {
+	if evt.AccountID != 0 {
+		goods = []share{{evt.AccountID, amount}}
+	} else if evt.GoodsReturnID != 0 {
 		var received int64
 		received, err = h.resolveAccount(ctx, "GRN", "grn.grir")
 		goods = []share{{received, round2(amount - tax)}}
@@ -1221,7 +1223,10 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		return nil, err
 	}
 	if evt.RefModule == "RETURN_DELIVERY" {
-		cogsAccount, err := h.costOfSales(ctx, tx, evt)
+		cogsAccount, err := accountOfReturn(ctx, tx, evt)
+		if err == nil && cogsAccount == 0 {
+			cogsAccount, err = h.costOfSales(ctx, tx, evt)
+		}
 		if err == nil && cogsAccount == 0 {
 			cogsAccount, err = h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.loss")
 		}
@@ -1249,8 +1254,8 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 			Warehouse:    whose.Warehouse,
 			PeriodID:     period.ID,
 			Date:         evt.PostedAt,
-			SourceModule: "SALES.RETURN_INVENTORY",
-			SourceID:     uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("RETURN:%s:%s:%d", evt.RefID, evt.Code, evt.ProductID))),
+			SourceModule: returnModule,
+			SourceID:     sourceOfReturn(evt, evt.Code),
 			Memo:         fmt.Sprintf("Sales Return Inventory %s", evt.Code),
 			Lines:        lines,
 		}, nil
@@ -1381,6 +1386,27 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 // soldBy are the modules whose goods leave because somebody has bought them: deliveries, tills, and loads of an earlier
 // release that named no delivery.
 var soldBy = map[string]bool{"DELIVERY": true, "POS": true, "DISTRIBUTION": true}
+
+const returnModule = "SALES.RETURN_INVENTORY"
+
+func sourceOfReturn(evt inventory.AdjustmentPostedEvent, code string) uuid.UUID {
+	return uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("RETURN:%s:%s:%d", evt.RefID, code, evt.ProductID)))
+}
+
+// accountOfReturn is the account that a return has taken the cost of its goods from, for one that is cancelled: earlier
+// releases did not take it from the account of the sale. 0 if this is no cancellation, or the return was never posted.
+func accountOfReturn(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPostedEvent) (account int64, err error) {
+	at := strings.LastIndex(evt.Code, "-X-") // RDO-<number>-X-<line> cancels RDO-<number>-C-<line>
+	if evt.Qty > 0 || at < 0 {
+		return 0, nil
+	}
+	confirmed := evt.Code[:at] + "-C-" + evt.Code[at+len("-X-"):]
+	err = tx.QueryRow(ctx, `SELECT l.account_id FROM source_links s JOIN journal_lines l ON l.je_id=s.je_id WHERE s.module=$1 AND s.ref_id=$2 AND l.credit>0 ORDER BY l.id LIMIT 1`, returnModule, sourceOfReturn(evt, confirmed)).Scan(&account)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return account, err
+}
 
 // costOfSales is the account for the cost of goods that were sold, the one that returns of customers go to. Goods that
 // come back leave the account in which their sale has put them, whatever was chosen since, and go there again when the

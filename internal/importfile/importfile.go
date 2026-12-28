@@ -81,6 +81,14 @@ func (c Column) Show(value string) string {
 // Fixed reports whether the values are words of the program, which a page shows in the language of the reader.
 func (c Column) Fixed() bool { return c.Kind == YesNo || c.Kind == Choice }
 
+// Amount reports whether the values are numbers, which stand on the right.
+func (c Column) Amount() bool {
+	return c.Kind == Money || c.Kind == Quantity || c.Kind == Rate || c.Kind == Whole
+}
+
+// Day reports whether the values are days.
+func (c Column) Day() bool { return c.Kind == Date }
+
 // Row is a row of a file.
 type Row struct {
 	Line     int      // as the spreadsheet numbers it
@@ -269,6 +277,20 @@ func Read(ctx context.Context, content []byte, columns []Column, most int) (Tabl
 		table.Rows[i] = row
 	}
 	return table, nil
+}
+
+// Form reads what somebody has typed for one row, by the rules for files.
+func Form(columns []Column, typed func(key string) string) Row {
+	row := Row{Values: make([]string, len(columns)), Written: make([]string, len(columns))}
+	for i, column := range columns {
+		c := cell{text: typed(column.Key)}
+		value, indonesian, english := newReader(column)(c)
+		if english != "" {
+			row.Refuse(column.Indonesian+": "+indonesian, column.English+": "+english)
+		}
+		row.Values[i], row.Written[i] = value, c.text
+	}
+	return row
 }
 
 func short(text string) string {

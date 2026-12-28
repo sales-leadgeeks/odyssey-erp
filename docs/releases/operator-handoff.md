@@ -188,6 +188,7 @@ with an account tries it, with keys for tests first:
 | Bank transactions through SNAP | One day of one account; no bank was reached from here (decision 146) |
 | An identity provider | Sign in, sign out there, and the account for emergencies ([Sign-in](../guides/sign-in.md)) |
 | A web shop (Shopify) | A development shop: an order with VAT, a change, a cancellation, a parcel, the stock ([Web shops](../guides/web-shops.md)) |
+| A carrier (DHL Express) | With `"test": true`: a parcel in the country and one abroad, a courier asked for and cancelled, the codes of tracking ([Booking a carrier](../guides/carriers-by-interface.md#before-you-rely-on-it)) |
 | Storage for reports (S3) | One timetable with a small report, to a bucket with a key that may only write there ([Reports](../guides/reports.md)) |
 | Notices by WhatsApp | A test number of Meta: a code, one notice, STOP, a new code; that the templates are approved; what a locked phone shows ([Notices by WhatsApp](../guides/whatsapp.md)) |
 | Devices of machines | One sensor with its limits ([Maintenance](../guides/cmms.md)) |
@@ -345,6 +346,10 @@ to know one redirect address only, the one that the page shows.
   emergency access go by email unless a company chooses otherwise; STOP holds for all companies (213).
 - **What the program forgets.** Keys of forms after 30 days, notices of providers 90 days after they were handled; what they wrote
   about payments stays (209).
+- **Opening balances.** The opening day is the last of a month; two people take part unless the company switches that off; revenue and
+  expenses of the year so far show in that month; notes on old invoices carry no VAT and count in this year; nothing is withheld
+  from old supplier invoices; advances and goods on their way are lines of the trial balance only (211). Close the months up to that
+  day afterwards.
 - **Prices.** Every role that writes quotations or orders may still type any price (`sales.price.override`). Take that right away where
   price lists shall decide (214). A document that is dated back gets the price of its day. Programs that send an order in another
   currency than its quotation, or in another unit than that of the product, are refused now.

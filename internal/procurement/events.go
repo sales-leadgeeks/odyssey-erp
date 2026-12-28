@@ -79,6 +79,8 @@ type DebitNotePostedEvent struct {
 	// GRNID and POID are those of the invoice, GoodsReturnID the return that
 	// the note settles; each may be zero.
 	GRNID, POID, GoodsReturnID int64
+	// AccountID is the account that somebody has chosen for a note on an invoice from the opening balances.
+	AccountID int64
 	// BaseAmount is the total in the base currency.
 	BaseAmount float64
 	BaseTax    float64 // the part of it that is input tax
