@@ -1250,7 +1250,7 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 			Warehouse:    whose.Warehouse,
 			PeriodID:     period.ID,
 			Date:         evt.PostedAt,
-			SourceModule: returnModule,
+			SourceModule: "SALES.RETURN_INVENTORY",
 			SourceID:     sourceOfReturn(evt, evt.Code),
 			Memo:         fmt.Sprintf("Sales Return Inventory %s", evt.Code),
 			Lines:        lines,
@@ -1380,8 +1380,6 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 // release that named no delivery.
 var soldBy = map[string]bool{"DELIVERY": true, "POS": true, "DISTRIBUTION": true}
 
-const returnModule = "SALES.RETURN_INVENTORY"
-
 func sourceOfReturn(evt inventory.AdjustmentPostedEvent, code string) uuid.UUID {
 	return uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("RETURN:%s:%s:%d", evt.RefID, code, evt.ProductID)))
 }
@@ -1394,7 +1392,7 @@ func accountOfReturn(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPos
 		return 0, nil
 	}
 	confirmed := evt.Code[:at] + "-C-" + evt.Code[at+len("-X-"):]
-	err = tx.QueryRow(ctx, `SELECT l.account_id FROM source_links s JOIN journal_lines l ON l.je_id=s.je_id WHERE s.module=$1 AND s.ref_id=$2 AND l.credit>0 ORDER BY l.id LIMIT 1`, returnModule, sourceOfReturn(evt, confirmed)).Scan(&account)
+	err = tx.QueryRow(ctx, `SELECT l.account_id FROM source_links s JOIN journal_lines l ON l.je_id=s.je_id WHERE s.module='SALES.RETURN_INVENTORY' AND s.ref_id=$1 AND l.credit>0 ORDER BY l.id LIMIT 1`, sourceOfReturn(evt, confirmed)).Scan(&account)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}
