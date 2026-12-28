@@ -350,6 +350,10 @@ to know one redirect address only, the one that the page shows.
   expenses of the year so far show in that month; notes on old invoices carry no VAT and count in this year; nothing is withheld
   from old supplier invoices; advances and goods on their way are lines of the trial balance only (211). Close the months up to that
   day afterwards.
+- **Units.** The base unit of a product that is in use cannot be changed any more, in every profile (216). Give it a further unit.
+- **Advances.** Nobody can record one before the accounts `ar.advance` and `ap.advance` are chosen. The company's accountant says
+  whether advances in foreign currency are revalued, and where the difference goes (217). `finance.ap.advance` is with the
+  administrator role only, and nobody else approves such a payment.
 - **Prices.** Every role that writes quotations or orders may still type any price (`sales.price.override`). Take that right away where
   price lists shall decide (214). A document that is dated back gets the price of its day. Programs that send an order in another
   currency than its quotation, or in another unit than that of the product, are refused now.
