@@ -70,7 +70,8 @@ The 20 codes below are defined in `internal/shared/authz_cmms_qms_documents.go` 
 | `qms.inspection.view` | View inspections and SPC, ATE and LIMS data | `GET /qms/inspections/*`, `GET /qms/plans/*`, `/qms/spc/*` group |
 | `qms.inspection.execute` | Create inspections, record SPC samples, ATE results, lab samples and lab results | `POST /qms/inspections/`, `POST /qms/inspections/{id}/results`, `POST /qms/inspections/{id}/withdraw`, `POST /qms/spc/data`, `POST /qms/ate/results`, `POST /qms/lims/samples`, `POST /qms/lims/results` |
 | `qms.hold.view` | View quality holds | `GET /qms/holds/` (list, filters `module` and `reference_id`) |
-| `qms.hold.manage` | Release quality holds | `POST /qms/holds/{id}/release` (also needs `qms.hold.view`); holds are raised by failed inspection results and the MRP outbox events (`internal/qms/outbox.go`) |
+| `qms.hold.manage` | Release quality holds | `POST /qms/holds/{id}/release` (also needs `qms.hold.view`), not of goods that failed an inspection; holds are raised by failed inspection results and the MRP outbox events (`internal/qms/outbox.go`) |
+| `qms.goods.decide` | Decide what becomes of goods that failed an inspection; moves stock and posts to the ledger | `POST /qms/inspections/{id}/decide`, `POST /qms/inspections/{id}/not-found` (also need `qms.inspection.view` or `qms.admin`) |
 | `qms.ncr.view` | View NCRs | `GET /qms/ncrs/*` |
 | `qms.ncr.create` | Create NCRs | `POST /qms/ncrs/` |
 | `qms.ncr.manage` | Change NCR status and record the disposition | `POST /qms/ncrs/{id}/status`, `POST /qms/ncrs/{id}/disposition` |
@@ -90,7 +91,7 @@ The 20 codes below are defined in `internal/shared/authz_cmms_qms_documents.go` 
 
 Enforced in `internal/qms/service.go`, independent of the permissions above:
 - An NCR disposition's approver (the acting user holding `qms.ncr.manage`) must differ from the NCR's detector and creator.
-- Whoever recorded the results of an inspection that failed does not release its hold.
+- Whoever recorded the results of an inspection that failed does not release its hold, nor decide about its goods, administrators included.
 - A CAPA cannot be verified by its owner; `EFFECTIVE` is reachable only through `POST /qms/capas/{id}/verify`.
 
 See `docs/guides/qms.md` for the single-user impact of these rules.
@@ -109,7 +110,7 @@ Issuing a spare part that is linked to a product and a warehouse, and taking it 
 - Under `RELEASE_PROFILE=full` an `ACTIVE` `WORK_ORDER` hold blocks MRP completion (`POST /mrp/work-orders/{id}/complete`) and operation reports (`POST /mrp/work-orders/{id}/operations/{operationID}/report`); no QMS permission is involved in the check.
 
 ### QMS → Procurement
-- No integration. Supplier quality records stay in QMS and do not publish a rating to Procurement.
+- Under `RELEASE_PROFILE=full` the newest supplier quality record decides whether a supplier can be ordered from: `REJECTED` and `ON_HOLD` refuse submitting and approving orders, orders under a contract, and awards. No QMS permission is involved in the check. Ratings are not published to Procurement.
 
 ### QMS → Documents
 - All quality records link evidence via Document Management

@@ -190,59 +190,96 @@ func (r *Repository) ChangeSerials(ctx context.Context, companyID, actorID int64
 		return ErrNoSerials
 	}
 	return r.WithTx(ctx, func(ctx context.Context, repo TxRepository) error {
-		tx := repo.PGXTx()
-		queries := sqlc.New(tx)
-		pieces, err := queries.LockSerials(ctx, sqlc.LockSerialsParams{Ids: change.Serials, ProductID: change.ProductID, CompanyID: companyID})
-		if err != nil {
-			return err
-		}
-		numbers := make([]string, 0, len(pieces))
-		for _, piece := range pieces {
-			if change.WarehouseID == 0 && piece.Status != "IN_STOCK" && piece.Status != "RESERVED" {
-				return ErrSerialsNotThere
-			}
-			numbers = append(numbers, piece.SerialNumber)
-		}
-		if len(pieces) != len(change.Serials) {
+		return changeSerials(ctx, repo.PGXTx(), companyID, actorID, change)
+	})
+}
+
+// NameSerialsTx names the pieces that movements of the same transaction have taken from a lot, or from goods without one:
+// at most as many as they took.
+func NameSerialsTx(ctx context.Context, tx pgx.Tx, companyID, actorID int64, from StockKey, lot string, movements []AdjustmentInput, serials []int64) error {
+	queries := sqlc.New(tx)
+	there, err := queries.PiecesOfGoods(ctx, sqlc.PiecesOfGoodsParams{CompanyID: companyID, ProductID: from.ProductID, WarehouseID: from.WarehouseID, Lot: lot})
+	if err != nil {
+		return err
+	}
+	serials = slices.Compact(slices.Sorted(slices.Values(serials)))
+	for _, serial := range serials {
+		if !slices.ContainsFunc(there, func(s sqlc.PiecesOfGoodsRow) bool { return s.ID == serial }) {
 			return ErrSerialsNotThere
 		}
-		status := "VOID"
-		switch {
-		case change.WarehouseID != 0:
-			status = "IN_STOCK"
-			err = queries.SerialsFound(ctx, sqlc.SerialsFoundParams{Ids: change.Serials, WarehouseID: pgtype.Int8{Int64: change.WarehouseID, Valid: true}, Note: change.Note})
-		case change.MovementID != 0:
-			movement, readErr := queries.LockMovementOfSerials(ctx, sqlc.LockMovementOfSerialsParams{ID: change.MovementID, CompanyID: companyID})
-			if readErr != nil {
-				return readErr
-			}
-			away, readErr := queries.PiecesAway(ctx, sqlc.PiecesAwayParams{ID: change.MovementID, ProductID: change.ProductID, CompanyID: companyID})
-			if readErr != nil {
-				return readErr
-			}
-			named, readErr := queries.SerialsNamedFor(ctx, pgtype.Int8{Int64: change.MovementID, Valid: true})
-			if readErr != nil {
-				return readErr
-			}
-			if toUnits(float64(named)+float64(len(pieces))) > toUnits(numericToFloat(away)) {
-				return ErrTooManySerials
-			}
-			if sold[movement.RefModule] {
-				status = "SOLD"
-			}
-			err = queries.SerialsLeft(ctx, sqlc.SerialsLeftParams{Ids: change.Serials, Status: status, LeftTxID: pgtype.Int8{Int64: change.MovementID, Valid: true}, WarehouseID: movement.WarehouseID, Note: change.Note})
-		case change.Note == "":
-			return ErrSerialNote
-		default:
-			err = queries.SerialsLeft(ctx, sqlc.SerialsLeftParams{Ids: change.Serials, Status: status, Note: change.Note})
+	}
+	for _, m := range movements {
+		many := min(int(toUnits(-m.Qty)/toUnits(1)), len(serials))
+		if many <= 0 {
+			continue
 		}
+		id, err := queries.MovementByCode(ctx, sqlc.MovementByCodeParams{Code: m.Code, CompanyID: companyID})
 		if err != nil {
 			return err
 		}
-		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "serials", Entity: "product", EntityID: strconv.FormatInt(change.ProductID, 10), Meta: map[string]any{
-			"serials": numbers, "status": status, "movement_id": change.MovementID, "warehouse_id": change.WarehouseID, "note": change.Note,
-		}})
-	})
+		if err := changeSerials(ctx, tx, companyID, actorID, SerialChange{ProductID: from.ProductID, Serials: serials[:many], MovementID: id, Note: m.Note}); err != nil {
+			return err
+		}
+		serials = serials[many:]
+	}
+	if len(serials) > 0 {
+		return ErrTooManySerials
+	}
+	return nil
+}
+
+func changeSerials(ctx context.Context, tx pgx.Tx, companyID, actorID int64, change SerialChange) error {
+	queries := sqlc.New(tx)
+	pieces, err := queries.LockSerials(ctx, sqlc.LockSerialsParams{Ids: change.Serials, ProductID: change.ProductID, CompanyID: companyID})
+	if err != nil {
+		return err
+	}
+	numbers := make([]string, 0, len(pieces))
+	for _, piece := range pieces {
+		if change.WarehouseID == 0 && piece.Status != "IN_STOCK" && piece.Status != "RESERVED" {
+			return ErrSerialsNotThere
+		}
+		numbers = append(numbers, piece.SerialNumber)
+	}
+	if len(pieces) != len(change.Serials) {
+		return ErrSerialsNotThere
+	}
+	status := "VOID"
+	switch {
+	case change.WarehouseID != 0:
+		status = "IN_STOCK"
+		err = queries.SerialsFound(ctx, sqlc.SerialsFoundParams{Ids: change.Serials, WarehouseID: pgtype.Int8{Int64: change.WarehouseID, Valid: true}, Note: change.Note})
+	case change.MovementID != 0:
+		movement, readErr := queries.LockMovementOfSerials(ctx, sqlc.LockMovementOfSerialsParams{ID: change.MovementID, CompanyID: companyID})
+		if readErr != nil {
+			return readErr
+		}
+		away, readErr := queries.PiecesAway(ctx, sqlc.PiecesAwayParams{ID: change.MovementID, ProductID: change.ProductID, CompanyID: companyID})
+		if readErr != nil {
+			return readErr
+		}
+		named, readErr := queries.SerialsNamedFor(ctx, pgtype.Int8{Int64: change.MovementID, Valid: true})
+		if readErr != nil {
+			return readErr
+		}
+		if toUnits(float64(named)+float64(len(pieces))) > toUnits(numericToFloat(away)) {
+			return ErrTooManySerials
+		}
+		if sold[movement.RefModule] {
+			status = "SOLD"
+		}
+		err = queries.SerialsLeft(ctx, sqlc.SerialsLeftParams{Ids: change.Serials, Status: status, LeftTxID: pgtype.Int8{Int64: change.MovementID, Valid: true}, WarehouseID: movement.WarehouseID, Note: change.Note})
+	case change.Note == "":
+		return ErrSerialNote
+	default:
+		err = queries.SerialsLeft(ctx, sqlc.SerialsLeftParams{Ids: change.Serials, Status: status, Note: change.Note})
+	}
+	if err != nil {
+		return err
+	}
+	return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "serials", Entity: "product", EntityID: strconv.FormatInt(change.ProductID, 10), Meta: map[string]any{
+		"serials": numbers, "status": status, "movement_id": change.MovementID, "warehouse_id": change.WarehouseID, "note": change.Note,
+	}})
 }
 
 // OfferLots serves the page of lots and serial numbers.

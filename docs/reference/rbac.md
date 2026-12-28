@@ -267,7 +267,8 @@ like, stands in `internal/access/duties.go` and `templates.go`; how both are use
 | Prepares payroll and pays it | `payroll.process`, `hr.compensation.admin` | `payroll.post` |
 | Administers expense claims and pays them | `hr.expense.admin` | `hr.expense.pay` |
 | Creates and approves transfers of goods | `distribution.transfers.create` | `distribution.transfers.approve`, `distribution.transfers.close` |
-| Runs production and releases goods on hold | `mrp.manage` | `mrp.quality.approve`, `qms.hold.manage` |
+| Runs production and releases goods on hold | `mrp.manage` | `mrp.quality.approve`, `qms.hold.manage`, `qms.goods.decide` |
+| Inspects goods and decides about those that fail | `qms.inspection.execute` | `qms.goods.decide` |
 | Carries out and verifies corrective actions | `qms.capa.manage` | `qms.capa.verify` |
 | Does maintenance and approves its cost | `cmms.work_order.execute` | `cmms.cost.approve` |
 | Gives roles and releases money | `permissions.assign` | `finance.payment.approve`, `finance.payment.execute`, `finance.ap.payment`, `finance.ap.advance`, `payroll.post` |
@@ -291,7 +292,7 @@ like, stands in `internal/access/duties.go` and `templates.go`; how both are use
 | Freight clerk | Ordering and paying | `logistics.carrier.view`, `logistics.plan.view`, `logistics.freight.view`, `logistics.freight.manage`, `procurement.view`, `finance.ap.view` |
 | Production planner | Releasing goods on hold | `master.view`, `inventory.view`, `procurement.view`, `sales.order.view`, `mrp.view`, `mrp.manage`, `qms.inspection.view`, `qms.hold.view` |
 | Quality inspector | Decisions about non-conformities | `inventory.view`, `mrp.view`, `qms.specification.view`, `qms.inspection.view`, `qms.inspection.execute`, `qms.ncr.view`, `qms.ncr.create`, `qms.hold.view`, `qms.complaint.view`, `qms.capa.view` |
-| Quality manager | Running production, and verifying their own actions | `inventory.view`, `mrp.view`, `mrp.quality.approve`, `qms.specification.view`, `qms.specification.manage`, `qms.inspection.view`, `qms.ncr.view`, `qms.ncr.manage`, `qms.hold.view`, `qms.hold.manage`, `qms.capa.view`, `qms.capa.create`, `qms.capa.manage`, `qms.complaint.view`, `qms.complaint.manage`, `qms.audit.view`, `qms.audit.manage`, `qms.supplier_quality.view`, `qms.supplier_quality.manage`, `documents.view`, `approvals.inbox` |
+| Quality manager | Running production, and verifying their own actions | `inventory.view`, `mrp.view`, `mrp.quality.approve`, `qms.specification.view`, `qms.specification.manage`, `qms.inspection.view`, `qms.ncr.view`, `qms.ncr.manage`, `qms.hold.view`, `qms.hold.manage`, `qms.goods.decide`, `qms.capa.view`, `qms.capa.create`, `qms.capa.manage`, `qms.complaint.view`, `qms.complaint.manage`, `qms.audit.view`, `qms.audit.manage`, `qms.supplier_quality.view`, `qms.supplier_quality.manage`, `documents.view`, `approvals.inbox` |
 | Maintenance planner | Carrying out work orders | `inventory.view`, `cmms.asset.view`, `cmms.asset.manage`, `cmms.plan.view`, `cmms.plan.manage`, `cmms.request.create`, `cmms.request.triage`, `cmms.work_order.view`, `cmms.work_order.release`, `cmms.work_order.close`, `cmms.cost.view`, `cmms.cost.approve`, `approvals.inbox` |
 | Technician | Closing work orders and approving their cost | `inventory.view`, `cmms.asset.view`, `cmms.plan.view`, `cmms.request.create`, `cmms.work_order.view`, `cmms.work_order.execute` |
 | Project manager | Ledger and purchasing | `projects.view`, `projects.manage`, `projects.time`, `sales.customer.view`, `approvals.inbox` |

@@ -313,7 +313,10 @@ func TestQualityFindsItsPeople(t *testing.T) {
 	silence()
 	d.tells("deputy", "/qms/inspections/"+latest("qms_inspections")+"/results", url.Values{fmt.Sprint("value-", asks): {"no"}}, "Inspection failed")
 	d.soon()
-	d.hears("chief", "quality_hold: Barang ditahan / Something was put on hold | Cek gudang | Pemeriksaan gagal: Bersih / The inspection failed: Bersih")
+	silence() // the chief may release a hold, but not decide about goods
+	d.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT a.role_id,p.id FROM rbac_user_role_assignments a JOIN users u ON u.id=a.user_id CROSS JOIN permissions p WHERE a.company_id=$1 AND u.email IN ($2,$3) AND p.name='qms.goods.decide' ON CONFLICT DO NOTHING`, company, d.email("chief"), d.email("deputy"))
+	d.soon()
+	d.hears("chief", "quality_hold: Barang gagal diperiksa / Goods failed their inspection | Cek gudang | Menunggu keputusan Anda / Waits for your decision")
 	silence()
 }
 

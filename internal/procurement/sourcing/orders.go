@@ -243,13 +243,22 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrNotAccepted, "Pesanan ini berbeda dari kontrak; seseorang yang berhak harus menerima selisihnya dulu, di halaman pesanan / This order differs from a contract; somebody with the right has to accept the difference first, on the page of the order")
 }
 
-// MayApprove refuses to approve an order as long as nobody has accepted how it differs from the contracts. It is asked on
-// the transaction of the decision.
+// MayApprove refuses to approve an order from a supplier that quality has blocked, and as long as nobody has accepted how it
+// differs from the contracts. It is asked on the transaction of the decision.
 func (s *Service) MayApprove(ctx context.Context, tx pgx.Tx, request approvals.Request) error {
 	if request.CompanyID == nil {
 		return nil // an order of an earlier release, which has no contracts
 	}
 	q := sqlc.New(tx)
+	supplier, err := q.SupplierOfOrder(ctx, sqlc.SupplierOfOrderParams{ID: request.DocumentID, CompanyID: *request.CompanyID})
+	if err != nil {
+		return err
+	}
+	if s.orders != nil {
+		if err := s.orders.MayOrderFrom(ctx, tx, *request.CompanyID, supplier); err != nil {
+			return err
+		}
+	}
 	rule, err := ruleOf(ctx, q, *request.CompanyID)
 	if err != nil || rule == RuleOff {
 		return err

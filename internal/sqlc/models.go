@@ -5994,6 +5994,22 @@ type QmsAteTestResult struct {
 	DeviceKey     pgtype.Text        `json:"device_key"`
 }
 
+type QmsGoodsDecision struct {
+	ID            int64              `json:"id"`
+	CompanyID     int64              `json:"company_id"`
+	InspectionID  int64              `json:"inspection_id"`
+	HoldID        pgtype.Int8        `json:"hold_id"`
+	Decision      string             `json:"decision"`
+	Quantity      pgtype.Numeric     `json:"quantity"`
+	WarehouseID   pgtype.Int8        `json:"warehouse_id"`
+	LotNumber     string             `json:"lot_number"`
+	Reason        string             `json:"reason"`
+	DecidedBy     int64              `json:"decided_by"`
+	DecidedAt     pgtype.Timestamptz `json:"decided_at"`
+	GoodsReturnID pgtype.Int8        `json:"goods_return_id"`
+	ReportID      pgtype.Int8        `json:"report_id"`
+}
+
 type QmsHold struct {
 	ID              int64              `json:"id"`
 	CompanyID       int64              `json:"company_id"`

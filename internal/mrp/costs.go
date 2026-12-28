@@ -158,6 +158,54 @@ func reportedBefore(ctx context.Context, tx pgx.Tx, in OperationReportInput) (bo
 const afterStep = `op.work_order_id=$1 AND (EXISTS (SELECT 1 FROM mrp_operation_dependencies d WHERE d.operation_id=op.id AND d.predecessor_operation_id=$2)
 	OR NOT EXISTS (SELECT 1 FROM mrp_operation_dependencies d WHERE d.operation_id=op.id) AND op.sequence>(SELECT sequence FROM mrp_work_order_operations WHERE id=$2 AND work_order_id=$1))`
 
+// decidedAbout says that somebody has decided about pieces that the report t is on, or that it is what the decision wrote.
+const decidedAbout = `EXISTS (SELECT 1 FROM qms_goods_decisions d JOIN qms_inspections i ON i.id=d.inspection_id AND i.company_id=d.company_id WHERE d.company_id=t.company_id AND i.operation_id=t.operation_id AND (d.report_id=t.id OR t.reported_at<=i.created_at))`
+
+// MayDoAgain says whether pieces of a step can be made again: somebody works on the order, no later step has begun, and no
+// goods were received, which counts as one.
+func (e *ProductionExecutor) MayDoAgain(ctx context.Context, tx pgx.Tx, companyID, orderID, operationID int64) (may bool, err error) {
+	err = tx.QueryRow(ctx, `SELECT o.status IN ('RELEASED','IN_PROGRESS') AND o.completed_qty=0 AND NOT EXISTS (SELECT 1 FROM mrp_work_order_operations op WHERE `+afterStep+` AND op.status IN ('IN_PROGRESS','COMPLETED')) FROM mrp_work_orders o WHERE o.id=$1 AND o.company_id=$3`, orderID, operationID, companyID).Scan(&may)
+	return may, err
+}
+
+// TakeFromStepTx takes pieces from the good ones of a step after somebody has decided about an inspection that failed: they are
+// lost, or made again, for which the step is open once more. The caller holds the order. It returns the report that says so.
+func (e *ProductionExecutor) TakeFromStepTx(ctx context.Context, tx pgx.Tx, companyID, actorID, operationID int64, quantity fx.Decimal, again bool) (report int64, err error) {
+	var order WorkOrder
+	var enough, may bool
+	if err := tx.QueryRow(ctx, `SELECT o.id,o.status,op.good_quantity-$3::text::numeric>=o.completed_qty FROM mrp_work_order_operations op JOIN mrp_work_orders o ON o.id=op.work_order_id AND o.company_id=op.company_id
+		WHERE op.id=$1 AND op.company_id=$2 FOR UPDATE OF op`, operationID, companyID, quantity.String()).Scan(&order.ID, &order.Status, &enough); err != nil {
+		return 0, missing(err)
+	}
+	if again {
+		if may, err = e.MayDoAgain(ctx, tx, companyID, order.ID, operationID); err != nil {
+			return 0, err
+		}
+	}
+	switch {
+	case order.Status != "RELEASED" && order.Status != "IN_PROGRESS":
+		return 0, refuse("Perintah produksi ini tidak sedang dikerjakan / Nobody is working on this order")
+	case !enough:
+		return 0, refuse("Di langkah ini tidak ada lagi barang baik sebanyak itu / There are not so many good pieces on this step any more")
+	case again && !may:
+		return 0, refuse("Langkah sesudahnya sudah dikerjakan, jadi langkah ini tidak dapat diulang / The step after it has been worked on, so this one cannot be done again")
+	}
+	if err := tx.QueryRow(ctx, `INSERT INTO mrp_operation_reports(company_id,work_order_id,operation_id,setup_minutes,run_minutes,good_quantity,scrap_quantity,finished,reported_by)
+		VALUES($1,$2,$3,0,0,-$4::text::numeric,CASE WHEN $5 THEN 0 ELSE $4::text::numeric END,FALSE,$6) RETURNING id`, companyID, order.ID, operationID, quantity.String(), again, actorID).Scan(&report); err != nil {
+		return 0, err
+	}
+	if again {
+		if _, err := tx.Exec(ctx, `UPDATE mrp_work_order_operations op SET status='PENDING',updated_at=NOW() WHERE `+afterStep+` AND op.status='READY'`, order.ID, operationID); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE mrp_work_order_operations op SET good_quantity=op.good_quantity+r.good_quantity,scrap_quantity=op.scrap_quantity+r.scrap_quantity,
+			status=CASE WHEN $3 THEN 'IN_PROGRESS' ELSE op.status END,completed_at=CASE WHEN NOT $3 THEN op.completed_at END,updated_at=NOW() FROM mrp_operation_reports r WHERE r.id=$1 AND r.company_id=$2 AND op.id=r.operation_id`, report, companyID, again); err != nil {
+		return 0, err
+	}
+	return report, setStatus(ctx, tx, &order, order.Status) // another version of it
+}
+
 // TakeBackReport undoes a report on a step with what it has cost. Whoever wrote it does so, or somebody who manages
 // production. A step that it had finished is open again, and what waits for that step waits again.
 func (e *ProductionExecutor) TakeBackReport(ctx context.Context, companyID, actorID, orderID, reportID int64, reason string, manages bool) (WorkOrder, error) {
@@ -178,6 +226,14 @@ func (e *ProductionExecutor) TakeBackReport(ctx context.Context, companyID, acto
 			return refuse("Hanya yang melaporkan, atau pengelola produksi, yang menariknya kembali / Only whoever reported, or somebody who manages production, takes it back")
 		case order.Status != "RELEASED" && order.Status != "IN_PROGRESS":
 			return refuse("Perintah produksi ini tidak sedang dikerjakan / Nobody is working on this order")
+		}
+		// What somebody has decided about pieces of a step stays, and so does the report on them.
+		var decided bool
+		if err := tx.QueryRow(ctx, `SELECT `+decidedAbout+` FROM mrp_operation_reports t WHERE t.id=$1 AND t.company_id=$2`, reportID, companyID).Scan(&decided); err != nil {
+			return err
+		}
+		if decided {
+			return refuse("Sudah ada keputusan mutu atas barang dari langkah ini, jadi laporannya tidak dapat ditarik kembali / Quality has decided about pieces of this step, so the report on them cannot be taken back")
 		}
 		// An inspection that nobody has made yet does not keep a wrong report as it is.
 		if e.quality != nil {

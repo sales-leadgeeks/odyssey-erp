@@ -233,3 +233,6 @@ SELECT l.id, COALESCE(l.lot_id, 0)::bigint AS lot_id, l.qty FROM inventory_tx_li
 -- name: SerialsByNumber :many
 SELECT s.id, s.serial_number FROM inventory_serials s JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id
 WHERE b.company_id = @company_id AND s.product_id = @product_id AND s.serial_number = ANY(@numbers::text[]) AND s.status IN ('IN_STOCK', 'RESERVED');
+
+-- name: MovementByCode :one
+SELECT t.id FROM inventory_tx t JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id WHERE t.code = @code AND b.company_id = @company_id;

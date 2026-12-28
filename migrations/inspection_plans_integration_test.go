@@ -12,7 +12,7 @@ import (
 // somebody has completed them. Going back, what was on hold stays on hold, and a plan has the criteria that count now.
 func TestPlansGetVersions000257(t *testing.T) {
 	const name = "000257_inspection_plans"
-	tx, run := rewind(t, name)
+	tx, run := rewind(t, "000307_decisions_on_goods", name)
 	id := func(query string, args ...any) (out int64) {
 		t.Helper()
 		require.NoError(t, tx.QueryRow(t.Context(), query, args...).Scan(&out), query)

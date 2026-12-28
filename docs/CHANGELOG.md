@@ -13,6 +13,16 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   for the inspection by themselves. So many of the goods stay on hold until it has passed, unless the company chooses
   otherwise at `/qms/plans`; without a plan nothing changes. Plans of earlier releases are not in use until somebody
   completes them. Migration `000257`. See [Inspection plans](guides/qms.md#inspection-plans).
+- `full` only: **before the upgrade, choose who gets the new right `qms.goods.decide`** (only administrators have it afterwards).
+  Goods that failed an inspection are no longer let go at `/qms/holds` with `qms.hold.manage`; whoever has the new right and has not
+  inspected them decides on the page of the inspection, in parts if need be: use as they are, scrap, send back to the supplier,
+  or do again at a step of production. The decision moves the stock itself. Failed goods that are on hold already wait for
+  one, too. Migration `000307`. See [Decisions about failed goods](guides/qms.md#decisions-about-failed-goods).
+- `full` only: a hold on a whole lot, a receipt or a work order follows goods that are counted into another lot, or out of one
+  (migration `000308`).
+- `full` only: purchasing keeps to the status of suppliers in quality. The newest record of each supplier counts: `REJECTED` and
+  `ON_HOLD` refuse to submit and approve orders, to order under a contract, and to award requests for quotation; look at the
+  records before the upgrade. See [Status of suppliers](guides/qms.md#status-of-suppliers).
 - Migration `000258` moves the audits of the table `supplier_audits`, which no page showed, to the other audits, with their
   supplier and score, and removes the table. A number that another audit of the company has is replaced. Reports of your
   own that read `supplier_audits` or `quality_objectives.current_value` have to read `audits` and

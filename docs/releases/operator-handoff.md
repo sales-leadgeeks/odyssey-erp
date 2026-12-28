@@ -336,8 +336,9 @@ to know one redirect address only, the one that the page shows.
   upgrade (201). A long report as XLSX takes up to 700 MB of memory for a moment, and two are made at a time: plan 1.5 GB for each
   process. One request for changes ends the review of a document, and its author does not choose who stands in (199).
 - **Quality.** A product with an inspection plan stays on hold from its receipt until the results are there; a company can choose to be
-  warned only, or nothing (204). Whoever inspected goods that failed cannot release them: two people with the right are needed. A
-  failure neither opens a nonconformity report nor moves the goods by itself (205). Audits need `qms.audit.manage`.
+  warned only, or nothing (204). Whoever inspected goods that failed does not decide about them: somebody else needs the right
+  `qms.goods.decide`, which only administrators have after an upgrade. A failure neither opens a nonconformity report nor moves the
+  goods by itself (205); the decision does. Audits need `qms.audit.manage`.
 - **Printed documents.** Invoices, quotations, orders, credit and debit notes and payslips begin with the name, address and tax
   number of the company (207); they said "Odyssey ERP", or nothing. Look at these fields before the next one goes out.
 - **Files on records.** Whoever may see an invoice, order, receipt or claim opens its files, whatever their classification in the

@@ -88,6 +88,8 @@ type AdjustmentInput struct {
 	// a physical sub-ledger and post their own accounting entry in the caller's
 	// transaction (for example, manufacturing WIP).
 	SkipIntegration bool
+	// OfHolds are quality holds that the goods are on and that do not keep them: somebody has decided about them.
+	OfHolds []int64
 	// LedgerAmount is what the journal is about where Qty at its cost, rounded, is not: goods that come back one by one
 	// add up to what they left with. Only the journals of maintenance ask for it.
 	LedgerAmount *float64

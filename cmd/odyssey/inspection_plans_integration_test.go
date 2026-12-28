@@ -27,9 +27,9 @@ func newLaboratory(t *testing.T, profile string) *laboratory {
 	l := &laboratory{purchasing: newPurchasing(t, profile)}
 	l.controlAccounts()
 	other, _, _ := l.httpSuite.company("B")
-	l.user("planner", l.company, "qms.specification.view", "qms.specification.manage", "qms.inspection.view", "qms.admin", "qms.hold.view", "qms.hold.manage")
+	l.user("planner", l.company, "qms.specification.view", "qms.specification.manage", "qms.inspection.view", "qms.admin", "qms.hold.view", "qms.hold.manage", "qms.goods.decide")
 	l.user("inspector", l.company, "qms.inspection.view", "qms.inspection.execute", "qms.hold.view", "qms.hold.manage", "qms.ncr.view")
-	l.user("stranger", other, "qms.hold.view", "qms.hold.manage", "qms.specification.view", "qms.specification.manage", "qms.inspection.view", "qms.inspection.execute", "qms.admin")
+	l.user("stranger", other, "qms.hold.view", "qms.hold.manage", "qms.specification.view", "qms.specification.manage", "qms.inspection.view", "qms.inspection.execute", "qms.admin", "qms.goods.decide")
 	l.user("visitor", l.company, "qms.inspection.view", "qms.specification.view")
 	if profile == "full" {
 		l.planner, l.inspector, l.stranger, l.visitor = l.signIn("planner"), l.signIn("inspector"), l.signIn("stranger"), l.signIn("visitor")
@@ -170,29 +170,32 @@ func TestAPlanAsksAboutEveryReceipt(t *testing.T) {
 	l.says(l.inspector, at(first)+"/results", l.answers(first, "10; 10.5", ""), "Inspection passed")
 	require.True(t, l.leaves(wire, "L1", 1))
 	require.False(t, l.leaves(wire, "L2", 1))
-	l.says(l.inspector, at(first+1)+"/results", l.answers(first+1, "10; 10.6", "yes"), "its goods are on hold until somebody else lets them go")
+	l.says(l.inspector, at(first+1)+"/results", l.answers(first+1, "10; 10.6", "yes"), "its goods are on hold until somebody else decides what becomes of them")
 	require.Equal(t, "WIRE L1 25 3 PASSED RELEASED 25, WIRE L2 4 1 HOLD ACTIVE 4, BOLT 2 2 PLANNED ACTIVE 2", l.inspections(receipt))
 	require.False(t, l.leaves(wire, "L2", 1))
 	require.Zero(t, l.id(`SELECT COUNT(*) FROM ncrs WHERE company_id=$1`, l.company), "a report on it is for people to make")
 	require.Contains(t, l.inspector.do(http.MethodPost, at(first+1)+"/results", l.answers(first+1, "10", "yes"), nil).Body.String(), "Results can only be recorded on a planned")
 
-	// Goods that wait for their inspection stay. Those that failed are let go by somebody else than whoever inspected them.
+	// Goods that wait for their inspection stay. About those that failed somebody else than whoever inspected them decides, on the page of the inspection.
 	release := func(inspection int64) string {
 		return fmt.Sprintf("/qms/holds/%d/release", l.id(`SELECT hold_id FROM qms_inspections WHERE id=$1`, inspection))
 	}
 	holds := l.shows(l.planner, "/qms/holds")
 	require.NotContains(t, holds, release(first+2))
-	for _, shown := range []string{at(first + 2), at(first + 1), release(first + 1)} {
+	require.NotContains(t, holds, release(first+1))
+	for _, shown := range []string{at(first + 2), at(first + 1), "whoever has the right qms.goods.decide"} {
 		require.Contains(t, holds, shown)
 	}
 	l.says(l.planner, release(first+2), nil, "wait for their inspection")
-	l.says(l.inspector, release(first+1), nil, "Whoever inspected these goods, or withdrew the inspection, does not let them go")
+	for _, c := range []*sweepClient{l.inspector, l.planner} {
+		l.says(c, release(first+1), nil, "These goods failed their inspection: decide on the page of the inspection")
+	}
 	require.Equal(t, http.StatusNotFound, l.stranger.do(http.MethodPost, release(first+1), nil, nil).Code)
 	require.False(t, l.leaves(wire, "L2", 1))
-	require.Contains(t, l.shows(l.inspector, at(first+1)), "Somebody else than whoever inspected them lets them go")
-	l.atOnce("planner", release(first+1), nil)
+	require.Contains(t, l.shows(l.inspector, at(first+1)), "Somebody else than whoever inspected them decides what becomes of them")
+	l.atOnce("planner", at(first+1)+"/decide", l.decision(first+1, "", "USE_AS_IS", "4"))
 	require.True(t, l.leaves(wire, "L2", 4))
-	require.Equal(t, "WIRE L1 25 3 PASSED RELEASED 25, WIRE L2 4 1 CLOSED RELEASED 4, BOLT 2 2 PLANNED ACTIVE 2", l.inspections(receipt))
+	require.Equal(t, "WIRE L1 25 3 PASSED RELEASED 25, WIRE L2 4 1 CLOSED RELEASED 0, BOLT 2 2 PLANNED ACTIVE 2", l.inspections(receipt))
 	require.EqualValues(t, 1, l.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='qms_hold' AND action='release' AND entity_id=(SELECT hold_id::text FROM qms_inspections WHERE id=$1)`, first+1))
 
 	// Out of use, the category counts for the wire as well. A company can want less.
@@ -308,7 +311,7 @@ func TestPartOfALotIsInspected(t *testing.T) {
 func TestAStepWaitsForItsInspection(t *testing.T) {
 	f := newBooks(t, "")
 	f.user("quality", f.company, "qms.specification.manage", "qms.specification.view", "qms.inspection.view", "qms.inspection.execute")
-	f.user("releaser", f.company, "mrp.manage", "qms.hold.view", "qms.hold.manage")
+	f.user("releaser", f.company, "mrp.manage", "qms.hold.view", "qms.hold.manage", "qms.inspection.view", "qms.goods.decide")
 	c := f.signIn("quality")
 	sku := f.text(`SELECT sku FROM products WHERE id=$1`, f.table)
 	first := f.text(`SELECT MIN(o.sequence)::text FROM mrp_routing_operations o JOIN mrp_routings r ON r.id=o.routing_id WHERE r.company_id=$1`, f.company)
@@ -352,7 +355,10 @@ func TestAStepWaitsForItsInspection(t *testing.T) {
 	// It fails, and the order goes on when somebody else says so. What was let go is not asked about again.
 	f.tells(c, results, l.answers(id, "11", ""), "Inspection failed")
 	f.tells(f.operator, f.step(order, "Cat"), url.Values{"run_minutes": {"5"}, "good_quantity": {"4"}}, "The inspection failed: Tebal")
-	f.tells(f.signIn("releaser"), fmt.Sprintf("/qms/holds/%d/release", hold), nil, "released")
+	for _, path := range []string{"/qms/holds/%d/release", "/mrp/quality-holds/%d/release"} {
+		f.tells(f.signIn("releaser"), fmt.Sprintf(path, hold), nil, "These goods failed their inspection")
+	}
+	f.tells(f.signIn("releaser"), fmt.Sprintf("/qms/inspections/%d/decide", id), l.decision(id, "", "USE_AS_IS", "4"), "The decision was carried out")
 	f.reports(order, "Cat", "5", "4", "0", true)
 	complete("1", "")
 	complete("3", "")

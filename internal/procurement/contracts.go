@@ -100,6 +100,11 @@ func (h *Handler) atContractTerms(ctx context.Context, input *CreatePOInput, bla
 		if term == nil || !term.Own || !term.Applies {
 			continue
 		}
+		if days < 0 { // the contract makes this order
+			if err := h.service.MayOrderFrom(ctx, nil, input.CompanyID, input.SupplierID); err != nil {
+				return err
+			}
+		}
 		days = max(days, term.Days)
 		if blank[i] && term.Currency == input.Currency {
 			line := &input.Lines[i]
