@@ -23,7 +23,8 @@ func TestProvidersDoNotRepeatSecrets(t *testing.T) {
 			`{"key":"-----BEGIN\nabc-----"}`:          `{"key":"[…]"}`,
 			"https://toko.example does not answer":    "https://toko.example does not answer",
 		},
-		`{"api_key":"KEY","api_secret":"SECRET"}`: {"401 for authorization: Basic S0VZOlNFQ1JFVA==": "401 for authorization: Basic […]"},
+		`{"api_key":"KEY","api_secret":"SECRET"}`: {"401 for authorization: Basic S0VZOlNFQ1JFVA==": "401 for authorization: Basic […]",
+			"Basic authentication required, or Bearer authorization.": "Basic authentication required, or Bearer authorization.", "bearer  authenticationX1": "bearer […]"},
 		"sk_live_1":               {"Invalid API Key provided: sk_live_1": "Invalid API Key provided: […]"},
 		`{"api_key":"x","n":123}`: {"x marks 123": "x marks 123"},
 	} {

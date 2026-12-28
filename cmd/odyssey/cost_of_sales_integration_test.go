@@ -151,10 +151,22 @@ func TestAReturnLeavesTheAccountOfItsSale(t *testing.T) {
 	sold(1)
 	require.Equal(t, "0 40 80", books())
 
+	// Releases before 34ca8a8 took a return from the account that was chosen then, not from that of the sale. Cancelled now, it
+	// goes back to where it came from.
+	choose(cost)
+	delivery = sold(2)
+	require.Equal(t, "80 40 80", books())
+	path = returned(delivery, 2)
+	f.exec(`UPDATE journal_lines SET account_id=$1 WHERE account_id=$2 AND credit>0 AND je_id=(SELECT MAX(je_id) FROM source_links WHERE module='SALES.RETURN_INVENTORY')`, other, cost)
+	require.Equal(t, "80 -40 80", books())
+	c.tell(path+"/cancel", url.Values{"reason": {"a mistake"}})
+	require.Equal(t, "80 40 80", books())
+	choose(other)
+
 	// An account that is not active any more counts as none, and the page of the accounts says so.
 	f.exec(`UPDATE accounts SET is_active=FALSE WHERE id=$1`, other)
 	sold(1)
-	require.Equal(t, "0 40 120", books())
+	require.Equal(t, "80 40 120", books())
 	page := c.do(http.MethodGet, "/accounting/account-mappings?own=1", nil, nil).Body.String()
 	require.Contains(t, page, `id="AR:ar.return.cogs-missing">Akun yang dipilih tidak aktif lagi, jadi dianggap kosong / The chosen account is not active any more, so it counts as empty`)
 }

@@ -343,6 +343,19 @@ func TestMidtransAdapter_ExecuteCommand_RefundAndLookup(t *testing.T) {
 	}
 }
 
+// TestMidtransRefusesInTheAnswer: with HTTP 200, and with the state that an earlier refund has left.
+func TestMidtransRefusesInTheAnswer(t *testing.T) {
+	for code, refused := range map[string]bool{"412": true, "414": true, "406": false, "500": false} {
+		client := midtrans.NewClientWithOptions("key", false, connectors.ProviderOptions{HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return response(http.StatusOK, `{"status_code":"`+code+`","status_message":"Refund amount is too large","transaction_status":"partial_refund","refund_key":"earlier"}`, req), nil
+		})}})
+		_, err := client.RefundTransaction(context.Background(), midtrans.RefundRequest{OrderID: "inv-1", RefundKey: "new", Amount: 5})
+		if err == nil || errors.Is(err, connectors.ErrRefused) != refused || !strings.Contains(err.Error(), "Refund amount is too large") {
+			t.Errorf("%s: %v", code, err)
+		}
+	}
+}
+
 func TestMidtransAdapter_ExecuteCommand_APIError(t *testing.T) {
 	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return response(http.StatusUnauthorized, `{"error_messages":["Access denied"]}`, req), nil

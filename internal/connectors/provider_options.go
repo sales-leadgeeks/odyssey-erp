@@ -106,7 +106,14 @@ var authorization = regexp.MustCompile(`(?i)\b(basic|bearer)\s+[a-z0-9+/=._~-]{6
 // withoutSecrets replaces every value of the secret of a connection in a text: that of each field if it is an object, or all
 // of it.
 func withoutSecrets(vault *shared.Vault, conn *Connection, text string) string {
-	text = authorization.ReplaceAllString(text, "$1 […]")
+	text = authorization.ReplaceAllStringFunc(text, func(found string) string {
+		name, value, _ := strings.Cut(strings.Join(strings.Fields(found), " "), " ")
+		switch strings.ToLower(strings.TrimRight(value, ".")) {
+		case "authentication", "authorization", "credentials": // "Basic authentication required"
+			return found
+		}
+		return name + " […]"
+	})
 	if vault == nil || conn == nil || conn.SecretRef == "" {
 		return text
 	}
