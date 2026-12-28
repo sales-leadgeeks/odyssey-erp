@@ -175,7 +175,7 @@ func (s *Service) postInbound(ctx context.Context, tx TxRepository, input Inboun
 	}
 	entry, err := s.postMovement(ctx, tx, balance, movementParams{
 		Code: input.Code, WarehouseID: input.WarehouseID, ProductID: input.ProductID,
-		QtyChange: input.Qty, UnitCost: input.UnitCost, TxType: TransactionTypeIn, Note: input.Note,
+		QtyChange: input.Qty, UnitCost: input.UnitCost, Value: input.Value, TxType: TransactionTypeIn, Note: input.Note,
 		ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID,
 		lots: arriving(input.LotNumber, input.ExpiryDate, input.Qty, input.UnitCost),
 	})
@@ -313,6 +313,7 @@ func (s *Service) postAdjustments(ctx context.Context, tx TxRepository, inputs [
 			continue
 		}
 		event := adjustmentPostedEvent(input, entries[i])
+		event.ReceiptValue = input.ReceiptValue
 		if input.Qty < 0 && input.CostOf != "" {
 			cost, found, err := tx.MovementCost(ctx, input.WarehouseID, input.CostOf, input.ProductID)
 			if err != nil {
@@ -551,6 +552,7 @@ type movementParams struct {
 	ProductID   int64
 	QtyChange   float64
 	UnitCost    float64
+	Value       *fx.Decimal // of goods that arrive, nil where it is QtyChange at UnitCost
 	TxType      TransactionType
 	Note        string
 	ActorID     int64
@@ -582,7 +584,11 @@ func (s *Service) moveStock(ctx context.Context, tx TxRepository, balance Balanc
 	if qtyChange > 0 {
 		unitCost = params.UnitCost
 		if newQty != 0 {
-			value := fx.Exact(balance.Qty).Mul(fx.Exact(balance.AvgCost)).Add(fx.Exact(qtyChange).Mul(fx.Exact(unitCost)))
+			arrives := fx.Exact(qtyChange).Mul(fx.Exact(unitCost))
+			if params.Value != nil {
+				arrives = *params.Value
+			}
+			value := fx.Exact(balance.Qty).Mul(fx.Exact(balance.AvgCost)).Add(arrives)
 			newAvg = value.Div(fx.Exact(newQty)).Round(4).Float64() // what is stored
 		}
 	} else {

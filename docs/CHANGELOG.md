@@ -22,6 +22,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   automatic work stop, and the data stays. What is open keeps a module on, such as goods on hold (`full` and
   `v0.11-finance`, migration `000298`). Every company uses everything until then: rows that somebody put into
   `company_module_features` by hand are set to in use, as nothing has read them so far.
+- A product can have further units besides its base unit, such as a carton of 12 or a third of a kilo, on its page. Requests,
+  orders, requests for quotation, receipts, returns and supplier invoices take them; stock, planning and reports stay in the
+  base unit (`full` and `v0.11-finance`, migration `000303`, see [Units per product](guides/units.md)). Without further units
+  nothing changes, except: in all profiles the unit of a product cannot be changed any more once stock, documents,
+  recipes or price lists count in it, also not by a file; the message says which. The column of report files is called "Base unit". Picking takes a scan without a quantity as all that is left, or as one carton.
 - Prices by customer, group of customers, quantity, day and currency: `/sales/price-lists`. Quotations, orders and the till
   use them and say where a price comes from. Without lists nothing changes. Two new rights: `sales.price.manage` for
   administrators, and `sales.price.override` for typing another price or a discount, which every role gets that may write

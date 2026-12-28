@@ -288,6 +288,7 @@ var otherPaths = map[string]string{
 	"/masterdata/categories/{id}":                       "see branches",
 	"/masterdata/companies/{id}":                        "see branches",
 	"/masterdata/products/{id}":                         "see branches",
+	"/masterdata/products/{id}/units/{unit}":            "see branches",
 	"/masterdata/suppliers/{id}":                        "see branches",
 	"/masterdata/taxes/{id}":                            "see branches",
 	"/masterdata/units/{id}":                            "see branches",

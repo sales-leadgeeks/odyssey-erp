@@ -457,7 +457,7 @@ func (h *Handler) loadCatalog(ctx context.Context, c Cashier) (CatalogResponse, 
 		}
 	}
 	rows, err = h.pool.Query(ctx, `SELECT p.id,p.sku,p.name,COALESCE(p.category_id,0),COALESCE(g.name,''),(p.price*100)::bigint,(x.rate*100)::bigint,COALESCE(n.name,'pcs'),
-			COALESCE((SELECT barcode FROM wms_barcode_aliases WHERE product_id=p.id AND company_id=$1 LIMIT 1),p.sku)
+			COALESCE((SELECT barcode FROM wms_barcode_aliases WHERE product_id=p.id AND product_unit_id IS NULL AND company_id=$1 ORDER BY id LIMIT 1),p.sku)
 		FROM products p LEFT JOIN categories g ON g.id=p.category_id LEFT JOIN units n ON n.id=p.unit_id LEFT JOIN taxes x ON x.id=p.tax_id
 		WHERE p.is_active AND p.deleted_at IS NULL AND (p.company_id=$1 OR p.company_id IS NULL) ORDER BY p.name,p.id`, c.CompanyID)
 	if err != nil {

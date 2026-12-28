@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 const returnRows = 200
@@ -75,13 +77,39 @@ func (h *Handler) returnForm(w http.ResponseWriter, r *http.Request, problem err
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 		return
 	}
-	data := map[string]any{"GRN": doc.GRN, "Supplier": doc.Supplier, "Warehouse": doc.Warehouse, "Lines": lines, "Form": r.PostForm, "Today": time.Now().Format(time.DateOnly)}
+	of, err := h.unitsToReturn(r.Context(), companyID, lines)
+	if err != nil {
+		h.logger.Error("units of a return", slog.Any("error", err))
+	}
+	data := map[string]any{"Units": of, "GRN": doc.GRN, "Supplier": doc.Supplier, "Warehouse": doc.Warehouse, "Lines": lines, "Form": r.PostForm, "Today": time.Now().Format(time.DateOnly)}
 	status := http.StatusOK
 	if problem != nil {
 		h.logger.Warn("return to a supplier", slog.Any("error", problem))
 		status, data["Problem"] = http.StatusBadRequest, message(problem)
 	}
 	h.render(w, r, "pages/procurement/return_form.html", data, status)
+}
+
+// unitsToReturn are the further units of the products of a receipt, by its lines: those that are bought in, and the one that
+// the goods came in.
+func (h *Handler) unitsToReturn(ctx context.Context, companyID int64, lines []sqlc.LinesToReturnRow) (map[int64][]units.Unit, error) {
+	if h.choices == nil {
+		return nil, nil
+	}
+	names := make([]string, len(lines))
+	for i, line := range lines {
+		names[i] = "#" + strconv.FormatInt(line.ProductID, 10)
+	}
+	found, err := h.choices.Find(ctx, companyID, names)
+	of := map[int64][]units.Unit{}
+	for i, line := range lines {
+		product := found[names[i]]
+		of[line.ID] = product.BuyingUnits()
+		if came := product.UnitOf(line.UnitID); !came.Base() && !slices.Contains(of[line.ID], came) {
+			of[line.ID] = append(of[line.ID], came)
+		}
+	}
+	return of, err
 }
 
 func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
@@ -109,13 +137,31 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return GoodsReturnGRN{}, err
 		}
+		var of map[int64][]units.Unit
 		for i, line := range lines {
 			quantity, err := shared.ParseOptionalAmount(r.PostFormValue("quantity_" + strconv.FormatInt(line.ID, 10)))
 			if err != nil {
 				return GoodsReturnGRN{}, err
 			}
 			if quantity != 0 {
-				input.Lines = append(input.Lines, GoodsReturnGRNLineInput{GRNLineID: line.ID, ProductID: line.ProductID, QuantityReturned: quantity, LineOrder: i})
+				returned := GoodsReturnGRNLineInput{GRNLineID: line.ID, ProductID: line.ProductID, LineOrder: i}
+				var unit units.Unit
+				if text := strings.TrimSpace(r.PostFormValue("unit_" + strconv.FormatInt(line.ID, 10))); text != "" && text != line.Unit {
+					if of == nil {
+						if of, err = h.unitsToReturn(r.Context(), companyID, lines); err != nil {
+							return GoodsReturnGRN{}, err
+						}
+					}
+					at := slices.IndexFunc(of[line.ID], func(u units.Unit) bool { return u.Name == text })
+					if at < 0 {
+						return GoodsReturnGRN{}, shared.NewValidationError("", line.Sku+" tidak memiliki satuan ini / "+line.Sku+" does not have this unit")
+					}
+					unit = of[line.ID][at]
+				}
+				if returned.QuantityReturned, _, returned.Written, err = unit.Write(quantity, 0, line.Unit, 4); err != nil {
+					return GoodsReturnGRN{}, err
+				}
+				input.Lines = append(input.Lines, returned)
 			}
 		}
 		if len(input.Lines) == 0 {

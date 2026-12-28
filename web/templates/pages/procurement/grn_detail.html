@@ -39,7 +39,7 @@
                 <table class="table">
                     <thead><tr><th>Produk / Product</th><th>Jumlah / Quantity</th>{{ if $costs }}<th>Biaya satuan / Unit cost</th>{{ end }}</tr></thead>
                     <tbody>
-                        {{ range .Data.Lines }}<tr><td>{{ .Product }}</td><td>{{ .Quantity }}</td>{{ if $costs }}<td>{{ .UnitCost }}</td>{{ end }}</tr>
+                        {{ range .Data.Lines }}<tr><td>{{ .Product }}</td><td><span>{{ .Quantity }}</span> <span data-verbatim class="text-muted">{{ .Unit }}</span></td>{{ if $costs }}<td>{{ .UnitCost }}</td>{{ end }}</tr>
                         {{ else }}<tr><td colspan="3" class="table-empty">Belum ada barang / No lines</td></tr>{{ end }}
                     </tbody>
                 </table>

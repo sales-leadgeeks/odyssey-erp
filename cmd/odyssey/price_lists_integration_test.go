@@ -381,11 +381,10 @@ func TestAPriceIsNotHadFromAnotherDayOrDocument(t *testing.T) {
 	program.Set("uom", unit)
 	_, was = make(clerk, order, program)
 	require.Equal(t, "1000.00 DEFAULT 1000.00", was)
-	// A draft keeps the unit that it was written with.
-	other := f.id(`INSERT INTO units(code,name) VALUES($1,'Other') RETURNING id`, "N"+f.suffix[8:])
-	f.exec(`UPDATE products SET unit_id=$2 WHERE id=$1`, f.bolt, other)
+	// A draft keeps the unit that it was written with: earlier releases took any word.
+	f.exec(`UPDATE sales_order_lines SET uom='GROSS' WHERE sales_order_id=$1`, latest(order))
 	require.Equal(t, "2000.00", strings.Fields(edit(clerk, order, latest(order), "quantity", "2"))[2])
-	require.Equal(t, unit, f.text(`SELECT uom FROM sales_order_lines WHERE sales_order_id=$1`, latest(order)))
+	require.Equal(t, "GROSS", f.text(`SELECT uom FROM sales_order_lines WHERE sales_order_id=$1`, latest(order)))
 }
 
 // TestPricesComeFromAFile: a draft is filled at once or not at all, and shows its prices in pages.

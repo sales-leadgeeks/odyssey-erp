@@ -93,8 +93,8 @@
                     <tr>
                         <td>{{ if .FreightID }}{{ if pathAllowed "GET /logistics/freight/{id}" }}<a href="/logistics/freight/{{ .FreightID }}">Biaya pengiriman / Freight</a>{{ else }}Biaya pengiriman / Freight{{ end }}{{ else }}{{.ProductID}}{{ end }}</td>
                         <td data-verbatim>{{.Description}}</td>
-                        <td>{{printf "%.2f" .Quantity}}</td>
-                        <td>{{printf "%.2f" .UnitPrice}}</td>
+                        <td><span>{{ if .Written.ID }}{{ formatQuantity .Billed.Quantity }}{{ else }}{{ printf "%.2f" .Quantity }}{{ end }}</span> <span data-verbatim class="text-muted">{{ .Unit }}</span></td>
+                        <td>{{printf "%.2f" .Billed.Price}}</td>
                         <td>{{printf "%.2f" .Total}}</td>
                     </tr>
                     {{end}}

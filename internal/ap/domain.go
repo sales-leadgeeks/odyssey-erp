@@ -5,6 +5,7 @@ import (
 
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // APInvoiceStatus enumerates AP invoice statuses.
@@ -71,7 +72,12 @@ type APInvoiceLine struct {
 	TaxAmount   float64
 	Total       float64
 	CreatedAt   time.Time
+	Unit        string // that the line is written in
+	Written     units.Written
 }
+
+// Billed are the quantity and the price that stand on the line.
+func (l APInvoiceLine) Billed() units.Written { return l.Written.Or(l.Quantity, l.UnitPrice) }
 
 // APInvoiceWithDetails includes invoice with lines and supplier info.
 type APInvoiceWithDetails struct {
@@ -193,6 +199,10 @@ type CreateAPInvoiceLineInput struct {
 	UnitPrice   float64
 	DiscountPct float64
 	TaxPct      float64
+	Written     units.Written
+	// Net is the part of the order that the line bills, where a further unit has to do with it; nil is the quantity times
+	// the price.
+	Net *fx.Decimal
 }
 
 // CreateAPInvoiceFromGRNInput creates invoice from goods receipt.

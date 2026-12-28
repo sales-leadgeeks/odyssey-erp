@@ -15,6 +15,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // Repository provides PostgreSQL backed persistence.
@@ -57,6 +58,8 @@ type TxRepository interface {
 	// the same remaining quantity.
 	ValidateGRNQuantities(ctx context.Context, poID, supplierID int64, lines []GRNLineInput) error
 	InsertGRNLine(ctx context.Context, line GRNLine) error
+	// ReceivedParts returns what other receipts of an order that is locked have kept.
+	ReceivedParts(ctx context.Context, companyID, order, except int64) ([]ReceivedPart, error)
 	// PostGRNHeader locks a draft receipt and marks it as posted,
 	// ErrInvalidState when it is no draft. A second posting waits for the first.
 	// The rate is the zero value for a receipt in the currency of the company.
@@ -71,6 +74,9 @@ type TxRepository interface {
 	InsertGoodsReturnGRNLine(ctx context.Context, line GoodsReturnGRNLine) error
 	ConfirmGoodsReturnGRN(ctx context.Context, companyID, id, actorID int64) error
 	CancelGoodsReturnGRN(ctx context.Context, companyID, id, actorID int64) error
+	// ReturnValues returns what the lines of a return that was just confirmed had cost when they came, in the currency of
+	// the company, for those of a receipt that has values. All returns of a line together come to what it was posted with.
+	ReturnValues(ctx context.Context, id int64) (map[int64]fx.Decimal, error)
 
 	// PGXTx is the transaction, for stock and ledger.
 	PGXTx() pgx.Tx
@@ -173,7 +179,11 @@ func (r *Repository) GetPR(ctx context.Context, companyID, id int64) (PurchaseRe
 		}
 		lines = append(lines, line)
 	}
-	return pr, lines, nil
+	written, err := units.Of(ctx, r.pool, units.RequestLines, idsOf(lines, func(l PRLine) int64 { return l.ID }))
+	for i := range lines {
+		lines[i].Written = written[lines[i].ID]
+	}
+	return pr, lines, err
 }
 
 // CompanyOfOrder implements RepositoryPort.
@@ -187,14 +197,15 @@ func (r *Repository) CompanyOfOrder(ctx context.Context, id int64) (int64, error
 
 // GetPO returns purchase order and lines.
 func (r *Repository) GetPO(ctx context.Context, companyID, id int64) (PurchaseOrder, []POLine, error) {
-	return readPO(ctx, r.queries, companyID, id)
+	return readPO(ctx, r.pool, companyID, id)
 }
 
 func (tx *txRepo) ReadPO(ctx context.Context, companyID, id int64) (PurchaseOrder, []POLine, error) {
-	return readPO(ctx, tx.queries, companyID, id)
+	return readPO(ctx, tx.tx, companyID, id)
 }
 
-func readPO(ctx context.Context, queries *sqlc.Queries, companyID, id int64) (PurchaseOrder, []POLine, error) {
+func readPO(ctx context.Context, db sqlc.DBTX, companyID, id int64) (PurchaseOrder, []POLine, error) {
+	queries := sqlc.New(db)
 	row, err := queries.GetPO(ctx, sqlc.GetPOParams{ID: id, CompanyID: ofCompany(companyID)})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -246,7 +257,11 @@ func readPO(ctx context.Context, queries *sqlc.Queries, companyID, id int64) (Pu
 		}
 		lines = append(lines, line)
 	}
-	return po, lines, nil
+	written, err := units.Of(ctx, db, units.OrderLines, idsOf(lines, func(l POLine) int64 { return l.ID }))
+	for i := range lines {
+		lines[i].Written = written[lines[i].ID]
+	}
+	return po, lines, err
 }
 
 // GetGRN returns GRN and lines.
@@ -269,7 +284,7 @@ func (r *Repository) GRNDocument(ctx context.Context, companyID, id int64) (GRND
 	if err != nil {
 		return GRNDocument{}, err
 	}
-	rows, err := r.pool.Query(ctx, `SELECT p.sku||' — '||p.name, TRIM_SCALE(l.qty)::text, ROUND(l.unit_cost,2)::text FROM grn_lines l JOIN products p ON p.id=l.product_id WHERE l.grn_id=$1 ORDER BY l.id`, id)
+	rows, err := r.pool.Query(ctx, `SELECT p.sku||' — '||p.name, TRIM_SCALE(COALESCE(l.written_qty,l.qty))::text, CASE WHEN COUNT(l.written_unit_id) OVER () > 0 THEN COALESCE(l.written_unit,u.code) ELSE '' END, ROUND(COALESCE(l.written_price,l.unit_cost),2)::text FROM grn_lines l JOIN products p ON p.id=l.product_id JOIN units u ON u.id=p.unit_id WHERE l.grn_id=$1 ORDER BY l.id`, id)
 	if err != nil {
 		return GRNDocument{}, err
 	}
@@ -303,7 +318,7 @@ func (r *Repository) GetGRN(ctx context.Context, companyID, id int64) (GoodsRece
 		grn.CompanyID = row.CompanyID.Int64
 	}
 
-	lineRows, err := r.pool.Query(ctx, `SELECT id, grn_id, product_id, qty, unit_cost, lot_number, expiry_date, serial_numbers FROM grn_lines WHERE grn_id = $1 ORDER BY id`, id)
+	lineRows, err := r.pool.Query(ctx, `SELECT id, grn_id, product_id, qty, unit_cost, lot_number, expiry_date, serial_numbers, COALESCE(value::text, ''), value_typed FROM grn_lines WHERE grn_id = $1 ORDER BY id`, id)
 	if err != nil {
 		return GoodsReceipt{}, nil, err
 	}
@@ -314,7 +329,8 @@ func (r *Repository) GetGRN(ctx context.Context, companyID, id int64) (GoodsRece
 		var qty, unitCost pgtype.Numeric
 		var lot pgtype.Text
 		var expiry pgtype.Date
-		if err := lineRows.Scan(&line.ID, &line.GRNID, &line.ProductID, &qty, &unitCost, &lot, &expiry, &line.SerialNumbers); err != nil {
+		var value string
+		if err := lineRows.Scan(&line.ID, &line.GRNID, &line.ProductID, &qty, &unitCost, &lot, &expiry, &line.SerialNumbers, &value, &line.Typed); err != nil {
 			return GoodsReceipt{}, nil, err
 		}
 		quantity, _ := qty.Float64Value()
@@ -328,12 +344,36 @@ func (r *Repository) GetGRN(ctx context.Context, companyID, id int64) (GoodsRece
 			value := expiry.Time
 			line.ExpiryDate = &value
 		}
+		if line.Value, err = decimalOf(value); err != nil {
+			return GoodsReceipt{}, nil, err
+		}
 		lines = append(lines, line)
 	}
 	if err := lineRows.Err(); err != nil {
 		return GoodsReceipt{}, nil, err
 	}
-	return grn, lines, nil
+	written, err := units.Of(ctx, r.pool, units.ReceiptLines, idsOf(lines, func(l GRNLine) int64 { return l.ID }))
+	for i := range lines {
+		lines[i].Written = written[lines[i].ID]
+	}
+	return grn, lines, err
+}
+
+func idsOf[L any](lines []L, id func(L) int64) []int64 {
+	ids := make([]int64, len(lines))
+	for i, line := range lines {
+		ids[i] = id(line)
+	}
+	return ids
+}
+
+// decimalOf reads a number that may be missing, which is an empty text.
+func decimalOf(text string) (*fx.Decimal, error) {
+	if text == "" {
+		return nil, nil
+	}
+	value, err := fx.ParseDecimal(text)
+	return &value, err
 }
 
 // POExistsByNumber checks if a PO with the given number already exists.
@@ -381,7 +421,7 @@ func (r *Repository) ListPOs(ctx context.Context, limit, offset int, filters Lis
 	// Data query with JOIN
 	dataSQL := `SELECT p.id, p.number, p.supplier_id, COALESCE(s.name, '') AS supplier_name,
 		p.status, p.currency, COALESCE(p.expected_date, CURRENT_DATE), p.created_at,
-		COALESCE((SELECT SUM(qty * price) FROM po_lines WHERE po_id = p.id), 0) AS total
+		COALESCE((SELECT SUM(COALESCE(ROUND(written_qty * written_price, 2), qty * price)) FROM po_lines WHERE po_id = p.id), 0) AS total
 	FROM pos p
 	LEFT JOIN suppliers s ON s.id = p.supplier_id
 	WHERE 1=1`
@@ -611,17 +651,17 @@ func (tx *txRepo) CreatePR(ctx context.Context, pr PurchaseRequest) (int64, erro
 func (tx *txRepo) InsertPRLine(ctx context.Context, companyID int64, line PRLine) error {
 	qty := numericOf(line.Qty)
 
-	n, err := tx.queries.InsertPRLine(ctx, sqlc.InsertPRLineParams{
+	id, err := tx.queries.InsertPRLine(ctx, sqlc.InsertPRLineParams{
 		CompanyID: companyID,
 		PrID:      line.PRID,
 		ProductID: line.ProductID,
 		Qty:       qty,
 		Note:      line.Note,
 	})
-	if err == nil && n == 0 {
-		return ErrValidation
+	if err != nil {
+		return notOurs(err)
 	}
-	return err
+	return units.Keep(ctx, tx.tx, units.RequestLines, id, line.Written)
 }
 
 func (tx *txRepo) MovePRStatus(ctx context.Context, pr PurchaseRequest, to PRStatus) error {
@@ -653,7 +693,10 @@ func (tx *txRepo) UpdateDraftPO(ctx context.Context, po PurchaseOrder, lines []P
 			}
 			continue
 		}
-		if err := tx.queries.UpdatePOLine(ctx, sqlc.UpdatePOLineParams{ID: left[i].ID, CompanyID: po.CompanyID, CurrencyChanged: was.Currency != po.Currency, Qty: numericOf(line.Qty), Price: numericOf(line.Price), TaxID: pgtype.Int8{Int64: line.TaxID, Valid: line.TaxID != 0}, Note: line.Note}); err != nil {
+		if err := tx.queries.UpdatePOLine(ctx, sqlc.UpdatePOLineParams{ID: left[i].ID, CompanyID: po.CompanyID, CurrencyChanged: was.Currency != po.Currency, Qty: numericOf(line.Qty), Price: numericOf(line.Price), Each: numericOf(line.Written.Or(line.Qty, line.Price).Price), UnitID: line.Written.ID, TaxID: pgtype.Int8{Int64: line.TaxID, Valid: line.TaxID != 0}, Note: line.Note}); err != nil {
+			return err
+		}
+		if err := units.Keep(ctx, tx.tx, units.OrderLines, left[i].ID, line.Written); err != nil {
 			return err
 		}
 		left = slices.Delete(left, i, i+1)
@@ -693,7 +736,7 @@ func (tx *txRepo) InsertPOLine(ctx context.Context, companyID int64, line POLine
 		taxID = pgtype.Int8{Int64: line.TaxID, Valid: true}
 	}
 
-	n, err := tx.queries.InsertPOLine(ctx, sqlc.InsertPOLineParams{
+	id, err := tx.queries.InsertPOLine(ctx, sqlc.InsertPOLineParams{
 		CompanyID: companyID,
 		PoID:      line.POID,
 		ProductID: line.ProductID,
@@ -702,10 +745,10 @@ func (tx *txRepo) InsertPOLine(ctx context.Context, companyID int64, line POLine
 		TaxID:     taxID,
 		Note:      line.Note,
 	})
-	if err == nil && n == 0 {
-		return ErrValidation
+	if err != nil {
+		return notOurs(err)
 	}
-	return err
+	return units.Keep(ctx, tx.tx, units.OrderLines, id, line.Written)
 }
 
 func (tx *txRepo) MovePOStatus(ctx context.Context, po PurchaseOrder, to POStatus) error {
@@ -847,9 +890,55 @@ func (tx *txRepo) InsertGRNLine(ctx context.Context, line GRNLine) error {
 	if line.ExpiryDate != nil {
 		expiry = *line.ExpiryDate
 	}
-	_, err := tx.tx.Exec(ctx, `INSERT INTO grn_lines (grn_id, product_id, qty, unit_cost, lot_number, expiry_date, serial_numbers)
-		VALUES ($1,$2,$3,$4,NULLIF($5,''),$6,COALESCE($7::text[],'{}'))`, line.GRNID, line.ProductID, line.Qty, line.UnitCost, line.LotNumber, expiry, line.SerialNumbers)
-	return err
+	var value *string
+	if line.Value != nil {
+		text := line.Value.String()
+		value = &text
+	}
+	var id int64
+	err := tx.tx.QueryRow(ctx, `INSERT INTO grn_lines (grn_id, product_id, qty, unit_cost, lot_number, expiry_date, serial_numbers, value, value_typed)
+		VALUES ($1,$2,$3,$4,NULLIF($5,''),$6,COALESCE($7::text[],'{}'),$8::text::numeric,$9) RETURNING id`, line.GRNID, line.ProductID, line.Qty, line.UnitCost, line.LotNumber, expiry, line.SerialNumbers, value, value != nil && line.Typed).Scan(&id)
+	if err != nil {
+		return err
+	}
+	return units.Keep(ctx, tx.tx, units.ReceiptLines, id, line.Written)
+}
+
+// ReceivedParts implements TxRepository. A return that is not confirmed has taken nothing yet, as in ValidateGRNQuantities.
+func (tx *txRepo) ReceivedParts(ctx context.Context, companyID, order, except int64) ([]ReceivedPart, error) {
+	rows, err := tx.queries.ReceivedParts(ctx, sqlc.ReceivedPartsParams{CompanyID: ofCompany(companyID), PoID: order, Besides: except})
+	if err != nil {
+		return nil, err
+	}
+	parts := make([]ReceivedPart, len(rows))
+	for i, row := range rows {
+		parts[i].ProductID = row.ProductID
+		if parts[i].Qty, err = fx.ParseDecimal(row.Qty); err != nil {
+			return nil, err
+		}
+		if parts[i].Value, err = decimalOf(row.Value); err != nil {
+			return nil, err
+		}
+	}
+	return parts, nil
+}
+
+// ReturnValues implements TxRepository.
+func (tx *txRepo) ReturnValues(ctx context.Context, id int64) (map[int64]fx.Decimal, error) {
+	if err := tx.queries.LockReturnedReceiptLines(ctx, id); err != nil {
+		return nil, err
+	}
+	rows, err := tx.queries.ReturnValues(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	values := map[int64]fx.Decimal{}
+	for _, row := range rows {
+		if values[row.ID], err = fx.ParseDecimal(row.Value); err != nil {
+			return nil, err
+		}
+	}
+	return values, nil
 }
 
 // PGXTx implements TxRepository.
@@ -902,7 +991,7 @@ func (tx *txRepo) CreateGoodsReturnGRN(ctx context.Context, ret GoodsReturnGRN) 
 }
 
 func (tx *txRepo) InsertGoodsReturnGRNLine(ctx context.Context, line GoodsReturnGRNLine) error {
-	_, err := tx.queries.CreateGoodsReturnGRNLine(ctx, sqlc.CreateGoodsReturnGRNLineParams{
+	id, err := tx.queries.CreateGoodsReturnGRNLine(ctx, sqlc.CreateGoodsReturnGRNLineParams{
 		GoodsReturnGrnID: line.GoodsReturnGRNID,
 		GrnLineID:        line.GRNLineID,
 		ProductID:        line.ProductID,
@@ -916,7 +1005,13 @@ func (tx *txRepo) InsertGoodsReturnGRNLine(ctx context.Context, line GoodsReturn
 	if errors.As(err, &pgErr) && pgErr.Code == "P0001" {
 		return ErrReturnsTooMuch
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if err := tx.queries.ValueReturnedPart(ctx, id); err != nil { // the trigger has locked the line of the receipt
+		return err
+	}
+	return units.Keep(ctx, tx.tx, units.ReturnLines, id, line.Written)
 }
 
 func (tx *txRepo) ConfirmGoodsReturnGRN(ctx context.Context, companyID, id, actorID int64) error {
@@ -999,6 +1094,9 @@ func (r *Repository) GetGoodsReturnGRN(ctx context.Context, companyID, id int64)
 		if l.Notes.Valid {
 			v := l.Notes.String
 			lines[i].Notes = &v
+		}
+		if lines[i].Value, err = decimalOf(l.Value); err != nil {
+			return GoodsReturnGRN{}, nil, err
 		}
 	}
 	return ret, lines, nil

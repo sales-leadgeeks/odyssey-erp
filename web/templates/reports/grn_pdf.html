@@ -10,7 +10,7 @@
 <table class="table" aria-labelledby="grn-report-title">
     <thead><tr><th>Produk / Product</th><th class="num">Jumlah / Quantity</th><th class="num">Biaya satuan / Unit cost{{ with .Currency }} <span>({{ . }})</span>{{ end }}</th></tr></thead>
     <tbody>
-    {{ range .Lines }}<tr><td>{{ .Product }}</td><td class="num">{{ .Quantity }}</td><td class="num">{{ .UnitCost }}</td></tr>
+    {{ range .Lines }}<tr><td>{{ .Product }}</td><td class="num">{{ .Quantity }} {{ .Unit }}</td><td class="num">{{ .UnitCost }}</td></tr>
     {{ else }}<tr><td colspan="3">Belum ada barang / No lines</td></tr>{{ end }}
     </tbody>
 </table>

@@ -133,7 +133,7 @@ func (q *Queries) IsColleague(ctx context.Context, arg IsColleagueParams) (bool,
 }
 
 const lastPurchasePrices = `-- name: LastPurchasePrices :many
-SELECT DISTINCT ON (l.product_id) l.product_id, l.price::text AS price, COALESCE(l.tax_id, 0)::bigint AS tax_id
+SELECT DISTINCT ON (l.product_id) l.product_id, COALESCE(l.written_price, l.price)::text AS price, COALESCE(l.tax_id, 0)::bigint AS tax_id, COALESCE(l.written_unit_id, 0)::bigint AS unit_id, COALESCE(l.written_num, 1)::bigint AS num, COALESCE(l.written_den, 1)::bigint AS den
 FROM po_lines l JOIN pos o ON o.id = l.po_id
 WHERE o.company_id = $1::bigint AND o.supplier_id = $2 AND o.currency = $3 AND o.status IN ('APPROVED', 'CLOSED') AND l.product_id = ANY($4::bigint[])
 ORDER BY l.product_id, o.approved_at DESC NULLS LAST, l.id DESC
@@ -150,6 +150,9 @@ type LastPurchasePricesRow struct {
 	ProductID int64  `json:"product_id"`
 	Price     string `json:"price"`
 	TaxID     int64  `json:"tax_id"`
+	UnitID    int64  `json:"unit_id"`
+	Num       int64  `json:"num"`
+	Den       int64  `json:"den"`
 }
 
 // What the products cost in the last order of a supplier that was approved, in a currency.
@@ -167,7 +170,14 @@ func (q *Queries) LastPurchasePrices(ctx context.Context, arg LastPurchasePrices
 	var items []LastPurchasePricesRow
 	for rows.Next() {
 		var i LastPurchasePricesRow
-		if err := rows.Scan(&i.ProductID, &i.Price, &i.TaxID); err != nil {
+		if err := rows.Scan(
+			&i.ProductID,
+			&i.Price,
+			&i.TaxID,
+			&i.UnitID,
+			&i.Num,
+			&i.Den,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -452,6 +462,59 @@ func (q *Queries) NamesOfUsers(ctx context.Context, ids []int64) ([]NamesOfUsers
 	for rows.Next() {
 		var i NamesOfUsersRow
 		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const unitsOfProducts = `-- name: UnitsOfProducts :many
+SELECT x.id, x.product_id, u.code AS name, x.num, x.den, x.buys, x.sells, x.active
+FROM product_units x JOIN units u ON u.id = x.unit_id JOIN products p ON p.id = x.product_id
+WHERE (p.company_id = $1::bigint OR p.company_id IS NULL) AND (CARDINALITY($2::bigint[]) = 0 OR x.product_id = ANY($2::bigint[]))
+ORDER BY x.product_id, x.num::numeric / x.den, x.id
+`
+
+type UnitsOfProductsParams struct {
+	CompanyID int64   `json:"company_id"`
+	Products  []int64 `json:"products"`
+}
+
+type UnitsOfProductsRow struct {
+	ID        int64  `json:"id"`
+	ProductID int64  `json:"product_id"`
+	Name      string `json:"name"`
+	Num       int64  `json:"num"`
+	Den       int64  `json:"den"`
+	Buys      bool   `json:"buys"`
+	Sells     bool   `json:"sells"`
+	Active    bool   `json:"active"`
+}
+
+// The further units of the products of a company, or of some of them.
+func (q *Queries) UnitsOfProducts(ctx context.Context, arg UnitsOfProductsParams) ([]UnitsOfProductsRow, error) {
+	rows, err := q.db.Query(ctx, unitsOfProducts, arg.CompanyID, arg.Products)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UnitsOfProductsRow
+	for rows.Next() {
+		var i UnitsOfProductsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProductID,
+			&i.Name,
+			&i.Num,
+			&i.Den,
+			&i.Buys,
+			&i.Sells,
+			&i.Active,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -52,13 +52,14 @@ INSERT INTO ap_invoice_lines (
 ) RETURNING id;
 
 -- name: ListAPInvoiceLines :many
+-- The units are named as soon as one of the lines is in a further unit.
 SELECT 
-    id, ap_invoice_id, grn_line_id, po_line_id, COALESCE(product_id, 0)::bigint AS product_id, description,
-    quantity, unit_price, discount_pct, tax_pct,
-    subtotal, tax_amount, total, created_at, freight_charge_id
-FROM ap_invoice_lines
-WHERE ap_invoice_id = $1
-ORDER BY id;
+    l.id, l.ap_invoice_id, l.grn_line_id, l.po_line_id, COALESCE(l.product_id, 0)::bigint AS product_id, l.description,
+    l.quantity, l.unit_price, l.discount_pct, l.tax_pct,
+    l.subtotal, l.tax_amount, l.total, l.created_at, l.freight_charge_id, (CASE WHEN COUNT(l.written_unit_id) OVER () > 0 THEN COALESCE(l.written_unit, u.code) ELSE '' END)::text AS unit
+FROM ap_invoice_lines l LEFT JOIN products p ON p.id = l.product_id LEFT JOIN units u ON u.id = p.unit_id
+WHERE l.ap_invoice_id = $1
+ORDER BY l.id;
 
 -- name: ListAPInvoices :many
 SELECT 
@@ -147,12 +148,12 @@ WHERE d.id = @id AND d.company_id = @company_id::bigint;
 
 -- name: ListAPDebitNoteLines :many
 SELECT
-    id, ap_debit_note_id, ap_invoice_line_id, goods_return_grn_line_id, product_id,
-    description, quantity, unit_price, discount_pct, tax_pct,
-    subtotal, tax_amount, total, created_at
-FROM ap_debit_note_lines
-WHERE ap_debit_note_id = $1
-ORDER BY id;
+    l.id, l.ap_debit_note_id, l.ap_invoice_line_id, l.goods_return_grn_line_id, l.product_id,
+    l.description, l.quantity, l.unit_price, l.discount_pct, l.tax_pct,
+    l.subtotal, l.tax_amount, l.total, l.created_at, (CASE WHEN COUNT(l.written_unit_id) OVER () > 0 THEN COALESCE(l.written_unit, u.code) ELSE '' END)::text AS unit
+FROM ap_debit_note_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id
+WHERE l.ap_debit_note_id = $1
+ORDER BY l.id;
 
 -- name: GetAPInvoiceBalanceWithDebitNotes :one
 SELECT

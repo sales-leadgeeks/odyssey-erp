@@ -48,7 +48,7 @@ func (e *ProductionExecutor) Send(ctx context.Context, in SendInput) (id int64, 
 			var usable, base, used bool
 			var value float64
 			err := tx.QueryRow(ctx, `SELECT o.id,o.is_service AND o.supplier_id=$3 AND o.status<>'CANCELLED',UPPER(o.currency)=UPPER(c.base_currency),EXISTS (SELECT 1 FROM mrp_subcontract_operations s WHERE s.po_id=o.id),
-					(SELECT COALESCE(ROUND(SUM(l.qty*l.price),2),0) FROM po_lines l WHERE l.po_id=o.id)::float8 FROM pos o JOIN companies c ON c.id=o.company_id WHERE o.company_id=$1 AND UPPER(o.number)=UPPER($2)`, in.CompanyID, in.ServiceOrder, in.SupplierID).Scan(&service, &usable, &base, &used, &value)
+					(SELECT COALESCE(ROUND(SUM(COALESCE(l.written_qty*l.written_price,l.qty*l.price)),2),0) FROM po_lines l WHERE l.po_id=o.id)::float8 FROM pos o JOIN companies c ON c.id=o.company_id WHERE o.company_id=$1 AND UPPER(o.number)=UPPER($2)`, in.CompanyID, in.ServiceOrder, in.SupplierID).Scan(&service, &usable, &base, &used, &value)
 			if errors.Is(err, pgx.ErrNoRows) || err == nil && !usable {
 				return refuse("Pesanan jasa ini tidak ada pada pemasok tersebut / That supplier has no order for a service with this number")
 			}

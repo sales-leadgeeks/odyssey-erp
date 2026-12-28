@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // Results of a matching run and of its lines, from the best to the worst.
@@ -70,6 +72,31 @@ type OrderFact struct {
 	Price, TaxPct             fx.Decimal
 	Ordered, Received, Billed fx.Decimal
 	LineOrdered, LineBilled   fx.Decimal // of the line itself: others may have another price
+	// Of a line that is written in a further unit: the price for one of it, what the line costs, and what was billed of
+	// that. Quantities above are in the base unit.
+	Unit                                units.Unit
+	UnitPrice, LineValue, LineBilledNet fx.Decimal
+}
+
+// part is what a quantity of the line costs that is billed now. What completes the line has the rest of its value.
+func (f OrderFact) part(quantity fx.Decimal) fx.Decimal {
+	if f.LineBilled.Add(quantity).Cmp(f.LineOrdered) > 0 { // more than was ordered
+		return f.LineValue.Mul(quantity).Div(f.LineOrdered).Round(2)
+	}
+	return units.Part(f.LineValue, f.LineOrdered, f.LineBilled, f.LineBilledNet, quantity)
+}
+
+// priceFor is the price of the order for one of a unit, as an invoice in that unit has it.
+func (f OrderFact) priceFor(unit units.Unit) fx.Decimal {
+	switch {
+	case unit.Base():
+		return f.Price
+	case unit.ID == f.Unit.ID:
+		return f.UnitPrice
+	case f.Unit.Base():
+		return unit.PriceFrom(f.Unit, f.Price, 4)
+	}
+	return unit.PriceFrom(f.Unit, f.UnitPrice, 4)
 }
 
 // MatchingService compares invoices with their orders and receipts.
@@ -140,6 +167,7 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts, freight m
 	if policy.AutoPost {
 		run.ActionRecommended = "AUTO_POST"
 	}
+	facts = maps.Clone(facts)
 	zero, hundred := fx.MustDecimal("0"), fx.MustDecimal("100")
 	tolerance := map[string]fx.Decimal{}
 	for name, value := range map[string]float64{"quantity": policy.QtyTolerancePct, "price": policy.PriceTolerancePct, "tax": policy.TaxTolerancePct, "total": policy.TotalToleranceAmt} {
@@ -167,7 +195,7 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts, freight m
 		if err != nil {
 			return run, err
 		}
-		price, err := fx.FromLegacyFloat(line.UnitPrice, 4)
+		price, err := fx.FromLegacyFloat(line.Billed().Price, 4) // for the unit of the line
 		if err != nil {
 			return run, err
 		}
@@ -192,7 +220,7 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts, freight m
 
 	expected, ordered, received := zero, zero, zero
 	for i, line := range invoice.Lines {
-		result := MatchingRunLine{APInvoiceLineID: line.ID, POLineID: line.POLineID, GRNLineID: line.GRNLineID, InvoiceQty: line.Quantity, InvoicePrice: line.UnitPrice, InvoiceTaxPct: line.TaxPct, Status: MatchExact}
+		result := MatchingRunLine{APInvoiceLineID: line.ID, POLineID: line.POLineID, GRNLineID: line.GRNLineID, InvoiceQty: line.Quantity, InvoicePrice: line.Billed().Price, InvoiceTaxPct: line.TaxPct, Status: MatchExact}
 		differ := func(status string, reasons ...string) {
 			worse(&result.Status, status)
 			for _, reason := range reasons {
@@ -220,7 +248,8 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts, freight m
 		case now.quantity.Cmp(zero) < 0 || fact.Ordered.Cmp(zero) <= 0 || fact.Billed.Cmp(zero) < 0:
 			differ(MatchException, reasonBadQuantities)
 		default:
-			poQty, poPrice, grnQty, prior, linePrior, poTax := fact.Ordered.Float64(), fact.Price.Float64(), fact.Received.Float64(), fact.Billed.Float64(), fact.LineBilled.Float64(), fact.TaxPct.Float64()
+			price := fact.priceFor(line.Written.Unit)
+			poQty, poPrice, grnQty, prior, linePrior, poTax := fact.Ordered.Float64(), price.Float64(), fact.Received.Float64(), fact.Billed.Float64(), fact.LineBilled.Float64(), fact.TaxPct.Float64()
 			result.POQty, result.POPrice, result.GRNQty, result.PriorQty, result.LinePriorQty, result.POTaxPct = &poQty, &poPrice, &grnQty, &prior, &linePrior, &poTax
 
 			if now.quantity.IsZero() {
@@ -243,11 +272,11 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts, freight m
 			if policy.RequireReceipt && !fact.Service {
 				over(all, fact.Received, reasonNotReceived)
 			}
-			if fact.Price.Cmp(zero) <= 0 && (!now.price.IsZero() || !priced(facts, line.ProductID)) {
+			if price.Cmp(zero) <= 0 && (!now.price.IsZero() || !priced(facts, line.ProductID)) {
 				differ(MatchException, reasonNoPrice)
 			}
-			if difference := absolute(now.price.Sub(fact.Price)); !difference.IsZero() {
-				if fact.Price.Cmp(zero) > 0 && difference.Mul(hundred).Cmp(fact.Price.Mul(tolerance["price"])) <= 0 {
+			if difference := absolute(now.price.Sub(price)); !difference.IsZero() {
+				if price.Cmp(zero) > 0 && difference.Mul(hundred).Cmp(price.Mul(tolerance["price"])) <= 0 {
 					differ(MatchTolerated)
 				} else {
 					differ(MatchException, reasonPrice)
@@ -261,6 +290,16 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts, freight m
 				}
 			}
 			net := now.quantity.Mul(fact.Price).Round(2)
+			if !fact.Unit.Base() && !fact.LineOrdered.IsZero() {
+				// Its part of the order. An invoice that was written before others were posted can have a cent more or
+				// less: the quantity times the price is right as well.
+				net = fact.part(now.quantity)
+				if plain := fact.LineValue.Mul(now.quantity).Div(fact.LineOrdered).Round(2); plain.Cmp(fx.Exact(line.Subtotal).Round(2)) == 0 {
+					net = plain
+				}
+				fact.LineBilled, fact.LineBilledNet = fact.LineBilled.Add(now.quantity), fact.LineBilledNet.Add(net)
+				facts[fact.POLineID] = fact
+			}
 			expected = expected.Add(net).Add(net.Mul(fact.TaxPct).Div(hundred).Round(2))
 			ordered = ordered.Add(net)
 			if fact.Received.Cmp(zero) > 0 {

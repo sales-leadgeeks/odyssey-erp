@@ -466,23 +466,41 @@ func (q *Queries) GetAPInvoiceBalanceWithDebitNotes(ctx context.Context, arg Get
 
 const listAPDebitNoteLines = `-- name: ListAPDebitNoteLines :many
 SELECT
-    id, ap_debit_note_id, ap_invoice_line_id, goods_return_grn_line_id, product_id,
-    description, quantity, unit_price, discount_pct, tax_pct,
-    subtotal, tax_amount, total, created_at
-FROM ap_debit_note_lines
-WHERE ap_debit_note_id = $1
-ORDER BY id
+    l.id, l.ap_debit_note_id, l.ap_invoice_line_id, l.goods_return_grn_line_id, l.product_id,
+    l.description, l.quantity, l.unit_price, l.discount_pct, l.tax_pct,
+    l.subtotal, l.tax_amount, l.total, l.created_at, (CASE WHEN COUNT(l.written_unit_id) OVER () > 0 THEN COALESCE(l.written_unit, u.code) ELSE '' END)::text AS unit
+FROM ap_debit_note_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id
+WHERE l.ap_debit_note_id = $1
+ORDER BY l.id
 `
 
-func (q *Queries) ListAPDebitNoteLines(ctx context.Context, apDebitNoteID int64) ([]ApDebitNoteLine, error) {
+type ListAPDebitNoteLinesRow struct {
+	ID                   int64              `json:"id"`
+	ApDebitNoteID        int64              `json:"ap_debit_note_id"`
+	ApInvoiceLineID      pgtype.Int8        `json:"ap_invoice_line_id"`
+	GoodsReturnGrnLineID pgtype.Int8        `json:"goods_return_grn_line_id"`
+	ProductID            int64              `json:"product_id"`
+	Description          string             `json:"description"`
+	Quantity             pgtype.Numeric     `json:"quantity"`
+	UnitPrice            pgtype.Numeric     `json:"unit_price"`
+	DiscountPct          pgtype.Numeric     `json:"discount_pct"`
+	TaxPct               pgtype.Numeric     `json:"tax_pct"`
+	Subtotal             pgtype.Numeric     `json:"subtotal"`
+	TaxAmount            pgtype.Numeric     `json:"tax_amount"`
+	Total                pgtype.Numeric     `json:"total"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	Unit                 string             `json:"unit"`
+}
+
+func (q *Queries) ListAPDebitNoteLines(ctx context.Context, apDebitNoteID int64) ([]ListAPDebitNoteLinesRow, error) {
 	rows, err := q.db.Query(ctx, listAPDebitNoteLines, apDebitNoteID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ApDebitNoteLine
+	var items []ListAPDebitNoteLinesRow
 	for rows.Next() {
-		var i ApDebitNoteLine
+		var i ListAPDebitNoteLinesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ApDebitNoteID,
@@ -498,6 +516,7 @@ func (q *Queries) ListAPDebitNoteLines(ctx context.Context, apDebitNoteID int64)
 			&i.TaxAmount,
 			&i.Total,
 			&i.CreatedAt,
+			&i.Unit,
 		); err != nil {
 			return nil, err
 		}
@@ -511,12 +530,12 @@ func (q *Queries) ListAPDebitNoteLines(ctx context.Context, apDebitNoteID int64)
 
 const listAPInvoiceLines = `-- name: ListAPInvoiceLines :many
 SELECT 
-    id, ap_invoice_id, grn_line_id, po_line_id, COALESCE(product_id, 0)::bigint AS product_id, description,
-    quantity, unit_price, discount_pct, tax_pct,
-    subtotal, tax_amount, total, created_at, freight_charge_id
-FROM ap_invoice_lines
-WHERE ap_invoice_id = $1
-ORDER BY id
+    l.id, l.ap_invoice_id, l.grn_line_id, l.po_line_id, COALESCE(l.product_id, 0)::bigint AS product_id, l.description,
+    l.quantity, l.unit_price, l.discount_pct, l.tax_pct,
+    l.subtotal, l.tax_amount, l.total, l.created_at, l.freight_charge_id, (CASE WHEN COUNT(l.written_unit_id) OVER () > 0 THEN COALESCE(l.written_unit, u.code) ELSE '' END)::text AS unit
+FROM ap_invoice_lines l LEFT JOIN products p ON p.id = l.product_id LEFT JOIN units u ON u.id = p.unit_id
+WHERE l.ap_invoice_id = $1
+ORDER BY l.id
 `
 
 type ListAPInvoiceLinesRow struct {
@@ -535,8 +554,10 @@ type ListAPInvoiceLinesRow struct {
 	Total           pgtype.Numeric     `json:"total"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	FreightChargeID pgtype.Int8        `json:"freight_charge_id"`
+	Unit            string             `json:"unit"`
 }
 
+// The units are named as soon as one of the lines is in a further unit.
 func (q *Queries) ListAPInvoiceLines(ctx context.Context, apInvoiceID int64) ([]ListAPInvoiceLinesRow, error) {
 	rows, err := q.db.Query(ctx, listAPInvoiceLines, apInvoiceID)
 	if err != nil {
@@ -562,6 +583,7 @@ func (q *Queries) ListAPInvoiceLines(ctx context.Context, apInvoiceID int64) ([]
 			&i.Total,
 			&i.CreatedAt,
 			&i.FreightChargeID,
+			&i.Unit,
 		); err != nil {
 			return nil, err
 		}

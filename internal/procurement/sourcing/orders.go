@@ -14,6 +14,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // What a company does with orders that differ from its contracts.
@@ -84,7 +85,9 @@ func compare(ctx context.Context, q *sqlc.Queries, rateOf rateFinder, companyID,
 			continue
 		}
 		under[line.ID] = *term
-		paid, agreed := decimal(line.Price), decimal(term.Price)
+		unit := units.Unit{ID: line.UnitID, Name: line.Unit, Num: line.Num, Den: line.Den} // the contract is about the base unit
+		each := term.PriceFor(unit)
+		paid, agreed := decimal(line.Price), decimal(each)
 		if term.Currency != line.Currency { // both in that of the company, at the rate of today
 			rate, err := rateOf(ctx, base, line.Currency)
 			rate2, err2 := rateOf(ctx, base, term.Currency)
@@ -98,15 +101,18 @@ func compare(ctx context.Context, q *sqlc.Queries, rateOf rateFinder, companyID,
 			continue
 		}
 		one := difference{line: line, term: *term, kind: dearer}
-		indonesian, english := "lebih mahal dari", "dearer than"
+		indonesian, english, per := "lebih mahal dari", "dearer than", ""
+		if !unit.Base() {
+			per = "/" + unit.Name
+		}
 		if !agreed.IsZero() {
 			if more := paid.Sub(agreed).Mul(hundred).Div(agreed).Round(2); more.Cmp(fx.MustDecimal("99999.99")) <= 0 {
 				one.percentage = short(more.String())
 				indonesian, english = one.percentage+"% lebih mahal dari", one.percentage+"% dearer than"
 			}
 		}
-		one.reason = fmt.Sprintf("%s: %s %s %s kontrak %s (%s %s) / %s: %s %s is %s contract %s (%s %s)", line.Sku, line.Currency, short(line.Price), indonesian, term.Number, term.Currency, short(term.Price),
-			line.Sku, line.Currency, short(line.Price), english, term.Number, term.Currency, short(term.Price))
+		one.reason = fmt.Sprintf("%s: %s %s %s kontrak %s (%s %s) / %s: %s %s is %s contract %s (%s %s)", line.Sku, line.Currency, short(line.Price)+per, indonesian, term.Number, term.Currency, short(each)+per,
+			line.Sku, line.Currency, short(line.Price)+per, english, term.Number, term.Currency, short(each)+per)
 		differences = append(differences, one)
 	}
 	return lines, under, differences, nil

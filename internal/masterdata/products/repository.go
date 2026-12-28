@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 type Repository interface {
@@ -215,7 +216,7 @@ func (r *repository) Update(ctx context.Context, id int64, product Product) erro
 	if err == nil && done.RowsAffected() == 0 {
 		return shared.ErrNotFound
 	}
-	return err
+	return units.Refused(err)
 }
 
 func (r *repository) listByQuery(ctx context.Context, suffix string, args []interface{}) ([]Product, int, error) {

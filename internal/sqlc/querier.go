@@ -51,6 +51,7 @@ type Querier interface {
 	// Of an objective that is still followed. A row for none is no objective of the company.
 	AddMeasurement(ctx context.Context, arg AddMeasurementParams) (int64, error)
 	AddObjective(ctx context.Context, arg AddObjectiveParams) (int64, error)
+	// The price is for the unit that was asked for.
 	AddOfferedLine(ctx context.Context, arg AddOfferedLineParams) (int64, error)
 	AddOrderDifference(ctx context.Context, arg AddOrderDifferenceParams) error
 	AddPart(ctx context.Context, arg AddPartParams) error
@@ -63,7 +64,7 @@ type Querier interface {
 	AddReportSchedule(ctx context.Context, arg AddReportScheduleParams) (int64, error)
 	// No row when the product belongs to another company. It is tied to the line of a purchase request that asks for the same
 	// product, whatever became of that: the award refuses to order a second time.
-	AddRequestedLine(ctx context.Context, arg AddRequestedLineParams) (int64, error)
+	AddRequestedLine(ctx context.Context, arg AddRequestedLineParams) ([]int64, error)
 	AddSavedReport(ctx context.Context, arg AddSavedReportParams) (int64, error)
 	AddSavedReportVersion(ctx context.Context, arg AddSavedReportVersionParams) error
 	// No row when there is one for the month.
@@ -508,7 +509,7 @@ type Querier interface {
 	// =============================================================================
 	// GOODS RETURNS (from GRN)
 	// =============================================================================
-	GetGRNLine(ctx context.Context, id int64) (GrnLine, error)
+	GetGRNLine(ctx context.Context, id int64) (GetGRNLineRow, error)
 	GetGRNLines(ctx context.Context, grnID int64) ([]GetGRNLinesRow, error)
 	GetGoodsReturnGRN(ctx context.Context, arg GetGoodsReturnGRNParams) (GoodsReturnGrn, error)
 	GetGroup(ctx context.Context, id int64) (GetGroupRow, error)
@@ -544,7 +545,7 @@ type Querier interface {
 	GetPOLines(ctx context.Context, poID int64) ([]GetPOLinesRow, error)
 	// Of a company, or one of an earlier release that has none.
 	GetPR(ctx context.Context, arg GetPRParams) (GetPRRow, error)
-	GetPRLines(ctx context.Context, prID int64) ([]PrLine, error)
+	GetPRLines(ctx context.Context, prID int64) ([]GetPRLinesRow, error)
 	GetPaymentIntent(ctx context.Context, arg GetPaymentIntentParams) (PaymentIntent, error)
 	GetPaymentIntentByProviderRef(ctx context.Context, arg GetPaymentIntentByProviderRefParams) (PaymentIntent, error)
 	// Those of a disabled connection wait until it is enabled.
@@ -869,12 +870,13 @@ type Querier interface {
 	// included that are not confirmed yet.
 	LinesToReturn(ctx context.Context, arg LinesToReturnParams) ([]LinesToReturnRow, error)
 	LinkWorkOrderPMSchedule(ctx context.Context, arg LinkWorkOrderPMScheduleParams) error
-	ListAPDebitNoteLines(ctx context.Context, apDebitNoteID int64) ([]ApDebitNoteLine, error)
+	ListAPDebitNoteLines(ctx context.Context, apDebitNoteID int64) ([]ListAPDebitNoteLinesRow, error)
 	ListAPExceptionResolutionEventsForCompany(ctx context.Context, arg ListAPExceptionResolutionEventsForCompanyParams) ([]ApExceptionResolutionEvent, error)
 	ListAPExceptions(ctx context.Context, arg ListAPExceptionsParams) ([]ApException, error)
 	// Scope before applying workbench filters so pagination cannot leak or skip
 	// records from another company.
 	ListAPExceptionsForCompany(ctx context.Context, arg ListAPExceptionsForCompanyParams) ([]ApException, error)
+	// The units are named as soon as one of the lines is in a further unit.
 	ListAPInvoiceLines(ctx context.Context, apInvoiceID int64) ([]ListAPInvoiceLinesRow, error)
 	// A payment belongs to the company of the invoice it settles; one on account
 	// belongs to the company of its supplier.
@@ -1100,6 +1102,7 @@ type Querier interface {
 	LockReportSchedule(ctx context.Context, arg LockReportScheduleParams) error
 	// Locks the return row before its credit-note check and status change.
 	LockReturnDeliveryOrder(ctx context.Context, arg LockReturnDeliveryOrderParams) (LockReturnDeliveryOrderRow, error)
+	LockReturnedReceiptLines(ctx context.Context, goodsReturnGrnID int64) error
 	// Nobody edits, confirms or cancels an order while its credit is checked.
 	LockSalesOrder(ctx context.Context, arg LockSalesOrderParams) error
 	// The shared first lock of every writer that guards a sales order's delivered
@@ -1366,6 +1369,9 @@ type Querier interface {
 	ReceiveSerial(ctx context.Context, arg ReceiveSerialParams) (int64, error)
 	// What the account has in all, with entries that belong to no order.
 	ReceivedNotInvoicedInLedger(ctx context.Context, companyID int64) (string, error)
+	// What an order has received besides one receipt, drafts included, less what went back. Without a value where the cost was
+	// typed or the receipt has none: the caller knows what such a part costs in the order.
+	ReceivedParts(ctx context.Context, arg ReceivedPartsParams) ([]ReceivedPartsRow, error)
 	// Records are named by their code. One without a company belongs to all.
 	RecordToMap(ctx context.Context, arg RecordToMapParams) (int64, error)
 	// Somebody has entered by hand what it was about. If the shop sends it again it is not looked at any more.
@@ -1401,6 +1407,7 @@ type Querier interface {
 	RequestOfOrder(ctx context.Context, arg RequestOfOrderParams) (RequestOfOrderRow, error)
 	// invited_at stays the first time: that is when the supplier could begin to answer.
 	RequestWasSent(ctx context.Context, arg RequestWasSentParams) error
+	// In the unit that was asked for; base_quantity is the same in that of the product.
 	RequestedLines(ctx context.Context, rfqID int64) ([]RequestedLinesRow, error)
 	ResetCloseRunChecklist(ctx context.Context, runID int64) error
 	// The company predicate is applied while acquiring the row lock; a
@@ -1410,6 +1417,8 @@ type Querier interface {
 	ResumeShop(ctx context.Context, arg ResumeShopParams) (int64, error)
 	ReturnShop(ctx context.Context, arg ReturnShopParams) error
 	ReturnToSupplier(ctx context.Context, arg ReturnToSupplierParams) (ReturnToSupplierRow, error)
+	// Each return has what all confirmed returns of the line come to, less what they came to without it.
+	ReturnValues(ctx context.Context, goodsReturnGrnID int64) ([]ReturnValuesRow, error)
 	// What went back to a supplier, by line of the receipt, what debit notes have credited of that,
 	// what was kept of the line, and what was kept of the order and is on no invoice for its receipt.
 	ReturnedGoods(ctx context.Context, arg ReturnedGoodsParams) ([]ReturnedGoodsRow, error)
@@ -1565,7 +1574,7 @@ type Querier interface {
 	//   inspection of the receipt found something wrong.
 	//   PRICE: orders approved in the month; the part of their lines that cost no more than their contract with its
 	//   tolerance, or without one than the same product cost the last time in the same currency. Lines that can be compared
-	//   with nothing do not count.
+	//   with nothing do not count. Prices are compared for the unit that the line was written in.
 	//   ANSWERS: requests for quotation that ended in the month and were sent to the supplier, or that it has answered; good
 	//   when it answered, be it with a no. Who had no address, or whose email never left, was not asked.
 	SupplierFacts(ctx context.Context, arg SupplierFactsParams) ([]SupplierFactsRow, error)
@@ -1625,6 +1634,10 @@ type Querier interface {
 	UndoClearing(ctx context.Context, arg UndoClearingParams) (UndoClearingRow, error)
 	UnitCodesForImport(ctx context.Context, codes []string) ([]string, error)
 	UnitsForImport(ctx context.Context, codes []string) ([]UnitsForImportRow, error)
+	// In which units the lines of an invoice can be written: the base unit of the product, and those that it is bought in.
+	UnitsOfInvoice(ctx context.Context, arg UnitsOfInvoiceParams) ([]UnitsOfInvoiceRow, error)
+	// The further units of the products of a company, or of some of them.
+	UnitsOfProducts(ctx context.Context, arg UnitsOfProductsParams) ([]UnitsOfProductsRow, error)
 	// The orders that have come keep theirs, so that none comes twice.
 	UnmapRecord(ctx context.Context, arg UnmapRecordParams) (UnmapRecordRow, error)
 	// What customers had paid at the end of a day that settled no invoice then.
@@ -1663,7 +1676,8 @@ type Querier interface {
 	// Compare-and-set: advances the schedule only while it still has the due
 	// values the caller generated from, so overlapping scans advance it once.
 	UpdatePMScheduleNextDue(ctx context.Context, arg UpdatePMScheduleNextDueParams) (int64, error)
-	// What somebody accepted as different from a contract was accepted at the price of that time.
+	// What somebody accepted as different from a contract was accepted at the price of that time, for the unit of the line.
+	// The caller writes the further unit of the line, if it has one, after this.
 	UpdatePOLine(ctx context.Context, arg UpdatePOLineParams) error
 	UpdatePaymentDisputeStatus(ctx context.Context, arg UpdatePaymentDisputeStatusParams) (PaymentDispute, error)
 	UpdatePaymentRefundStatus(ctx context.Context, arg UpdatePaymentRefundStatusParams) (PaymentRefund, error)
@@ -1708,6 +1722,8 @@ type Querier interface {
 	ValueOfferedLines(ctx context.Context, arg ValueOfferedLinesParams) error
 	// The rate of the day of the award stays with the offers.
 	ValueOffersAt(ctx context.Context, arg ValueOffersAtParams) error
+	// The part of a line of a receipt that goes back has its part of the value, and the last part the rest of it.
+	ValueReturnedPart(ctx context.Context, id int64) error
 	VarGetRule(ctx context.Context, arg VarGetRuleParams) (VarianceRule, error)
 	VarInsertRule(ctx context.Context, arg VarInsertRuleParams) (VarianceRule, error)
 	// The months of a company, and those of the ledger that it does not keep, from whoever does. Amounts are

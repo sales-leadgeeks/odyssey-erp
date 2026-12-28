@@ -129,7 +129,7 @@ const (
 // Columns that several datasets have.
 var (
 	currency     = Column{Key: "currency", Name: "Mata uang / Currency", Kind: Text}
-	unit         = Column{Key: "unit", Name: "Satuan / Unit", Kind: Text}
+	unit         = Column{Key: "unit", Name: "Satuan dasar / Base unit", Kind: Text} // of the product, whatever a document was written in
 	month        = Column{Key: "month", Name: "Bulan / Month", Kind: Text}
 	sku          = Column{Key: "sku", Name: "Kode produk / Product code", Kind: Text}
 	product      = Column{Key: "product", Name: "Produk / Product", Kind: Text}

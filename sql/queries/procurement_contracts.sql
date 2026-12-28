@@ -69,7 +69,7 @@ SELECT id, version, status, effective_from, effective_to FROM supplier_contracts
 -- name: CalledOff :many
 -- What orders took from all versions of a contract, by product. Of an order that was closed only what arrived counts. Its
 -- value counts in the currency of the contract; orders in another one are told apart.
-SELECT l.product_id, SUM(q.qty)::text AS quantity, COALESCE(SUM(ROUND(q.qty * pl.price, 2)) FILTER (WHERE o.currency = c.currency), 0)::text AS value,
+SELECT l.product_id, SUM(q.qty)::text AS quantity, COALESCE(SUM(ROUND(q.qty * COALESCE(pl.written_price * pl.written_den / pl.written_num, pl.price), 2)) FILTER (WHERE o.currency = c.currency), 0)::text AS value,
     COUNT(DISTINCT o.id) AS orders, (COUNT(*) FILTER (WHERE o.currency <> c.currency))::bigint AS other_currency
 FROM supplier_contracts c JOIN contract_price_lines l ON l.contract_id = c.id JOIN po_lines pl ON pl.contract_line_id = l.id
 JOIN pos o ON o.id = pl.po_id AND o.company_id = c.company_id AND o.status IN ('APPROVAL', 'APPROVED', 'CLOSED')
@@ -78,7 +78,7 @@ CROSS JOIN LATERAL (SELECT CASE WHEN o.status = 'CLOSED' AND NOT o.is_service TH
 WHERE c.company_id = @company_id AND c.number = @number GROUP BY l.product_id;
 
 -- name: OrdersOfContract :many
-SELECT o.id, o.number, o.status, o.created_at, o.currency, SUM(ROUND(pl.qty * pl.price, 2))::text AS value
+SELECT o.id, o.number, o.status, o.created_at, o.currency, SUM(ROUND(COALESCE(pl.written_qty * pl.written_price, pl.qty * pl.price), 2))::text AS value
 FROM supplier_contracts c JOIN contract_price_lines l ON l.contract_id = c.id JOIN po_lines pl ON pl.contract_line_id = l.id JOIN pos o ON o.id = pl.po_id AND o.company_id = c.company_id
 WHERE c.company_id = @company_id AND c.number = @number GROUP BY o.id ORDER BY o.id DESC LIMIT 50;
 
@@ -123,7 +123,7 @@ ON CONFLICT (company_id) DO UPDATE SET contract_rule = EXCLUDED.contract_rule, w
 
 -- name: OrderToCompare :many
 -- The lines of an order, with how many of each product all of them order.
-SELECT l.id, l.product_id, p.sku, p.name, l.price::text AS price, (SUM(l.qty) OVER (PARTITION BY l.product_id))::text AS quantity, o.supplier_id, o.currency, o.status, o.written_by
+SELECT l.id, l.product_id, p.sku, p.name, COALESCE(l.written_price, l.price)::text AS price, COALESCE(l.written_unit_id, 0)::bigint AS unit_id, COALESCE(l.written_unit, '')::text AS unit, COALESCE(l.written_num, 1)::bigint AS num, COALESCE(l.written_den, 1)::bigint AS den, (SUM(l.qty) OVER (PARTITION BY l.product_id))::text AS quantity, o.supplier_id, o.currency, o.status, o.written_by
 FROM pos o JOIN po_lines l ON l.po_id = o.id JOIN products p ON p.id = l.product_id WHERE o.id = @id AND o.company_id = @company_id::bigint ORDER BY l.id;
 
 -- name: OrderUnderContract :exec

@@ -12,7 +12,7 @@ import (
 // the rate of the tax has changed.
 func TestOrdersKeepTheirTaxRateAfter000211(t *testing.T) {
 	const name = "000211_order_tax_rate"
-	tx, run := rewind(t, name)
+	tx, run := rewind(t, "000303_units_of_products", name) // whose view has the same name
 	id := func(query string, args ...any) (out int64) {
 		t.Helper()
 		require.NoError(t, tx.QueryRow(t.Context(), query, args...).Scan(&out), query)

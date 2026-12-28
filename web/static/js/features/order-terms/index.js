@@ -23,7 +23,7 @@ function inDays(days) {
 async function ask(form, line) {
     const text = line.querySelector('[data-line-terms]');
     const value = (name) => (line.querySelector(`[name="${name}"]`) || form.elements[name])?.value.trim() || '';
-    const question = new URLSearchParams(['supplier_id', 'currency', 'product', 'qty'].map((name) => [name, value(name)])).toString();
+    const question = new URLSearchParams(['supplier_id', 'currency', 'product', 'qty', 'unit'].map((name) => [name, value(name)])).toString();
     if (!text || line.dataset.asked === question) return;
     line.dataset.asked = question;
     let answer = {};

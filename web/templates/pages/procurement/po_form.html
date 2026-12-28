@@ -42,13 +42,13 @@
                     <table class="table">
                         <caption class="sr-only">Barang dan harga / Goods and prices</caption>
                         <thead><tr><th scope="col">Produk / Product</th><th scope="col">Jumlah / Quantity</th><th scope="col">Harga satuan / Unit price</th><th scope="col">Pajak / Tax</th><th scope="col">Catatan / Note</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
-                        <tbody data-lines-body>{{ range .Data.Lines }}{{ template "partials/forms/order_line.html" (dict "Line" . "Priced" true "Taxes" $taxes) }}{{ end }}</tbody>
+                        <tbody data-lines-body>{{ range .Data.Lines }}{{ template "partials/forms/order_line.html" (dict "Line" . "Units" $.Data.Units "Priced" true "Taxes" $taxes) }}{{ end }}</tbody>
                     </table>
                 </div>
-                <template data-line-template>{{ template "partials/forms/order_line.html" (dict "Line" .Data.Blank "Priced" true "Taxes" $taxes) }}</template>
+                <template data-line-template>{{ template "partials/forms/order_line.html" (dict "Line" .Data.Blank "Units" $.Data.Units "Priced" true "Taxes" $taxes) }}</template>
                 <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah baris / Add a line</button>
             </div>
-            {{ template "partials/forms/product_choices.html" .Data.Products }}
+            {{ template "partials/forms/product_choices.html" .Data.Products }}{{ template "partials/forms/unit_choices.html" .Data.Units }}
             <p class="mt-4 text-muted">{{ if pathAllowed "GET /procurement/pos/terms" }}Harga yang dikosongkan diambil dari kontrak dengan pemasok ini. Untuk permintaan, harga pesanan terakhir diusulkan jika tidak ada kontrak. / A price that is left empty is taken from the contract with this supplier. For a request the price of the last order is proposed if there is no contract.{{ else }}Harga diusulkan dari pesanan terakhir ke pemasok ini. / Prices are proposed from the last order with this supplier.{{ end }}</p>
             <button type="submit" class="btn btn--primary mt-4">Simpan sebagai draf / Save as a draft</button>
         </form>

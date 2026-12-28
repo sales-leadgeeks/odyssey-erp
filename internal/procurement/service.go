@@ -16,6 +16,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // RepositoryPort describes repository operations used by Service.
@@ -146,6 +147,7 @@ type PRLineInput struct {
 	ProductID int64
 	Qty       float64
 	Note      string
+	Written   units.Written
 }
 
 // CreateGRNInput describes GRN creation.
@@ -169,6 +171,7 @@ type GRNLineInput struct {
 	LotNumber     string
 	ExpiryDate    *time.Time
 	SerialNumbers []string
+	Written       units.Written
 }
 
 // CreatePurchaseRequest persists PR header and lines.
@@ -197,7 +200,7 @@ func (s *Service) CreatePurchaseRequest(ctx context.Context, input CreatePRInput
 			if line.ProductID == 0 || line.Qty <= 0 {
 				return ErrValidation
 			}
-			if err := tx.InsertPRLine(ctx, input.CompanyID, PRLine{PRID: prID, ProductID: line.ProductID, Qty: line.Qty, Note: line.Note}); err != nil {
+			if err := tx.InsertPRLine(ctx, input.CompanyID, PRLine{PRID: prID, ProductID: line.ProductID, Qty: line.Qty, Note: line.Note, Written: line.Written}); err != nil {
 				return err
 			}
 		}
@@ -407,7 +410,10 @@ func (s *Service) CreateGoodsReceipt(ctx context.Context, input CreateGRNInput) 
 			if !priced {
 				return GoodsReceipt{}, ErrReceiptWithoutCost
 			}
-			input.Lines[i].UnitCost = orderPrice(poLines, line.ProductID)
+			input.Lines[i].UnitCost = orderPrice(poLines, line.ProductID, units.Unit{})
+			if !line.Written.Base() {
+				input.Lines[i].Written.Price = orderPrice(poLines, line.ProductID, line.Written.Unit)
+			}
 		}
 	}
 	if err := validateGoodsReceiptInput(input, po, poLines); err != nil {
@@ -432,11 +438,23 @@ func (s *Service) CreateGoodsReceipt(ctx context.Context, input CreateGRNInput) 
 			return err
 		}
 		grn.ID = grnID
-		for _, line := range input.Lines {
+		lines := make([]GRNLine, len(input.Lines))
+		for i, line := range input.Lines {
 			if line.ProductID == 0 || line.Qty <= 0 {
 				return ErrValidation
 			}
-			if err := tx.InsertGRNLine(ctx, GRNLine{GRNID: grnID, ProductID: line.ProductID, Qty: line.Qty, UnitCost: line.UnitCost, LotNumber: line.LotNumber, ExpiryDate: line.ExpiryDate, SerialNumbers: line.SerialNumbers}); err != nil {
+			lines[i] = GRNLine{GRNID: grnID, ProductID: line.ProductID, Qty: line.Qty, UnitCost: line.UnitCost, LotNumber: line.LotNumber, ExpiryDate: line.ExpiryDate, SerialNumbers: line.SerialNumbers, Written: line.Written}
+			lines[i].Typed = !line.AtOrderPrice && !atOrderPrice(poLines, line)
+		}
+		if slices.ContainsFunc(lines, func(line GRNLine) bool { return inUnits(poLines, line) }) {
+			before, err := tx.ReceivedParts(ctx, po.CompanyID, input.POID, grnID) // the order is locked
+			if err != nil {
+				return err
+			}
+			valueParts(poLines, before, lines)
+		}
+		for _, line := range lines {
+			if err := tx.InsertGRNLine(ctx, line); err != nil {
 				return err
 			}
 		}
@@ -449,20 +467,98 @@ func (s *Service) CreateGoodsReceipt(ctx context.Context, input CreateGRNInput) 
 	return grn, nil
 }
 
-// orderPrice is what a piece of a product costs in an order, on average.
-func orderPrice(lines []POLine, product int64) float64 {
-	quantity, value := fx.MustDecimal("0"), fx.MustDecimal("0")
+// ordered is how much of a product an order is about, in the base unit, and what it costs.
+func ordered(lines []POLine, product int64) (quantity, value fx.Decimal) {
+	quantity, value = fx.MustDecimal("0"), fx.MustDecimal("0")
 	for _, line := range lines {
 		pieces, err := fx.FromLegacyFloat(line.Qty, 4)
 		price, err2 := fx.FromLegacyFloat(line.Price, 4)
-		if err == nil && err2 == nil && line.ProductID == product {
-			quantity, value = quantity.Add(pieces), value.Add(pieces.Mul(price))
+		if err != nil || err2 != nil || line.ProductID != product {
+			continue
 		}
+		costs := pieces.Mul(price)
+		if !line.Written.Base() {
+			costs = line.Written.Value(0, 0)
+		}
+		quantity, value = quantity.Add(pieces), value.Add(costs)
 	}
+	return quantity, value
+}
+
+// orderPrice is what one of a unit of a product costs in an order, on average.
+func orderPrice(lines []POLine, product int64, unit units.Unit) float64 {
+	quantity, value := ordered(lines, product)
 	if quantity.IsZero() {
 		return 0
 	}
-	return value.Div(quantity).Round(4).Float64()
+	return unit.PriceFrom(units.Unit{}, value.Div(quantity), 4).Float64()
+}
+
+// inUnits reports whether a line of a receipt, or what was ordered of its product, is written in a further unit.
+func inUnits(order []POLine, line GRNLine) bool {
+	return !line.Written.Base() || slices.ContainsFunc(order, func(l POLine) bool { return l.ProductID == line.ProductID && !l.Written.Base() })
+}
+
+// atOrderPrice reports whether the cost that somebody has left in the form is that of the order.
+func atOrderPrice(order []POLine, line GRNLineInput) bool {
+	cost := line.UnitCost
+	if !line.Written.Base() {
+		cost = line.Written.Price
+	}
+	return cost == orderPrice(order, line.ProductID, line.Written.Unit)
+}
+
+// ReceivedPart is what has come of a product of an order and was kept: how much, and what it costs. Value is nil where
+// that is no part of what the order costs, as of receipts of earlier releases and at a cost that was typed.
+type ReceivedPart struct {
+	ProductID int64
+	Qty       fx.Decimal
+	Value     *fx.Decimal
+}
+
+// valueParts gives lines of a receipt their part of what the order costs, where a further unit has to do with it. The part
+// that completes the quantity has the rest, so that 1,000 cartons at 100.00 come to 100,000.00 and not to 12,000 pieces at
+// 8.3333. A return makes room for another last part, which has what the returned goods cost.
+func valueParts(order []POLine, before []ReceivedPart, lines []GRNLine) {
+	type taken struct{ quantity, value fx.Decimal }
+	zero := fx.MustDecimal("0")
+	others := map[int64]taken{}
+	add := func(product int64, quantity, value fx.Decimal) {
+		have, ok := others[product]
+		if !ok {
+			have = taken{zero, zero}
+		}
+		others[product] = taken{have.quantity.Add(quantity), have.value.Add(value)}
+	}
+	part := func(product int64, quantity fx.Decimal) fx.Decimal {
+		whole, value := ordered(order, product)
+		have, ok := others[product]
+		if !ok {
+			have = taken{zero, zero}
+		}
+		return units.Part(value, whole, have.quantity, have.value, quantity)
+	}
+	for _, one := range before {
+		if whole, value := ordered(order, one.ProductID); one.Value != nil {
+			add(one.ProductID, one.Qty, *one.Value)
+		} else if !whole.IsZero() {
+			add(one.ProductID, one.Qty, value.Mul(one.Qty).Div(whole).Round(2))
+		}
+	}
+	for i := range lines {
+		line := &lines[i]
+		quantity := fx.Exact(line.Qty)
+		share := part(line.ProductID, quantity)
+		add(line.ProductID, quantity, share)
+		if !inUnits(order, *line) {
+			continue
+		}
+		if line.Typed {
+			share = line.Written.Value(line.Qty, line.UnitCost)
+		}
+		line.Value = &share
+		line.UnitCost = share.Div(quantity).Round(4).Float64()
+	}
 }
 
 // CancelGoodsReceipt drops a draft: what it was about can be received again.
@@ -656,14 +752,19 @@ func receiptPostings(grn GoodsReceipt, lines []GRNLine, rate fx.FXQuote, actor i
 			if line.UnitCost, err = baseCost(line.UnitCost, rate.Rate); err != nil {
 				return GRNPostedEvent{}, nil, err
 			}
+			if line.Value != nil {
+				value := line.Value.Mul(rate.Rate).Round(2)
+				line.Value = &value
+			}
 		}
-		evt.Lines = append(evt.Lines, GRNLineEvent{ProductID: line.ProductID, Qty: line.Qty, UnitCost: line.UnitCost})
+		evt.Lines = append(evt.Lines, GRNLineEvent{ProductID: line.ProductID, Qty: line.Qty, UnitCost: line.UnitCost, Value: line.Value})
 		receipts = append(receipts, inventory.InboundInput{
 			Code:          receiptMovement(grn.ID, line.ID),
 			WarehouseID:   grn.WarehouseID,
 			ProductID:     line.ProductID,
 			Qty:           line.Qty,
 			UnitCost:      line.UnitCost,
+			Value:         line.Value,
 			Note:          fmt.Sprintf("GRN %s", grn.Number),
 			ActorID:       actor,
 			RefModule:     "PROCUREMENT",
@@ -835,6 +936,7 @@ func (s *Service) CreateGoodsReturnGRN(ctx context.Context, input CreateGoodsRet
 				UnitCost:         originalLine.UnitCost,
 				Notes:            line.Notes,
 				LineOrder:        line.LineOrder,
+				Written:          line.Written,
 			}); err != nil {
 				return err
 			}
@@ -887,7 +989,9 @@ func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, companyID, id, acto
 		return GoodsReturnGRN{}, ErrInvalidState
 	}
 	adjustments := make([]inventory.AdjustmentInput, 0, len(lines))
+	valued := false
 	for _, line := range lines {
+		valued = valued || line.Value != nil
 		refID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN-RET:%d:%d", ret.ID, line.ProductID)))
 		adjustments = append(adjustments, inventory.AdjustmentInput{
 			Code:        fmt.Sprintf("GRN-RET-%d-%d", ret.ID, line.ID),
@@ -909,6 +1013,17 @@ func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, companyID, id, acto
 	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		if err := tx.ConfirmGoodsReturnGRN(ctx, companyID, id, actorID); err != nil {
 			return err
+		}
+		if valued {
+			values, err := tx.ReturnValues(ctx, id)
+			if err != nil {
+				return err
+			}
+			for i, line := range lines {
+				if value, ok := values[line.ID]; ok {
+					adjustments[i].ReceiptValue = &value
+				}
+			}
 		}
 		_, err := s.inventory.PostAdjustmentsTx(ctx, tx.PGXTx(), adjustments)
 		return err

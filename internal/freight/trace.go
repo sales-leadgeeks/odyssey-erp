@@ -128,8 +128,8 @@ const goodsInvoices = `SELECT i.id FROM ap_invoices i WHERE i.company_id=$1 AND 
 
 // Trace returns everything about an order of the company.
 func (s *Charges) Trace(ctx context.Context, company, order int64) (t Trace, err error) {
-	orders, err := many[TraceOrder](ctx, s.pool, `SELECT o.id,o.number,COALESCE(s.name,''),o.status,o.currency,COALESCE((SELECT SUM(ROUND(l.qty*l.price,2)) FROM po_lines l WHERE l.po_id=o.id),0)::text,o.is_service,o.created_at,UPPER(c.base_currency),
-			COALESCE((SELECT SUM(ROUND(l.qty*l.unit_cost*COALESCE(g.fx_rate,1),2)) FROM grns g JOIN grn_lines l ON l.grn_id=g.id WHERE g.po_id=o.id AND g.status='POSTED'),0)::text,
+	orders, err := many[TraceOrder](ctx, s.pool, `SELECT o.id,o.number,COALESCE(s.name,''),o.status,o.currency,COALESCE((SELECT SUM(ROUND(COALESCE(l.written_qty*l.written_price,l.qty*l.price),2)) FROM po_lines l WHERE l.po_id=o.id),0)::text,o.is_service,o.created_at,UPPER(c.base_currency),
+			COALESCE((SELECT SUM(ROUND(COALESCE(l.value,l.qty*l.unit_cost)*COALESCE(g.fx_rate,1),2)) FROM grns g JOIN grn_lines l ON l.grn_id=g.id WHERE g.po_id=o.id AND g.status='POSTED'),0)::text,
 			COALESCE((SELECT SUM(ROUND(i.subtotal*COALESCE(i.fx_rate,1),2)) FROM ap_invoices i WHERE i.company_id=$1 AND i.status IN ('POSTED','PAID') AND i.id IN (`+goodsInvoices+`)),0)::text
 		FROM pos o JOIN companies c ON c.id=o.company_id LEFT JOIN suppliers s ON s.id=o.supplier_id WHERE o.company_id=$1 AND o.id=$2`, company, order)
 	if err != nil {
@@ -139,14 +139,14 @@ func (s *Charges) Trace(ctx context.Context, company, order int64) (t Trace, err
 		return t, ErrChargeNotFound
 	}
 	t.Order = orders[0]
-	if t.Receipts, err = many[TraceReceipt](ctx, s.pool, `SELECT g.id,g.number,g.status,g.received_at,w.name,COALESCE((SELECT SUM(ROUND(l.qty*l.unit_cost*COALESCE(g.fx_rate,1),2)) FROM grn_lines l WHERE l.grn_id=g.id),0)::text,
+	if t.Receipts, err = many[TraceReceipt](ctx, s.pool, `SELECT g.id,g.number,g.status,g.received_at,w.name,COALESCE((SELECT SUM(ROUND(COALESCE(l.value,l.qty*l.unit_cost)*COALESCE(g.fx_rate,1),2)) FROM grn_lines l WHERE l.grn_id=g.id),0)::text,
 			COALESCE((SELECT SUM(a.amount) FROM freight_allocations a JOIN grn_lines l ON l.id=a.grn_line_id WHERE l.grn_id=g.id AND a.company_id=$1),0)::text,COALESCE((SELECT STRING_AGG(r.number,', ' ORDER BY r.id) FROM goods_return_grns r WHERE r.grn_id=g.id AND r.status='CONFIRMED'),'')
 		FROM grns g JOIN pos o ON o.id=g.po_id AND o.company_id=$1 JOIN warehouses w ON w.id=g.warehouse_id WHERE g.po_id=$2 AND g.status<>'CANCELLED' ORDER BY g.id`, company, order); err != nil {
 		return t, err
 	}
 	if t.Goods, err = many[TraceGood](ctx, s.pool, `SELECT p.sku,p.name,TRIM_SCALE(f.ordered)::text,TRIM_SCALE(f.received)::text,TRIM_SCALE(f.billed)::text,TRIM_SCALE(COALESCE(v.qty,0))::text,COALESCE(v.value,0)::text,COALESCE(v.freight,0)::text,COALESCE(v.in_stock,0)::text
 		FROM (SELECT x.product_id,MIN(x.po_line_id) AS line,MAX(x.ordered_qty) AS ordered,MAX(x.received_qty) AS received,MAX(x.billed_qty) AS billed FROM po_matching_facts x JOIN pos o ON o.id=x.po_id AND o.company_id=$1 WHERE x.po_id=$2 GROUP BY 1) f JOIN products p ON p.id=f.product_id
-		LEFT JOIN LATERAL (SELECT SUM(l.qty) AS qty,SUM(ROUND(l.qty*l.unit_cost*COALESCE(g.fx_rate,1),2)) AS value,SUM(a.amount) AS freight,SUM(a.in_stock) AS in_stock FROM grns g JOIN grn_lines l ON l.grn_id=g.id AND l.product_id=f.product_id
+		LEFT JOIN LATERAL (SELECT SUM(l.qty) AS qty,SUM(ROUND(COALESCE(l.value,l.qty*l.unit_cost)*COALESCE(g.fx_rate,1),2)) AS value,SUM(a.amount) AS freight,SUM(a.in_stock) AS in_stock FROM grns g JOIN grn_lines l ON l.grn_id=g.id AND l.product_id=f.product_id
 			LEFT JOIN LATERAL (SELECT SUM(a.amount) AS amount,SUM(a.in_stock) AS in_stock FROM freight_allocations a WHERE a.grn_line_id=l.id) a ON TRUE WHERE g.po_id=$2 AND g.status='POSTED') v ON TRUE ORDER BY f.line`, company, order); err != nil {
 		return t, err
 	}

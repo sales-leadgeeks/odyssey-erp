@@ -1,8 +1,8 @@
-{{/* A line of a request or an order. The argument has Line, Taxes and Priced. */}}
+{{/* A line of a request or an order. The argument has Line, Taxes, Priced and Units. */}}
 {{ define "partials/forms/order_line.html" }}
 <tr data-line>
     <td class="table__wide"><input class="form-input" name="product" list="product-choices" required aria-label="Produk / Product" placeholder="Kode atau nama / Code or name" value="{{ .Line.Product }}">{{ if .Priced }}<small class="text-muted" data-line-terms aria-live="polite"></small>{{ end }}</td>
-    <td><input class="form-input" name="qty" inputmode="decimal" required aria-label="Jumlah / Quantity" value="{{ .Line.Quantity }}"></td>
+    <td><input class="form-input" name="qty" inputmode="decimal" required aria-label="Jumlah / Quantity" value="{{ .Line.Quantity }}">{{ template "partials/forms/unit_input.html" (dict "Units" .Units "Unit" .Line.Unit) }}</td>
     {{ if .Priced }}
     <td><input class="form-input" name="price" inputmode="decimal" aria-label="Harga satuan / Unit price" value="{{ .Line.Price }}"></td>
     <td><select class="form-select" name="tax_id" aria-label="Pajak / Tax"><option data-bilingual value="product">Sesuai produk / As the product</option><option data-bilingual value="0"{{ if eq .Line.TaxID "0" }} selected{{ end }}>Tanpa pajak / No tax</option>{{ $chosen := .Line.TaxID }}{{ range .Taxes }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $chosen }} selected{{ end }}>{{ .Name }} ({{ .Rate }}%)</option>{{ end }}</select></td>

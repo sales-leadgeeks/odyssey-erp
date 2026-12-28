@@ -1,0 +1,3 @@
+{{/* The unit of the quantity before it, where some product has more than one. The argument has Units, their names, and Unit. */}}
+{{ define "partials/forms/unit_input.html" }}{{ if .Units }}<input class="form-input" name="unit" list="unit-choices" maxlength="40" aria-label="Satuan / Unit" placeholder="Satuan dasar / Base unit" value="{{ .Unit }}">{{ end }}{{ end }}
+{{ define "partials/forms/unit_choices.html" }}{{ with . }}<datalist id="unit-choices">{{ range . }}<option value="{{ . }}"></option>{{ end }}</datalist>{{ end }}{{ end }}

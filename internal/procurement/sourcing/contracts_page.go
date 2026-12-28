@@ -11,9 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 func contractPage(id int64) string { return "/procurement/contracts/" + strconv.FormatInt(id, 10) }
@@ -282,6 +284,13 @@ func (h *Handler) terms(w http.ResponseWriter, r *http.Request) {
 		Text  string `json:"text,omitempty"`
 	}{}
 	if product, known := found[name]; known && supplier != 0 {
+		unit, err := product.UnitNamed(query.Get("unit"), choices.Buying)
+		if err != nil {
+			unit = units.Unit{} // not entered yet
+		}
+		if of, err := unit.ToBase(asked.Float64(), product.Unit); err == nil {
+			asked = fx.Exact(of)
+		}
 		currency := strings.ToUpper(strings.TrimSpace(query.Get("currency")))
 		terms, err := h.service.Terms(r.Context(), by.CompanyID, supplier, currency, []int64{product.ID}, []string{asked.String()})
 		if err != nil {
@@ -290,7 +299,10 @@ func (h *Handler) terms(w http.ResponseWriter, r *http.Request) {
 		}
 		if term := terms[0]; term != nil {
 			answer.Days = term.Days
-			agreed := fmt.Sprintf("%s: %s %s", term.Number, term.Currency, short(term.Price))
+			agreed := fmt.Sprintf("%s: %s %s", term.Number, term.Currency, short(term.PriceFor(unit)))
+			if !unit.Base() {
+				agreed += "/" + unit.Name
+			}
 			switch {
 			case !term.Own:
 				answer.Text = fmt.Sprintf("Kontrak dengan %s: %s / Contract with %s: %s", plain(term.Supplier), agreed, plain(term.Supplier), agreed)
@@ -300,7 +312,7 @@ func (h *Handler) terms(w http.ResponseWriter, r *http.Request) {
 				answer.Text = fmt.Sprintf("Kontrak %s, %d hari / Contract %s, %d days", agreed, term.Days, agreed, term.Days)
 			}
 			if term.Own && term.Applies && term.Currency == currency {
-				answer.Price = short(term.Price)
+				answer.Price = short(term.PriceFor(unit))
 			}
 			if !term.Own || !term.Applies {
 				answer.Days = 0

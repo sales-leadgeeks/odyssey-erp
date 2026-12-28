@@ -18,6 +18,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // Repository defines AP data access.
@@ -54,6 +55,8 @@ type Repository interface {
 	// FreightFacts are the freight charges that an invoice is for, as orders of one piece each.
 	FreightFacts(ctx context.Context, companyID, invoiceID int64) (map[int64]OrderFact, error)
 	OrderFacts(ctx context.Context, poID int64) (map[int64]OrderFact, error)
+	// BilledUnits returns by line in which units an invoice can be written.
+	BilledUnits(ctx context.Context, companyID, invoiceID int64) (map[int64]LineUnits, error)
 	ListMatchingPolicies(ctx context.Context, companyID int64) ([]MatchingPolicy, error)
 	// SuppliersOf lists the suppliers that a company may choose, by name.
 	SuppliersOf(ctx context.Context, companyID int64) ([]SupplierChoice, error)
@@ -230,6 +233,21 @@ func (tx *pgTxRepository) FactsOfOrder(ctx context.Context, poID int64) (map[int
 	return orderFacts(ctx, tx.q, poID)
 }
 
+// BilledUnits implements Repository.
+func (r *pgRepository) BilledUnits(ctx context.Context, companyID, invoiceID int64) (map[int64]LineUnits, error) {
+	rows, err := r.q.UnitsOfInvoice(ctx, sqlc.UnitsOfInvoiceParams{InvoiceID: invoiceID, CompanyID: companyID})
+	of := map[int64]LineUnits{}
+	for _, row := range rows {
+		line := of[row.ID]
+		line.Base = row.Base
+		if row.UnitID != 0 {
+			line.Further = append(line.Further, units.Unit{ID: row.UnitID, Name: row.Unit, Num: row.Num, Den: row.Den})
+		}
+		of[row.ID] = line
+	}
+	return of, err
+}
+
 func orderFacts(ctx context.Context, q *sqlc.Queries, poID int64) (map[int64]OrderFact, error) {
 	rows, err := q.GetOrderFacts(ctx, poID)
 	if err != nil {
@@ -237,9 +255,9 @@ func orderFacts(ctx context.Context, q *sqlc.Queries, poID int64) (map[int64]Ord
 	}
 	facts := make(map[int64]OrderFact, len(rows))
 	for _, row := range rows {
-		fact := OrderFact{POLineID: row.PoLineID, ProductID: row.ProductID, Product: row.Product, Service: row.IsService}
-		texts := []string{row.Price, row.TaxPct, row.Ordered, row.Received, row.Billed, row.LineOrdered, row.LineBilled}
-		for i, value := range []*fx.Decimal{&fact.Price, &fact.TaxPct, &fact.Ordered, &fact.Received, &fact.Billed, &fact.LineOrdered, &fact.LineBilled} {
+		fact := OrderFact{POLineID: row.PoLineID, ProductID: row.ProductID, Product: row.Product, Service: row.IsService, Unit: units.Unit{ID: row.UnitID, Name: row.Unit, Num: row.Num, Den: row.Den}}
+		texts := []string{row.Price, row.TaxPct, row.Ordered, row.Received, row.Billed, row.LineOrdered, row.LineBilled, row.UnitPrice, row.LineValue, row.LineBilledNet}
+		for i, value := range []*fx.Decimal{&fact.Price, &fact.TaxPct, &fact.Ordered, &fact.Received, &fact.Billed, &fact.LineOrdered, &fact.LineBilled, &fact.UnitPrice, &fact.LineValue, &fact.LineBilledNet} {
 			if *value, err = fx.ParseDecimal(texts[i]); err != nil {
 				return nil, fmt.Errorf("ap: line %d of order %d: %w", row.PoLineID, poID, err)
 			}
@@ -600,6 +618,14 @@ func (r *pgRepository) GetAPInvoiceWithDetails(ctx context.Context, companyID, i
 		return APInvoiceWithDetails{}, err
 	}
 
+	ids := make([]int64, len(linesRows))
+	for i, line := range linesRows {
+		ids[i] = line.ID
+	}
+	written, err := units.Of(ctx, r.pool, units.BillLines, ids)
+	if err != nil {
+		return APInvoiceWithDetails{}, err
+	}
 	var lines []APInvoiceLine
 	for _, line := range linesRows {
 		// Mapping sqlc.ApInvoiceLine to ap.APInvoiceLine
@@ -618,6 +644,8 @@ func (r *pgRepository) GetAPInvoiceWithDetails(ctx context.Context, companyID, i
 			Subtotal:    numericToFloat(line.Subtotal),
 			TaxAmount:   numericToFloat(line.TaxAmount),
 			Total:       numericToFloat(line.Total),
+			Unit:        line.Unit,
+			Written:     written[line.ID],
 		})
 	}
 
@@ -933,11 +961,11 @@ func (tx *pgTxRepository) CreateAPInvoice(ctx context.Context, input CreateAPInv
 }
 
 func (tx *pgTxRepository) CreateAPInvoiceLine(ctx context.Context, input CreateAPInvoiceLineInput, invoiceID int64) error {
-	a, err := lineAmounts(input.Quantity, input.UnitPrice, input.DiscountPct, input.TaxPct)
+	a, err := input.amounts()
 	if err != nil {
 		return err
 	}
-	_, err = tx.q.CreateAPInvoiceLine(ctx, sqlc.CreateAPInvoiceLineParams{
+	id, err := tx.q.CreateAPInvoiceLine(ctx, sqlc.CreateAPInvoiceLineParams{
 		ApInvoiceID: invoiceID,
 		GrnLineID:   toNullInt64(input.GRNLineID),
 		PoLineID:    toNullInt64(input.POLineID),
@@ -953,7 +981,10 @@ func (tx *pgTxRepository) CreateAPInvoiceLine(ctx context.Context, input CreateA
 		TaxAmount:       decimalToNumeric(a.tax),
 		Total:           decimalToNumeric(a.total),
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	return units.Keep(ctx, tx.tx, units.BillLines, id, input.Written)
 }
 
 func (tx *pgTxRepository) CreateMatchingRun(ctx context.Context, run MatchingRun) (int64, error) {
@@ -1026,6 +1057,9 @@ func (tx *pgTxRepository) SaveBill(ctx context.Context, in BilledInvoice, suppli
 		a := lines[line.ID]
 		if _, err := tx.q.UpdateDraftInvoiceLine(ctx, sqlc.UpdateDraftInvoiceLineParams{ID: line.ID, ApInvoiceID: in.InvoiceID, Quantity: floatToNumeric(line.Quantity), UnitPrice: floatToNumeric(line.UnitPrice), TaxPct: floatToNumeric(line.TaxPct),
 			Subtotal: decimalToNumeric(a.net), TaxAmount: decimalToNumeric(a.tax), Total: decimalToNumeric(a.total)}); err != nil {
+			return err
+		}
+		if err := units.Keep(ctx, tx.tx, units.BillLines, line.ID, line.Written); err != nil {
 			return err
 		}
 	}

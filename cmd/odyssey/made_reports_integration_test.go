@@ -77,7 +77,7 @@ func TestAReportShowsWhatItsReaderMaySee(t *testing.T) {
 		require.Contains(t, page, `<span data-verbatim>Nut / Bolt</span>`, "the name of a product has no two languages")
 		unit, sku := "U"+w.suffix+"007", "007"+w.suffix
 		require.Equal(t, [][]string{
-			{"No. / No.", "Pelanggan / Customer", "Kode produk / Product code", "Produk / Product", "Jumlah / Quantity", "Satuan / Unit", "Nilai tanpa pajak / Net", "Pajak / Tax", "Mata uang / Currency", "Nilai tanpa pajak, dikonversi (IDR) / Net, converted (IDR)"},
+			{"No. / No.", "Pelanggan / Customer", "Kode produk / Product code", "Produk / Product", "Jumlah / Quantity", "Satuan dasar / Base unit", "Nilai tanpa pajak / Net", "Pajak / Tax", "Mata uang / Currency", "Nilai tanpa pajak, dikonversi (IDR) / Net, converted (IDR)"},
 			{"1", "'=cmd|x", sku, "Nut / Bolt", "4.5", unit, "100.01", "11.00", "IDR", "100.01"},
 			{"2", "'=cmd|x", sku, "Nut / Bolt", "4.5", unit, "100.01", "11.00", "USD", "1600210.01"},
 			{"Total / Total", "", "", "", "9", unit, "100.01", "11.00", "IDR", "1600310.02"},

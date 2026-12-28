@@ -419,12 +419,23 @@ FROM grn_lines
 WHERE id = $1
 `
 
+type GetGRNLineRow struct {
+	ID            int64          `json:"id"`
+	GrnID         int64          `json:"grn_id"`
+	ProductID     int64          `json:"product_id"`
+	Qty           pgtype.Numeric `json:"qty"`
+	UnitCost      pgtype.Numeric `json:"unit_cost"`
+	LotNumber     pgtype.Text    `json:"lot_number"`
+	ExpiryDate    pgtype.Date    `json:"expiry_date"`
+	SerialNumbers []string       `json:"serial_numbers"`
+}
+
 // =============================================================================
 // GOODS RETURNS (from GRN)
 // =============================================================================
-func (q *Queries) GetGRNLine(ctx context.Context, id int64) (GrnLine, error) {
+func (q *Queries) GetGRNLine(ctx context.Context, id int64) (GetGRNLineRow, error) {
 	row := q.db.QueryRow(ctx, getGRNLine, id)
-	var i GrnLine
+	var i GetGRNLineRow
 	err := row.Scan(
 		&i.ID,
 		&i.GrnID,
@@ -643,15 +654,23 @@ SELECT id, pr_id, product_id, qty, note
 FROM pr_lines WHERE pr_id = $1 ORDER BY id
 `
 
-func (q *Queries) GetPRLines(ctx context.Context, prID int64) ([]PrLine, error) {
+type GetPRLinesRow struct {
+	ID        int64          `json:"id"`
+	PrID      int64          `json:"pr_id"`
+	ProductID int64          `json:"product_id"`
+	Qty       pgtype.Numeric `json:"qty"`
+	Note      string         `json:"note"`
+}
+
+func (q *Queries) GetPRLines(ctx context.Context, prID int64) ([]GetPRLinesRow, error) {
 	rows, err := q.db.Query(ctx, getPRLines, prID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []PrLine
+	var items []GetPRLinesRow
 	for rows.Next() {
-		var i PrLine
+		var i GetPRLinesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.PrID,
@@ -691,10 +710,10 @@ func (q *Queries) InsertGRNLine(ctx context.Context, arg InsertGRNLineParams) er
 	return err
 }
 
-const insertPOLine = `-- name: InsertPOLine :execrows
+const insertPOLine = `-- name: InsertPOLine :one
 INSERT INTO po_lines (po_id, product_id, qty, price, tax_id, note)
 SELECT o.id, p.id, $1, $2, $3, $4 FROM pos o JOIN products p ON p.company_id = o.company_id OR p.company_id IS NULL
-WHERE o.id = $5 AND o.company_id = $6::bigint AND p.id = $7
+WHERE o.id = $5 AND o.company_id = $6::bigint AND p.id = $7 RETURNING po_lines.id
 `
 
 type InsertPOLineParams struct {
@@ -709,7 +728,7 @@ type InsertPOLineParams struct {
 
 // No row when the product belongs to another company.
 func (q *Queries) InsertPOLine(ctx context.Context, arg InsertPOLineParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertPOLine,
+	row := q.db.QueryRow(ctx, insertPOLine,
 		arg.Qty,
 		arg.Price,
 		arg.TaxID,
@@ -718,16 +737,15 @@ func (q *Queries) InsertPOLine(ctx context.Context, arg InsertPOLineParams) (int
 		arg.CompanyID,
 		arg.ProductID,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
-const insertPRLine = `-- name: InsertPRLine :execrows
+const insertPRLine = `-- name: InsertPRLine :one
 INSERT INTO pr_lines (pr_id, product_id, qty, note)
 SELECT pr.id, p.id, $1, $2 FROM prs pr JOIN products p ON p.company_id = pr.company_id OR p.company_id IS NULL
-WHERE pr.id = $3 AND pr.company_id IS NOT DISTINCT FROM NULLIF($4::bigint, 0) AND p.id = $5
+WHERE pr.id = $3 AND pr.company_id IS NOT DISTINCT FROM NULLIF($4::bigint, 0) AND p.id = $5 RETURNING pr_lines.id
 `
 
 type InsertPRLineParams struct {
@@ -740,17 +758,16 @@ type InsertPRLineParams struct {
 
 // No row when the product belongs to another company.
 func (q *Queries) InsertPRLine(ctx context.Context, arg InsertPRLineParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertPRLine,
+	row := q.db.QueryRow(ctx, insertPRLine,
 		arg.Qty,
 		arg.Note,
 		arg.PrID,
 		arg.CompanyID,
 		arg.ProductID,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const knownSerials = `-- name: KnownSerials :many
@@ -788,20 +805,22 @@ func (q *Queries) KnownSerials(ctx context.Context, arg KnownSerialsParams) ([]s
 }
 
 const linesOfReturn = `-- name: LinesOfReturn :many
-SELECT p.id AS product_id, p.sku, p.name, p.track_serial, u.name AS unit, x.quantity_returned::text AS quantity, COALESCE(l.lot_number, '')::text AS lot_number, COALESCE(x.notes, '')::text AS notes
+SELECT p.id AS product_id, p.sku, p.name, p.track_serial, COALESCE(x.written_unit, u.name)::text AS unit, COALESCE(x.written_qty, x.quantity_returned)::text AS quantity, x.quantity_returned::text AS base_quantity, u.code AS base_unit, COALESCE(l.lot_number, '')::text AS lot_number, COALESCE(x.notes, '')::text AS notes
 FROM goods_return_grn_lines x JOIN grn_lines l ON l.id = x.grn_line_id JOIN products p ON p.id = x.product_id JOIN units u ON u.id = p.unit_id
 WHERE x.goods_return_grn_id = $1 ORDER BY x.line_order, x.id
 `
 
 type LinesOfReturnRow struct {
-	ProductID   int64  `json:"product_id"`
-	Sku         string `json:"sku"`
-	Name        string `json:"name"`
-	TrackSerial bool   `json:"track_serial"`
-	Unit        string `json:"unit"`
-	Quantity    string `json:"quantity"`
-	LotNumber   string `json:"lot_number"`
-	Notes       string `json:"notes"`
+	ProductID    int64  `json:"product_id"`
+	Sku          string `json:"sku"`
+	Name         string `json:"name"`
+	TrackSerial  bool   `json:"track_serial"`
+	Unit         string `json:"unit"`
+	Quantity     string `json:"quantity"`
+	BaseQuantity string `json:"base_quantity"`
+	BaseUnit     string `json:"base_unit"`
+	LotNumber    string `json:"lot_number"`
+	Notes        string `json:"notes"`
 }
 
 func (q *Queries) LinesOfReturn(ctx context.Context, goodsReturnGrnID int64) ([]LinesOfReturnRow, error) {
@@ -820,6 +839,8 @@ func (q *Queries) LinesOfReturn(ctx context.Context, goodsReturnGrnID int64) ([]
 			&i.TrackSerial,
 			&i.Unit,
 			&i.Quantity,
+			&i.BaseQuantity,
+			&i.BaseUnit,
 			&i.LotNumber,
 			&i.Notes,
 		); err != nil {
@@ -834,7 +855,7 @@ func (q *Queries) LinesOfReturn(ctx context.Context, goodsReturnGrnID int64) ([]
 }
 
 const linesToReturn = `-- name: LinesToReturn :many
-SELECT l.id, l.product_id, p.sku, p.name, u.name AS unit, l.qty::text AS received, l.unit_cost::text AS unit_cost, COALESCE(l.lot_number, '')::text AS lot_number,
+SELECT l.id, l.product_id, p.sku, p.name, u.code AS unit, COALESCE(l.written_unit_id, 0)::bigint AS unit_id, l.qty::text AS received, l.unit_cost::text AS unit_cost, COALESCE(l.lot_number, '')::text AS lot_number,
     (l.qty - COALESCE((SELECT SUM(x.quantity_returned) FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id WHERE x.grn_line_id = l.id AND h.status <> 'CANCELLED'), 0))::text AS quantity_left
 FROM grn_lines l JOIN grns g ON g.id = l.grn_id JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id
 WHERE g.id = $1 AND g.company_id = $2::bigint AND g.status = 'POSTED' ORDER BY l.id
@@ -851,6 +872,7 @@ type LinesToReturnRow struct {
 	Sku          string `json:"sku"`
 	Name         string `json:"name"`
 	Unit         string `json:"unit"`
+	UnitID       int64  `json:"unit_id"`
 	Received     string `json:"received"`
 	UnitCost     string `json:"unit_cost"`
 	LotNumber    string `json:"lot_number"`
@@ -874,6 +896,7 @@ func (q *Queries) LinesToReturn(ctx context.Context, arg LinesToReturnParams) ([
 			&i.Sku,
 			&i.Name,
 			&i.Unit,
+			&i.UnitID,
 			&i.Received,
 			&i.UnitCost,
 			&i.LotNumber,
@@ -892,7 +915,7 @@ func (q *Queries) LinesToReturn(ctx context.Context, arg LinesToReturnParams) ([
 const listGoodsReturnGRNLines = `-- name: ListGoodsReturnGRNLines :many
 SELECT l.id, l.goods_return_grn_id, l.grn_line_id, l.product_id,
        l.quantity_returned, l.unit_cost, l.notes, l.line_order, l.created_at, l.updated_at, COALESCE(g.lot_number, '')::text AS lot_number,
-       (g.unit_cost * COALESCE(r.fx_rate, 1))::numeric(18,4) AS receipt_cost
+       (g.unit_cost * COALESCE(r.fx_rate, 1))::numeric(18,4) AS receipt_cost, COALESCE(l.value::text, '')::text AS value
 FROM goods_return_grn_lines l LEFT JOIN grn_lines g ON g.id = l.grn_line_id LEFT JOIN grns r ON r.id = g.grn_id
 WHERE l.goods_return_grn_id = $1
 ORDER BY l.line_order
@@ -911,6 +934,7 @@ type ListGoodsReturnGRNLinesRow struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 	LotNumber        string             `json:"lot_number"`
 	ReceiptCost      pgtype.Numeric     `json:"receipt_cost"`
+	Value            string             `json:"value"`
 }
 
 func (q *Queries) ListGoodsReturnGRNLines(ctx context.Context, goodsReturnGrnID int64) ([]ListGoodsReturnGRNLinesRow, error) {
@@ -935,6 +959,7 @@ func (q *Queries) ListGoodsReturnGRNLines(ctx context.Context, goodsReturnGrnID 
 			&i.UpdatedAt,
 			&i.LotNumber,
 			&i.ReceiptCost,
+			&i.Value,
 		); err != nil {
 			return nil, err
 		}
@@ -999,8 +1024,8 @@ SELECT r.id, r.number, r.status, r.note, r.created_at, COALESCE(s.name, '')::tex
        COALESCE(NULLIF(u.name, ''), u.email)::text AS requester, l.lines, l.products
 FROM prs r JOIN users u ON u.id = r.request_by LEFT JOIN suppliers s ON s.id = r.supplier_id
 CROSS JOIN LATERAL (
-    SELECT COUNT(*) AS lines, COALESCE(STRING_AGG(p.sku || ' × ' || TRIM_SCALE(x.qty), ', ' ORDER BY x.id) FILTER (WHERE x.nr <= 3), '')::text AS products
-    FROM (SELECT y.id, y.product_id, y.qty, ROW_NUMBER() OVER (ORDER BY y.id) AS nr FROM pr_lines y WHERE y.pr_id = r.id) x JOIN products p ON p.id = x.product_id
+    SELECT COUNT(*) AS lines, COALESCE(STRING_AGG(p.sku || ' × ' || TRIM_SCALE(COALESCE(x.written_qty, x.qty)) || COALESCE(' ' || x.written_unit, ''), ', ' ORDER BY x.id) FILTER (WHERE x.nr <= 3), '')::text AS products
+    FROM (SELECT y.id, y.product_id, y.qty, y.written_qty, y.written_unit, ROW_NUMBER() OVER (ORDER BY y.id) AS nr FROM pr_lines y WHERE y.pr_id = r.id) x JOIN products p ON p.id = x.product_id
 ) l
 WHERE r.company_id = $1::bigint AND ($2::text = '' OR r.status = $2)
 ORDER BY r.created_at DESC, r.id DESC LIMIT $4 OFFSET $3
@@ -1066,6 +1091,15 @@ SELECT 1 FROM companies WHERE id = $1 FOR NO KEY UPDATE
 
 func (q *Queries) LockCompanyForReorder(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, lockCompanyForReorder, id)
+	return err
+}
+
+const lockReturnedReceiptLines = `-- name: LockReturnedReceiptLines :exec
+SELECT 1 FROM grn_lines WHERE id IN (SELECT grn_line_id FROM goods_return_grn_lines WHERE goods_return_grn_id = $1) ORDER BY id FOR UPDATE
+`
+
+func (q *Queries) LockReturnedReceiptLines(ctx context.Context, goodsReturnGrnID int64) error {
+	_, err := q.db.Exec(ctx, lockReturnedReceiptLines, goodsReturnGrnID)
 	return err
 }
 
@@ -1202,8 +1236,9 @@ func (q *Queries) OrderHeader(ctx context.Context, arg OrderHeaderParams) (Order
 }
 
 const orderIsStillToCome = `-- name: OrderIsStillToCome :many
-SELECT x.product_id, p.sku, p.name, p.track_batch, p.track_serial, (x.qty - COALESCE(r.qty, 0))::text AS qty, ROUND(x.value / x.qty, 4)::text AS price
-FROM (SELECT l.product_id, SUM(l.qty) AS qty, SUM(l.qty * l.price) AS value, MIN(l.id) AS first FROM pos o JOIN po_lines l ON l.po_id = o.id WHERE o.id = $1 AND o.company_id = $2::bigint GROUP BY l.product_id) x
+SELECT x.product_id, p.sku, p.name, p.track_batch, p.track_serial, (x.qty - COALESCE(r.qty, 0))::text AS qty, ROUND(x.value / x.qty, 4)::text AS price, x.unit_id, x.num, x.den, x.unit, ROUND(x.value / x.qty * x.num / x.den, 4)::text AS unit_price
+FROM (SELECT l.product_id, SUM(l.qty) AS qty, SUM(COALESCE(ROUND(l.written_qty * l.written_price, 2), l.qty * l.price)) AS value, MIN(l.id) AS first,
+        CASE WHEN COUNT(DISTINCT COALESCE(l.written_unit_id, 0)) = 1 THEN COALESCE(MAX(l.written_unit_id), 0) ELSE 0 END::bigint AS unit_id, COALESCE(MAX(l.written_num), 1)::bigint AS num, COALESCE(MAX(l.written_den), 1)::bigint AS den, COALESCE(MAX(l.written_unit), '')::text AS unit FROM pos o JOIN po_lines l ON l.po_id = o.id WHERE o.id = $1 AND o.company_id = $2::bigint GROUP BY l.product_id) x
 JOIN products p ON p.id = x.product_id
 LEFT JOIN (SELECT gl.product_id, SUM(gl.qty - COALESCE((SELECT SUM(x.quantity_returned) FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id WHERE x.grn_line_id = gl.id AND h.status = 'CONFIRMED'), 0)) AS qty FROM pos o JOIN grns g ON g.po_id = o.id JOIN grn_lines gl ON gl.grn_id = g.id WHERE o.id = $1 AND o.company_id = $2::bigint AND g.status IN ('DRAFT', 'POSTED') GROUP BY gl.product_id) r ON r.product_id = x.product_id
 WHERE x.qty > COALESCE(r.qty, 0) ORDER BY x.first
@@ -1222,6 +1257,11 @@ type OrderIsStillToComeRow struct {
 	TrackSerial bool   `json:"track_serial"`
 	Qty         string `json:"qty"`
 	Price       string `json:"price"`
+	UnitID      int64  `json:"unit_id"`
+	Num         int64  `json:"num"`
+	Den         int64  `json:"den"`
+	Unit        string `json:"unit"`
+	UnitPrice   string `json:"unit_price"`
 }
 
 // The products of an order that have not come, drafts of receipts included, at their price. What
@@ -1243,6 +1283,11 @@ func (q *Queries) OrderIsStillToCome(ctx context.Context, arg OrderIsStillToCome
 			&i.TrackSerial,
 			&i.Qty,
 			&i.Price,
+			&i.UnitID,
+			&i.Num,
+			&i.Den,
+			&i.Unit,
+			&i.UnitPrice,
 		); err != nil {
 			return nil, err
 		}
@@ -1255,10 +1300,11 @@ func (q *Queries) OrderIsStillToCome(ctx context.Context, arg OrderIsStillToCome
 }
 
 const orderLines = `-- name: OrderLines :many
-SELECT l.id, l.product_id, p.sku, p.name, u.code AS unit, l.qty::text AS qty, l.price::text AS price, COALESCE(l.tax_id, 0)::bigint AS tax_id, l.note,
-       COALESCE(l.tax_rate, 0)::text AS tax_rate, ROUND(l.qty * l.price, 2)::text AS net, ROUND(ROUND(l.qty * l.price, 2) * COALESCE(l.tax_rate, 0) / 100, 2)::text AS tax,
+SELECT l.id, l.product_id, p.sku, p.name, COALESCE(l.written_unit, u.code)::text AS unit, COALESCE(l.written_qty, l.qty)::text AS qty, COALESCE(l.written_price, l.price)::text AS price, COALESCE(l.tax_id, 0)::bigint AS tax_id, l.note,
+       COALESCE(l.tax_rate, 0)::text AS tax_rate, ROUND(x.value, 2)::text AS net, ROUND(ROUND(x.value, 2) * COALESCE(l.tax_rate, 0) / 100, 2)::text AS tax, u.code AS base_unit, l.qty::text AS base_qty, COALESCE(l.written_unit_id, 0)::bigint AS unit_id,
        COALESCE(f.received_qty, 0)::text AS received, COALESCE(f.billed_qty, 0)::text AS billed
 FROM po_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id LEFT JOIN po_matching_facts f ON f.po_id = $1 AND f.po_line_id = l.id
+CROSS JOIN LATERAL (SELECT COALESCE(l.written_qty * l.written_price, l.qty * l.price) AS value) x
 WHERE l.po_id = $1 ORDER BY l.id
 `
 
@@ -1275,6 +1321,9 @@ type OrderLinesRow struct {
 	TaxRate   string `json:"tax_rate"`
 	Net       string `json:"net"`
 	Tax       string `json:"tax"`
+	BaseUnit  string `json:"base_unit"`
+	BaseQty   string `json:"base_qty"`
+	UnitID    int64  `json:"unit_id"`
 	Received  string `json:"received"`
 	Billed    string `json:"billed"`
 }
@@ -1301,6 +1350,9 @@ func (q *Queries) OrderLines(ctx context.Context, poID int64) ([]OrderLinesRow, 
 			&i.TaxRate,
 			&i.Net,
 			&i.Tax,
+			&i.BaseUnit,
+			&i.BaseQty,
+			&i.UnitID,
 			&i.Received,
 			&i.Billed,
 		); err != nil {
@@ -1446,6 +1498,47 @@ func (q *Queries) ProductsToReorder(ctx context.Context, companyID int64) ([]Pro
 	return items, nil
 }
 
+const receivedParts = `-- name: ReceivedParts :many
+SELECT l.product_id, (l.qty - COALESCE(b.qty, 0))::text AS qty, COALESCE((CASE WHEN NOT l.value_typed THEN l.value - COALESCE(b.value, 0) END)::text, '')::text AS value
+FROM grns g JOIN grn_lines l ON l.grn_id = g.id
+LEFT JOIN LATERAL (SELECT SUM(x.quantity_returned) AS qty, SUM(x.value) AS value FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id WHERE x.grn_line_id = l.id AND h.status = 'CONFIRMED') b ON TRUE
+WHERE g.po_id = $1::bigint AND g.company_id IS NOT DISTINCT FROM $2::bigint AND g.id <> $3 AND g.status IN ('DRAFT', 'POSTED') ORDER BY l.id
+`
+
+type ReceivedPartsParams struct {
+	PoID      int64       `json:"po_id"`
+	CompanyID pgtype.Int8 `json:"company_id"`
+	Besides   int64       `json:"besides"`
+}
+
+type ReceivedPartsRow struct {
+	ProductID int64  `json:"product_id"`
+	Qty       string `json:"qty"`
+	Value     string `json:"value"`
+}
+
+// What an order has received besides one receipt, drafts included, less what went back. Without a value where the cost was
+// typed or the receipt has none: the caller knows what such a part costs in the order.
+func (q *Queries) ReceivedParts(ctx context.Context, arg ReceivedPartsParams) ([]ReceivedPartsRow, error) {
+	rows, err := q.db.Query(ctx, receivedParts, arg.PoID, arg.CompanyID, arg.Besides)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReceivedPartsRow
+	for rows.Next() {
+		var i ReceivedPartsRow
+		if err := rows.Scan(&i.ProductID, &i.Qty, &i.Value); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const returnToSupplier = `-- name: ReturnToSupplier :one
 SELECT h.id, h.number, h.return_date, h.status::text AS status, h.reason, COALESCE(h.notes, '')::text AS notes, h.grn_id, g.number AS receipt, s.name AS supplier, w.name AS warehouse,
     COALESCE(NULLIF(c.name, ''), c.email)::text AS author, COALESCE(NULLIF(k.name, ''), k.email, '')::text AS confirmer, h.confirmed_at
@@ -1494,6 +1587,40 @@ func (q *Queries) ReturnToSupplier(ctx context.Context, arg ReturnToSupplierPara
 		&i.ConfirmedAt,
 	)
 	return i, err
+}
+
+const returnValues = `-- name: ReturnValues :many
+SELECT x.id, (ROUND((o.value + x.value) * COALESCE(g.fx_rate, 1), 2) - ROUND(o.value * COALESCE(g.fx_rate, 1), 2))::text AS value
+FROM goods_return_grn_lines x JOIN grn_lines l ON l.id = x.grn_line_id JOIN grns g ON g.id = l.grn_id
+CROSS JOIN LATERAL (SELECT COALESCE(SUM(y.value), 0) AS value FROM goods_return_grn_lines y JOIN goods_return_grns h ON h.id = y.goods_return_grn_id
+    WHERE y.grn_line_id = x.grn_line_id AND (h.status = 'CONFIRMED' AND h.id <> x.goods_return_grn_id OR h.id = x.goods_return_grn_id AND y.id < x.id)) o
+WHERE x.goods_return_grn_id = $1 AND x.value IS NOT NULL ORDER BY x.id
+`
+
+type ReturnValuesRow struct {
+	ID    int64  `json:"id"`
+	Value string `json:"value"`
+}
+
+// Each return has what all confirmed returns of the line come to, less what they came to without it.
+func (q *Queries) ReturnValues(ctx context.Context, goodsReturnGrnID int64) ([]ReturnValuesRow, error) {
+	rows, err := q.db.Query(ctx, returnValues, goodsReturnGrnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReturnValuesRow
+	for rows.Next() {
+		var i ReturnValuesRow
+		if err := rows.Scan(&i.ID, &i.Value); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const returnsToSuppliers = `-- name: ReturnsToSuppliers :many
@@ -1630,9 +1757,9 @@ func (q *Queries) UpdateDraftPO(ctx context.Context, arg UpdateDraftPOParams) (i
 const updatePOLine = `-- name: UpdatePOLine :exec
 WITH asked AS (
     UPDATE po_contract_variances v SET approval_status = 'PENDING', approved_by = NULL, approved_at = NULL, updated_at = NOW()
-    FROM po_lines was WHERE was.id = $5 AND v.po_line_id = was.id AND v.company_id = $6::bigint AND v.approval_status = 'APPROVED' AND (was.price <> $2 OR $7::boolean)
+    FROM po_lines was WHERE was.id = $5 AND v.po_line_id = was.id AND v.company_id = $6::bigint AND v.approval_status = 'APPROVED' AND (COALESCE(was.written_price, was.price) <> $7 OR COALESCE(was.written_unit_id, 0) <> $8::bigint OR $9::boolean)
 )
-UPDATE po_lines l SET qty = $1, price = $2, tax_id = $3, note = $4 WHERE l.id = $5
+UPDATE po_lines l SET qty = $1, price = $2, tax_id = $3, note = $4, written_unit_id = NULL, written_unit = NULL, written_num = NULL, written_den = NULL, written_qty = NULL, written_price = NULL WHERE l.id = $5
 `
 
 type UpdatePOLineParams struct {
@@ -1642,10 +1769,13 @@ type UpdatePOLineParams struct {
 	Note            string         `json:"note"`
 	ID              int64          `json:"id"`
 	CompanyID       int64          `json:"company_id"`
+	Each            pgtype.Numeric `json:"each"`
+	UnitID          int64          `json:"unit_id"`
 	CurrencyChanged bool           `json:"currency_changed"`
 }
 
-// What somebody accepted as different from a contract was accepted at the price of that time.
+// What somebody accepted as different from a contract was accepted at the price of that time, for the unit of the line.
+// The caller writes the further unit of the line, if it has one, after this.
 func (q *Queries) UpdatePOLine(ctx context.Context, arg UpdatePOLineParams) error {
 	_, err := q.db.Exec(ctx, updatePOLine,
 		arg.Qty,
@@ -1654,7 +1784,21 @@ func (q *Queries) UpdatePOLine(ctx context.Context, arg UpdatePOLineParams) erro
 		arg.Note,
 		arg.ID,
 		arg.CompanyID,
+		arg.Each,
+		arg.UnitID,
 		arg.CurrencyChanged,
 	)
+	return err
+}
+
+const valueReturnedPart = `-- name: ValueReturnedPart :exec
+UPDATE goods_return_grn_lines x SET value = CASE WHEN o.qty + x.quantity_returned = l.qty THEN l.value - o.value ELSE ROUND(l.value * x.quantity_returned / l.qty, 2) END
+FROM grn_lines l CROSS JOIN LATERAL (SELECT COALESCE(SUM(y.quantity_returned), 0) AS qty, COALESCE(SUM(y.value), 0) AS value FROM goods_return_grn_lines y JOIN goods_return_grns h ON h.id = y.goods_return_grn_id WHERE y.grn_line_id = l.id AND y.id <> $1 AND h.status <> 'CANCELLED') o
+WHERE x.id = $1 AND l.id = x.grn_line_id AND l.value IS NOT NULL
+`
+
+// The part of a line of a receipt that goes back has its part of the value, and the last part the rest of it.
+func (q *Queries) ValueReturnedPart(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, valueReturnedPart, id)
 	return err
 }

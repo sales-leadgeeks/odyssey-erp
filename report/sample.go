@@ -243,7 +243,7 @@ type Receipt struct {
 }
 
 // ReceiptLine is an item of a goods receipt.
-type ReceiptLine struct{ Product, Quantity, UnitCost string }
+type ReceiptLine struct{ Product, Quantity, Unit, UnitCost string }
 
 // midnight is the moment at which a day begins here; a day alone is midnight in UTC.
 func midnight(day time.Time) time.Time {

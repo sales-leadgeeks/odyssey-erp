@@ -15,5 +15,10 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/{id}/edit", h.EditForm)
 		r.Post("/{id}/edit", h.Update)
 		r.Post("/{id}/delete", h.Delete)
+		if h.pool != nil {
+			r.Post("/{id}/units", h.changeUnits("Satuan ditambahkan / The unit was added", addUnit))
+			r.Post("/{id}/units/{unit}", h.changeUnits("Perubahan disimpan / The change was saved", saveUnit))
+			r.Post("/{id}/units/{unit}/remove", h.changeUnits("Satuan dihapus / The unit was removed", removeUnit))
+		}
 	})
 }

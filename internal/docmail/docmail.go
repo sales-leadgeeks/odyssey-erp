@@ -73,12 +73,12 @@ var sources = map[jobs.DocumentKind]source{
 			o.created_at::date, o.expected_date,
 			ROUND(t.subtotal,2)::text, ROUND(t.tax,2)::text, ROUND(t.subtotal+t.tax,2)::text, '', o.note
 			FROM pos o JOIN suppliers s ON s.id=o.supplier_id JOIN companies co ON co.id=o.company_id
-			CROSS JOIN LATERAL (SELECT COALESCE(SUM(l.qty*l.price),0) AS subtotal, COALESCE(SUM(l.qty*l.price*COALESCE(l.tax_rate,0)/100),0) AS tax
+			CROSS JOIN LATERAL (SELECT COALESCE(SUM(COALESCE(l.written_qty*l.written_price,l.qty*l.price)),0) AS subtotal, COALESCE(SUM(COALESCE(l.written_qty*l.written_price,l.qty*l.price)*COALESCE(l.tax_rate,0)/100),0) AS tax
 				FROM po_lines l WHERE l.po_id=o.id) t
 			WHERE o.id=$1 AND o.company_id=$2 AND (s.company_id=o.company_id OR s.company_id IS NULL)
 			AND NOT EXISTS (SELECT 1 FROM po_lines l JOIN products p ON p.id=l.product_id WHERE l.po_id=o.id AND p.company_id<>o.company_id)`,
-		lines: `SELECT CONCAT_WS(' — ', p.name, NULLIF(TRIM(l.note),'')), TRIM_SCALE(l.qty)::text, ROUND(l.price,2)::text, ROUND(l.qty*l.price*COALESCE(l.tax_rate,0)/100,2)::text, ROUND(l.qty*l.price*(1+COALESCE(l.tax_rate,0)/100),2)::text
-			FROM po_lines l JOIN products p ON p.id=l.product_id WHERE l.po_id=$1 ORDER BY l.id`,
+		lines: `SELECT CONCAT_WS(' — ', p.name, NULLIF(TRIM(l.note),'')), TRIM_SCALE(COALESCE(l.written_qty,l.qty))::text || CASE WHEN COUNT(l.written_unit_id) OVER () > 0 THEN ' ' || COALESCE(l.written_unit,u.code) ELSE '' END, ROUND(COALESCE(l.written_price,l.price),2)::text, ROUND(COALESCE(l.written_qty*l.written_price,l.qty*l.price)*COALESCE(l.tax_rate,0)/100,2)::text, ROUND(COALESCE(l.written_qty*l.written_price,l.qty*l.price)*(1+COALESCE(l.tax_rate,0)/100),2)::text
+			FROM po_lines l JOIN products p ON p.id=l.product_id JOIN units u ON u.id=p.unit_id WHERE l.po_id=$1 ORDER BY l.id`,
 	},
 	// The supplier fills in the prices.
 	jobs.DocumentQuotationRequest: {
@@ -87,7 +87,7 @@ var sources = map[jobs.DocumentKind]source{
 			(r.issued_at AT TIME ZONE 'Asia/Jakarta')::date, (r.response_due_at AT TIME ZONE 'Asia/Jakarta')::date, '', '', '', '', r.commercial_terms
 			FROM rfq_suppliers a JOIN rfqs r ON r.id=a.rfq_id JOIN suppliers s ON s.id=a.supplier_id JOIN companies co ON co.id=r.company_id
 			WHERE a.id=$1 AND r.company_id=$2 AND (s.company_id=r.company_id OR s.company_id IS NULL)`,
-		lines: `SELECT CONCAT_WS(' — ', p.name, NULLIF(TRIM(l.note),'')), TRIM_SCALE(l.quantity)::text || ' ' || u.code, '', '', ''
+		lines: `SELECT CONCAT_WS(' — ', p.name, NULLIF(TRIM(l.note),'')), TRIM_SCALE(COALESCE(l.written_qty,l.quantity))::text || ' ' || COALESCE(l.written_unit,u.code), '', '', ''
 			FROM rfq_lines l JOIN products p ON p.id=l.product_id JOIN units u ON u.id=p.unit_id WHERE l.rfq_id=(SELECT rfq_id FROM rfq_suppliers WHERE id=$1) ORDER BY l.line_order, l.id`,
 	},
 }

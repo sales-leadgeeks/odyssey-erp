@@ -65,7 +65,7 @@ func nilIfZero(id int64) any {
 }
 
 func (r *SQLRepository) CreateBarcode(ctx context.Context, companyID int64, barcode string, productID, binID int64) error {
-	result, err := r.db.Exec(ctx, `INSERT INTO wms_barcode_aliases(company_id,barcode,product_id,bin_id) SELECT $1,$2,CASE WHEN $3::bigint IS NULL THEN NULL ELSE p.id END,CASE WHEN $4::bigint IS NULL THEN NULL ELSE b.id END FROM (SELECT 1) x LEFT JOIN products p ON p.id=$3 AND COALESCE(p.company_id,$1)=$1 LEFT JOIN wms_bins b ON b.id=$4 AND b.company_id=$1 WHERE ($3::bigint IS NULL OR p.id IS NOT NULL) AND ($4::bigint IS NULL OR b.id IS NOT NULL) ON CONFLICT (company_id,barcode) DO UPDATE SET product_id=EXCLUDED.product_id,bin_id=EXCLUDED.bin_id`, companyID, barcode, nilIfZero(productID), nilIfZero(binID))
+	result, err := r.db.Exec(ctx, `INSERT INTO wms_barcode_aliases(company_id,barcode,product_id,bin_id) SELECT $1,$2,CASE WHEN $3::bigint IS NULL THEN NULL ELSE p.id END,CASE WHEN $4::bigint IS NULL THEN NULL ELSE b.id END FROM (SELECT 1) x LEFT JOIN products p ON p.id=$3 AND COALESCE(p.company_id,$1)=$1 LEFT JOIN wms_bins b ON b.id=$4 AND b.company_id=$1 WHERE ($3::bigint IS NULL OR p.id IS NOT NULL) AND ($4::bigint IS NULL OR b.id IS NOT NULL) ON CONFLICT (company_id,barcode) DO UPDATE SET product_id=EXCLUDED.product_id,bin_id=EXCLUDED.bin_id,product_unit_id=NULL`, companyID, barcode, nilIfZero(productID), nilIfZero(binID))
 	if err != nil {
 		return err
 	}
@@ -203,9 +203,11 @@ const wanted = `SELECT product_id,SUM(quantity_to_deliver) AS quantity,MIN(line_
 
 func (r *SQLRepository) ResolveBarcode(ctx context.Context, companyID int64, barcode string) (BarcodeTarget, error) {
 	var target BarcodeTarget
-	err := r.db.QueryRow(ctx, `SELECT product_id, bin_id FROM (
-			SELECT 1 AS rank, COALESCE(product_id,0) AS product_id, COALESCE(bin_id,0) AS bin_id FROM wms_barcode_aliases WHERE company_id=$1 AND barcode=$2
-			UNION ALL SELECT 2, id, 0 FROM products WHERE UPPER(sku)=UPPER($2) AND COALESCE(company_id,$1)=$1) found ORDER BY rank, product_id LIMIT 1`, companyID, barcode).Scan(&target.ProductID, &target.BinID)
+	err := r.db.QueryRow(ctx, `SELECT product_id, bin_id, unit_id, unit, num, den, base FROM (
+			SELECT 1 AS rank, COALESCE(a.product_id,0) AS product_id, COALESCE(a.bin_id,0) AS bin_id, COALESCE(x.id,0) AS unit_id, COALESCE(u.code,'') AS unit, COALESCE(x.num,1) AS num, COALESCE(x.den,1) AS den, COALESCE(b.code,'') AS base
+			FROM wms_barcode_aliases a LEFT JOIN product_units x ON x.id=a.product_unit_id LEFT JOIN units u ON u.id=x.unit_id LEFT JOIN products p ON p.id=a.product_id LEFT JOIN units b ON b.id=p.unit_id WHERE a.company_id=$1 AND a.barcode=$2
+			UNION ALL SELECT 2, id, 0, 0, '', 1, 1, '' FROM products WHERE UPPER(sku)=UPPER($2) AND COALESCE(company_id,$1)=$1) found ORDER BY rank, product_id LIMIT 1`, companyID, barcode).
+		Scan(&target.ProductID, &target.BinID, &target.Unit.ID, &target.Unit.Name, &target.Unit.Num, &target.Unit.Den, &target.Base)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return BarcodeTarget{}, ErrNotFound
 	}

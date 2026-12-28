@@ -1,6 +1,10 @@
 package ap
 
-import "time"
+import (
+	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
+)
 
 type APDebitNoteStatus string
 
@@ -49,7 +53,12 @@ type APDebitNoteLine struct {
 	TaxAmount            float64
 	Total                float64
 	CreatedAt            time.Time
+	Unit                 string // that the line is written in
+	Written              units.Written
 }
+
+// Credited are the quantity and the price that stand on the line.
+func (l APDebitNoteLine) Credited() units.Written { return l.Written.Or(l.Quantity, l.UnitPrice) }
 
 type APDebitNoteWithDetails struct {
 	APDebitNote
@@ -76,6 +85,7 @@ type CreateAPDebitNoteLineInput struct {
 	UnitPrice            float64
 	DiscountPct          float64
 	TaxPct               float64
+	Written              units.Written
 	value                amounts
 }
 

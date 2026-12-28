@@ -37,13 +37,13 @@
                     <table class="table">
                         <caption class="sr-only">Barang yang datang / Goods that came</caption>
                         <thead><tr><th scope="col">Produk / Product</th><th scope="col">Jumlah / Quantity</th>{{ if .Data.Costs }}<th scope="col"><span>Biaya satuan / Unit cost</span> (<span>{{ $order.Currency }}</span>)</th>{{ end }}<th scope="col">Lot</th><th scope="col">Kedaluwarsa / Expires</th><th scope="col">Nomor seri / Serial numbers</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
-                        <tbody data-lines-body>{{ range .Data.Lines }}{{ if $costs }}{{ template "partials/forms/receipt_line.html" . }}{{ else }}{{ template "partials/forms/receipt_line_without_cost.html" . }}{{ end }}{{ end }}</tbody>
+                        <tbody data-lines-body>{{ range .Data.Lines }}{{ if $costs }}{{ template "partials/forms/receipt_line.html" (dict "Line" . "Units" $.Data.Units) }}{{ else }}{{ template "partials/forms/receipt_line_without_cost.html" (dict "Line" . "Units" $.Data.Units) }}{{ end }}{{ end }}</tbody>
                     </table>
                 </div>
-                <template data-line-template>{{ if $costs }}{{ template "partials/forms/receipt_line.html" .Data.Blank }}{{ else }}{{ template "partials/forms/receipt_line_without_cost.html" .Data.Blank }}{{ end }}</template>
+                <template data-line-template>{{ if $costs }}{{ template "partials/forms/receipt_line.html" (dict "Line" .Data.Blank "Units" $.Data.Units) }}{{ else }}{{ template "partials/forms/receipt_line_without_cost.html" (dict "Line" .Data.Blank "Units" $.Data.Units) }}{{ end }}</template>
                 <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah baris / Add a line</button>
             </div>
-            {{ template "partials/forms/product_choices.html" .Data.Products }}
+            {{ template "partials/forms/product_choices.html" .Data.Products }}{{ template "partials/forms/unit_choices.html" .Data.Units }}
             {{ if .Data.Receives }}<button type="submit" class="btn btn--primary mt-6">Simpan / Save</button>{{ else }}<p class="alert alert--info mt-6">Mencatat penerimaan memerlukan hak <code>{{ .Data.Right }}</code>. / Recording a receipt takes the right <code>{{ .Data.Right }}</code>.</p>{{ end }}
         </form>
         {{ else if not .Data.Orders }}<p class="card p-4">Tidak ada pesanan yang disetujui dan belum selesai / There is no approved order that is still open</p>{{ end }}
