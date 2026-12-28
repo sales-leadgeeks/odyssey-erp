@@ -73,7 +73,7 @@ var lists = []list{
 		query: `SELECT g.number,(g.received_at AT TIME ZONE 'Asia/Jakarta')::date,COALESCE(w.name,''),g.status,''
 			FROM grns g JOIN suppliers s ON s.id=g.supplier_id AND s.company_id=$1 LEFT JOIN warehouses w ON w.id=g.warehouse_id WHERE g.supplier_id=$2 AND g.status='POSTED' ORDER BY g.id DESC LIMIT 200`},
 	{Kind: "SUPPLIER", Name: "supplier-invoices", Title: "Tagihan Anda / Your invoices", Columns: []column{{"Nomor kami / Our number", "text"}, {"Nomor Anda / Your number", "text"}, columnDue, columnState, columnAmount},
-		query: `SELECT i.number,COALESCE(i.supplier_document_number,''),(i.due_at AT TIME ZONE 'Asia/Jakarta')::date,i.status,i.total::float8,i.currency::text
+		query: `SELECT i.number,COALESCE(i.supplier_document_number,''),i.due_at,i.status,i.total::float8,i.currency::text
 			FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id AND s.company_id=$1 WHERE i.supplier_id=$2 AND (i.status::text IN ('POSTED','PAID') OR i.status::text='VOID' AND i.posted_at IS NOT NULL) ORDER BY i.id DESC LIMIT 200`},
 	{Kind: "SUPPLIER", Name: "debit-notes", Title: "Nota debit / Debit notes", Columns: []column{columnNumber, columnDate, columnState, columnAmount},
 		query: `SELECT n.number,(COALESCE(n.posted_at,n.created_at) AT TIME ZONE 'Asia/Jakarta')::date,n.status::text,n.total::float8,n.currency::text
