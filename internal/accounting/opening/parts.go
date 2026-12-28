@@ -69,9 +69,14 @@ const (
 		FROM JSONB_TO_RECORDSET($3::jsonb) AS x(line int,party text,number text,issued text,due text,currency text,rate text,amount text,books text) JOIN companies m ON m.id=$1::bigint`
 	valued = `, v AS (SELECT r.*,CASE WHEN r.currency=r.base THEN 1 WHEN r.given_rate>0 THEN r.given_rate WHEN r.given_books>0 AND r.amount>0 THEN ROUND(r.given_books/r.amount,10) END AS worth,
 		CASE WHEN r.currency=r.base THEN r.amount WHEN r.given_books>0 THEN r.given_books WHEN r.given_rate>0 THEN ROUND(r.amount*r.given_rate,2) END AS booked FROM r) `
-	receivableRows = `r AS (SELECT c.id AS party_id,` + invoiceRows + ` LEFT JOIN customers c ON c.company_id=m.id AND c.code=x.party)` + valued
-	payableRows    = `r AS (SELECT s.id AS party_id,` + invoiceRows + ` LEFT JOIN LATERAL (SELECT s.id FROM suppliers s WHERE s.code=x.party AND (s.company_id=m.id OR s.company_id IS NULL) ORDER BY s.company_id NULLS LAST LIMIT 1) s ON TRUE)` + valued
-	stockRows      = `r AS (SELECT x.line,x.warehouse,x.product,x.lot,NULLIF(x.expiry,'')::date AS expiry,s.serials,COALESCE(NULLIF(x.quantity,''),'0')::numeric AS quantity,NULLIF(x.value,'')::numeric AS given_value,NULLIF(x.cost,'')::numeric AS given_cost,$2::date AS day,
+	advanceRows = `x.line,x.party,x.number,x.rate,x.books,NULLIF(x.paid,'')::date AS paid,COALESCE(NULLIF(UPPER(x.currency),''),m.base_currency::text) AS currency,m.base_currency::text AS base,
+		COALESCE(NULLIF(x.amount,''),'0')::numeric AS amount,NULLIF(x.rate,'')::numeric AS given_rate,NULLIF(x.books,'')::numeric AS given_books,$2::date AS day
+		FROM JSONB_TO_RECORDSET($3::jsonb) AS x(line int,party text,number text,paid text,currency text,rate text,amount text,books text) JOIN companies m ON m.id=$1::bigint`
+	customersAdvanceRows = `r AS (SELECT c.id AS party_id,` + advanceRows + ` LEFT JOIN customers c ON c.company_id=m.id AND c.code=x.party)` + valued
+	suppliersAdvanceRows = `r AS (SELECT s.id AS party_id,` + advanceRows + ` LEFT JOIN LATERAL (SELECT s.id FROM suppliers s WHERE s.code=x.party AND (s.company_id=m.id OR s.company_id IS NULL) ORDER BY s.company_id NULLS LAST LIMIT 1) s ON TRUE)` + valued
+	receivableRows       = `r AS (SELECT c.id AS party_id,` + invoiceRows + ` LEFT JOIN customers c ON c.company_id=m.id AND c.code=x.party)` + valued
+	payableRows          = `r AS (SELECT s.id AS party_id,` + invoiceRows + ` LEFT JOIN LATERAL (SELECT s.id FROM suppliers s WHERE s.code=x.party AND (s.company_id=m.id OR s.company_id IS NULL) ORDER BY s.company_id NULLS LAST LIMIT 1) s ON TRUE)` + valued
+	stockRows            = `r AS (SELECT x.line,x.warehouse,x.product,x.lot,NULLIF(x.expiry,'')::date AS expiry,s.serials,COALESCE(NULLIF(x.quantity,''),'0')::numeric AS quantity,NULLIF(x.value,'')::numeric AS given_value,NULLIF(x.cost,'')::numeric AS given_cost,$2::date AS day,
 			w.id AS warehouse_id,p.id AS product_id,p.track_batch,p.track_serial,COALESCE(NULLIF(x.value,'')::numeric,ROUND(NULLIF(x.quantity,'')::numeric*NULLIF(x.cost,'')::numeric,2)) AS value
 		FROM JSONB_TO_RECORDSET($3::jsonb) AS x(line int,warehouse text,product text,lot text,expiry text,serials text,quantity text,value text,cost text)
 		CROSS JOIN LATERAL (SELECT COALESCE(ARRAY_AGG(BTRIM(n) ORDER BY o),'{}') AS serials FROM REGEXP_SPLIT_TO_TABLE(x.serials,'[\n,;]') WITH ORDINALITY t(n,o) WHERE BTRIM(n)<>'') s
@@ -87,11 +92,16 @@ const (
 		LEFT JOIN LATERAL (SELECT t.id FROM hr_leave_types t WHERE t.code=x.type AND t.is_active AND (t.company_id=$1::bigint OR t.company_id IS NULL) ORDER BY t.company_id NULLS LAST LIMIT 1) t ON TRUE) `
 
 	whatIsWrong = `r.line,ARRAY_REMOVE(ARRAY[`
-	moneyOf     = `CASE WHEN r.amount<=0 THEN 'Jumlah harus lebih dari nol; kelebihan bayar dan uang muka tetap di neraca saldo / The amount has to be more than zero; credit balances and advances stay in the trial balance' END,
+	moneyOf     = `CASE WHEN r.amount<=0 THEN 'Jumlah harus lebih dari nol; kelebihan bayar tetap di neraca saldo, dan uang muka ada di bagian sendiri / The amount has to be more than zero; credit balances stay in the trial balance, and advances have a part of their own' END,
 		CASE WHEN r.issued IS NULL THEN 'Tanggal faktur wajib diisi / The date of the invoice is needed' WHEN r.issued>r.day THEN 'Tanggal faktur sesudah hari saldo awal / The invoice is dated after the opening day' END,
 		CASE WHEN r.due<r.issued THEN 'Jatuh tempo sebelum tanggal faktur / It is due before its date' END,
 		CASE WHEN r.currency=r.base AND (COALESCE(r.given_rate,1)<>1 OR COALESCE(r.given_books,r.amount)<>r.amount) THEN 'Faktur dalam mata uang perusahaan tidak punya kurs / An invoice in the currency of the company has no rate' END,
-		CASE WHEN r.currency<>r.base AND r.worth IS NULL THEN 'Isi kurs atau nilai di pembukuan lama / Give the rate, or the amount in the old books' END,
+		` + worthOf
+	advanceOf = `CASE WHEN r.amount<=0 THEN 'Jumlah harus lebih dari nol / The amount has to be more than zero' END,
+		CASE WHEN r.paid IS NULL THEN 'Tanggal pembayaran wajib diisi / The day of the payment is needed' WHEN r.paid>r.day THEN 'Dibayar sesudah hari saldo awal / It was paid after the opening day' END,
+		CASE WHEN r.currency=r.base AND (COALESCE(r.given_rate,1)<>1 OR COALESCE(r.given_books,r.amount)<>r.amount) THEN 'Uang muka dalam mata uang perusahaan tidak punya kurs / An advance in the currency of the company has no rate' END,
+		` + worthOf
+	worthOf = `CASE WHEN r.currency<>r.base AND r.worth IS NULL THEN 'Isi kurs atau nilai di pembukuan lama / Give the rate, or the amount in the old books' END,
 		CASE WHEN r.currency<>r.base AND r.given_rate>0 AND r.given_books>0 AND ROUND(r.amount*r.given_rate,2)<>r.given_books THEN 'Kurs dan nilai di pembukuan tidak cocok; isi salah satu / The rate and the amount in the books do not agree; give one of them' END,
 		CASE WHEN r.booked<=0 OR r.worth<=0 THEN 'Nilainya nol dalam mata uang perusahaan / It is worth nothing in the currency of the company' WHEN r.booked>=1000000000000 OR r.worth>=10000000000 THEN 'Nilainya terlalu besar dalam mata uang perusahaan; satu jurnal menampung sampai 999.999.999.999,99 / It is worth too much in the currency of the company; an entry holds up to 999,999,999,999.99' END],NULL)
 		FROM v r ORDER BY r.line`
@@ -148,6 +158,24 @@ var parts = []Part{
 			` + moneyOf,
 		insert: `WITH ` + payableRows + `INSERT INTO opening_invoices(opening_id,company_id,side,supplier_id,number,issued_on,due_on,currency,rate,amount,base_amount) SELECT $4,$1::bigint,'ap',r.party_id,r.number,r.issued,r.due,r.currency,r.worth,r.amount,r.booked FROM v r ORDER BY r.line`,
 		list:   `SELECT o.id,s.name,` + invoiceList + `'party',s.code)::text FROM opening_invoices o JOIN suppliers s ON s.id=o.supplier_id WHERE o.company_id=$1 AND o.opening_id=$2 AND o.side='ap' ORDER BY o.id`},
+	{Key: "customer_advances", Name: "Uang muka pelanggan / Advances of customers",
+		Note:    "Yang sudah dibayar pelanggan dan belum dipakai untuk faktur, tanpa PPN. / What customers have paid and no invoice has used, without VAT.",
+		Columns: advanceColumns("Kode pelanggan", "Customer code", "PT-MAJU", "UM-2025-004"),
+		keys:    []string{"number"},
+		check: `WITH ` + customersAdvanceRows + `SELECT ` + whatIsWrong + `CASE WHEN r.party_id IS NULL THEN 'Pelanggan "'||r.party||'" tidak ada / There is no customer "'||r.party||'"' END,
+			CASE WHEN EXISTS (SELECT 1 FROM ar_payments p WHERE p.company_id=$1::bigint AND p.number=r.number) THEN 'Pembayaran "'||r.number||'" sudah ada / There is a payment "'||r.number||'" already' END,
+			` + advanceOf,
+		insert: `WITH ` + customersAdvanceRows + `INSERT INTO opening_advances(opening_id,company_id,side,customer_id,number,paid_on,currency,rate,amount,base_amount) SELECT $4,$1::bigint,'ar',r.party_id,r.number,r.paid,r.currency,r.worth,r.amount,r.booked FROM v r ORDER BY r.line`,
+		list:   `SELECT o.id,c.name,` + advanceList + `'party',c.code)::text FROM opening_advances o JOIN customers c ON c.id=o.customer_id AND c.company_id=o.company_id WHERE o.company_id=$1 AND o.opening_id=$2 AND o.side='ar' ORDER BY o.id`},
+	{Key: "supplier_advances", Name: "Uang muka kepada pemasok / Advances to suppliers",
+		Note:    "Yang sudah dibayar kepada pemasok dan belum dipakai untuk tagihan, tanpa PPN. / What suppliers have got and no invoice has used, without VAT.",
+		Columns: advanceColumns("Kode pemasok", "Supplier code", "SUP-01", "UMP-2025-011"),
+		keys:    []string{"number"},
+		check: `WITH ` + suppliersAdvanceRows + `SELECT ` + whatIsWrong + `CASE WHEN r.party_id IS NULL THEN 'Pemasok "'||r.party||'" tidak ada / There is no supplier "'||r.party||'"' END,
+			CASE WHEN EXISTS (SELECT 1 FROM ap_payments p WHERE p.company_id=$1::bigint AND p.number=r.number) THEN 'Pembayaran "'||r.number||'" sudah ada / There is a payment "'||r.number||'" already' END,
+			` + advanceOf,
+		insert: `WITH ` + suppliersAdvanceRows + `INSERT INTO opening_advances(opening_id,company_id,side,supplier_id,number,paid_on,currency,rate,amount,base_amount) SELECT $4,$1::bigint,'ap',r.party_id,r.number,r.paid,r.currency,r.worth,r.amount,r.booked FROM v r ORDER BY r.line`,
+		list:   `SELECT o.id,s.name,` + advanceList + `'party',s.code)::text FROM opening_advances o JOIN suppliers s ON s.id=o.supplier_id WHERE o.company_id=$1 AND o.opening_id=$2 AND o.side='ap' ORDER BY o.id`},
 	{Key: "stock", Name: "Persediaan / Stock",
 		Note: "Per gudang, produk dan lot. Yang dibukukan adalah nilai baris. / By warehouse, product and lot. What is posted is the value of the row.",
 		Columns: []importfile.Column{
@@ -223,6 +251,20 @@ var parts = []Part{
 }
 
 const invoiceList = `JSONB_BUILD_OBJECT('number',o.number,'issued',o.issued_on::text,'due',o.due_on::text,'currency',o.currency,'rate','','amount',o.amount::text,'books',CASE WHEN o.currency=(SELECT m.base_currency FROM companies m WHERE m.id=o.company_id) THEN '' ELSE o.base_amount::text END,`
+
+const advanceList = `JSONB_BUILD_OBJECT('number',o.number,'paid',o.paid_on::text,'currency',o.currency,'rate','','amount',o.amount::text,'books',CASE WHEN o.currency=(SELECT m.base_currency FROM companies m WHERE m.id=o.company_id) THEN '' ELSE o.base_amount::text END,`
+
+func advanceColumns(indonesian, english, party, number string) []importfile.Column {
+	return []importfile.Column{
+		column("party", indonesian, english, importfile.Text, needed, such(party, "")),
+		column("number", "Nomor bukti", "Payment number", importfile.Text, needed, func(c *importfile.Column) { c.Longest = 100 }, such(number, "")),
+		column("paid", "Tanggal bayar", "Paid on", importfile.Date, needed, such("2025-12-03", "")),
+		column("currency", "Mata uang", "Currency", importfile.Text, such("", "Kosong = mata uang perusahaan / Empty = the currency of the company")),
+		column("rate", "Kurs", "Rate", importfile.Rate, digits(10), such("", "Kurs di pembukuan lama / That of the old books")),
+		column("amount", "Belum dipakai", "Not used yet", importfile.Money, needed, such("25000000", "")),
+		column("books", "Nilai di pembukuan", "Amount in the books", importfile.Money, such("", "Pengganti kurs / Instead of a rate")),
+	}
+}
 
 func invoiceColumns(indonesian, english, party, number string) []importfile.Column {
 	return []importfile.Column{
@@ -374,8 +416,12 @@ var clearing = map[string]string{
 	"receivables": `DELETE FROM opening_invoices WHERE company_id=$1 AND opening_id=$2 AND side='ar'`,
 	"payables":    `DELETE FROM opening_invoices WHERE company_id=$1 AND opening_id=$2 AND side='ap'`,
 	"stock":       `DELETE FROM opening_stock WHERE company_id=$1 AND opening_id=$2`,
-	"assets":      `DELETE FROM opening_assets WHERE company_id=$1 AND opening_id=$2`,
-	"leave":       `DELETE FROM opening_leave WHERE company_id=$1 AND opening_id=$2`,
+
+	"customer_advances": `DELETE FROM opening_advances WHERE company_id=$1 AND opening_id=$2 AND side='ar'`,
+	"supplier_advances": `DELETE FROM opening_advances WHERE company_id=$1 AND opening_id=$2 AND side='ap'`,
+
+	"assets": `DELETE FROM opening_assets WHERE company_id=$1 AND opening_id=$2`,
+	"leave":  `DELETE FROM opening_leave WHERE company_id=$1 AND opening_id=$2`,
 }
 
 var removing = map[string]string{
@@ -384,6 +430,10 @@ var removing = map[string]string{
 	"receivables": `DELETE FROM opening_invoices WHERE company_id=$1 AND opening_id=$2 AND side='ar' AND id=$3`,
 	"payables":    `DELETE FROM opening_invoices WHERE company_id=$1 AND opening_id=$2 AND side='ap' AND id=$3`,
 	"stock":       `DELETE FROM opening_stock WHERE company_id=$1 AND opening_id=$2 AND id=$3`,
-	"assets":      `DELETE FROM opening_assets WHERE company_id=$1 AND opening_id=$2 AND id=$3`,
-	"leave":       `DELETE FROM opening_leave WHERE company_id=$1 AND opening_id=$2 AND id=$3`,
+
+	"customer_advances": `DELETE FROM opening_advances WHERE company_id=$1 AND opening_id=$2 AND side='ar' AND id=$3`,
+	"supplier_advances": `DELETE FROM opening_advances WHERE company_id=$1 AND opening_id=$2 AND side='ap' AND id=$3`,
+
+	"assets": `DELETE FROM opening_assets WHERE company_id=$1 AND opening_id=$2 AND id=$3`,
+	"leave":  `DELETE FROM opening_leave WHERE company_id=$1 AND opening_id=$2 AND id=$3`,
 }
