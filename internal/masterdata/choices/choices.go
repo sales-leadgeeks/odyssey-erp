@@ -13,6 +13,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // Option is a record to choose from.
@@ -29,6 +30,98 @@ type Product struct {
 	Batch, Serial   bool   // whether each receipt names a lot, or every single piece
 	Inactive        bool   // still in older documents, and in no new one
 	Price           string // that it is sold for, in the currency of the company
+	Units           []ProductUnit
+}
+
+// ProductUnit is a further unit of a product.
+type ProductUnit struct {
+	units.Unit
+	Buys, Sells, Active bool
+}
+
+// Purpose is what a unit is chosen for.
+type Purpose int
+
+// Units are chosen to buy or to sell in.
+const (
+	Buying Purpose = iota
+	Selling
+)
+
+func (u ProductUnit) serves(purpose Purpose) bool {
+	return u.Active && (purpose == Buying && u.Buys || purpose == Selling && u.Sells)
+}
+
+// For are the units that a product can be bought or sold in, besides its base unit.
+func (p Product) For(purpose Purpose) (of []units.Unit) {
+	for _, u := range p.Units {
+		if u.serves(purpose) {
+			of = append(of, u.Unit)
+		}
+	}
+	return of
+}
+
+// BuyingUnits and SellingUnits are for pages.
+func (p Product) BuyingUnits() []units.Unit  { return p.For(Buying) }
+func (p Product) SellingUnits() []units.Unit { return p.For(Selling) }
+
+// InLine is Problem for an error that has a text for people.
+func InLine(i int, err error) error {
+	indonesian, english, _ := strings.Cut(shared.UserMessage(err), " / ")
+	return Problem(i, indonesian, english)
+}
+
+// UnitNames are those of the further units in which some of the products can be chosen, for a form that offers them. used
+// are those that its lines have already. Without any, the form need not ask.
+func UnitNames(products []Product, purpose Purpose, used ...string) []string {
+	var names []string
+	for _, product := range products {
+		for _, unit := range product.For(purpose) {
+			names = append(names, unit.Name)
+		}
+	}
+	for _, name := range used {
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// UnitNamed returns the unit that a text names, the base unit for none. before are the units that the document has
+// already: they stay, even if they were switched off.
+func (p Product) UnitNamed(text string, purpose Purpose, before ...int64) (units.Unit, error) {
+	text = strings.TrimSpace(text)
+	if text == "" || strings.EqualFold(text, p.Unit) {
+		return units.Unit{}, nil
+	}
+	for _, u := range p.Units {
+		if strings.EqualFold(text, u.Name) && (u.serves(purpose) || slices.Contains(before, u.ID)) {
+			return u.Unit, nil
+		}
+	}
+	names := []string{p.Unit}
+	for _, u := range p.For(purpose) {
+		names = append(names, u.Name)
+	}
+	of := strings.Join(names, ", ")
+	text = shared.CleanText(text, 40)
+	if purpose == Selling {
+		return units.Unit{}, shared.NewValidationError("", "Produk "+p.SKU+" dijual per "+of+", bukan "+text+" / Product "+p.SKU+" is sold by "+of+", not "+text)
+	}
+	return units.Unit{}, shared.NewValidationError("", "Produk "+p.SKU+" dibeli per "+of+", bukan "+text+" / Product "+p.SKU+" is bought by "+of+", not "+text)
+}
+
+// UnitOf returns a further unit by its id, and the base unit for one that the product does not have.
+func (p Product) UnitOf(id int64) units.Unit {
+	for _, u := range p.Units {
+		if u.ID == id && id != 0 {
+			return u.Unit
+		}
+	}
+	return units.Unit{}
 }
 
 // separator stands between the code and the name of a label.
@@ -57,7 +150,23 @@ func (s *Service) Products(ctx context.Context, companyID int64) ([]Product, err
 	for i, row := range rows {
 		products[i] = Product{ID: row.ID, SKU: row.Sku, Name: row.Name, Unit: row.Unit, TaxID: row.TaxID, Batch: row.TrackBatch, Serial: row.TrackSerial, Price: row.Price}
 	}
+	if err != nil {
+		return products, err
+	}
+	of, err := s.units(ctx, companyID, nil)
+	for i := range products {
+		products[i].Units = of[products[i].ID]
+	}
 	return products, err
+}
+
+func (s *Service) units(ctx context.Context, companyID int64, products []int64) (map[int64][]ProductUnit, error) {
+	rows, err := s.queries.UnitsOfProducts(ctx, sqlc.UnitsOfProductsParams{CompanyID: companyID, Products: append([]int64{}, products...)})
+	of := map[int64][]ProductUnit{}
+	for _, row := range rows {
+		of[row.ProductID] = append(of[row.ProductID], ProductUnit{units.Unit{ID: row.ID, Name: row.Name, Num: row.Num, Den: row.Den}, row.Buys, row.Sells, row.Active})
+	}
+	return of, err
 }
 
 // Find returns the products that texts name: by label, by code, or by id as "#12". Texts that
@@ -77,11 +186,21 @@ func (s *Service) Find(ctx context.Context, companyID int64, texts []string) (ma
 	if err != nil {
 		return nil, err
 	}
+	products := make([]int64, len(rows))
+	for i, row := range rows {
+		products[i] = row.ID
+	}
+	of := map[int64][]ProductUnit{}
+	if len(products) > 0 {
+		if of, err = s.units(ctx, companyID, products); err != nil {
+			return nil, err
+		}
+	}
 	found := map[string]Product{}
 	for _, text := range texts {
 		best := 0
 		for _, row := range rows {
-			product := Product{ID: row.ID, SKU: row.Sku, Name: row.Name, Unit: row.Unit, TaxID: row.TaxID, Batch: row.TrackBatch, Serial: row.TrackSerial, Inactive: !row.IsActive, Price: row.Price}
+			product := Product{ID: row.ID, SKU: row.Sku, Name: row.Name, Unit: row.Unit, TaxID: row.TaxID, Batch: row.TrackBatch, Serial: row.TrackSerial, Inactive: !row.IsActive, Price: row.Price, Units: of[row.ID]}
 			if fits := product.fits(text); fits > best {
 				best, found[text] = fits, product
 			}
@@ -211,6 +330,7 @@ func (s *Service) Taxes(ctx context.Context) ([]Tax, error) {
 type Price struct {
 	Amount string
 	TaxID  int64
+	For    units.Unit // the one that it was for
 }
 
 // LastPrices returns what a supplier took for products the last time, by product.
@@ -218,7 +338,7 @@ func (s *Service) LastPrices(ctx context.Context, companyID, supplierID int64, c
 	rows, err := s.queries.LastPurchasePrices(ctx, sqlc.LastPurchasePricesParams{CompanyID: companyID, SupplierID: supplierID, Currency: currency, Products: products})
 	prices := make(map[int64]Price, len(rows))
 	for _, row := range rows {
-		prices[row.ProductID] = Price{Amount: row.Price, TaxID: row.TaxID}
+		prices[row.ProductID] = Price{Amount: row.Price, TaxID: row.TaxID, For: units.Unit{ID: row.UnitID, Num: row.Num, Den: row.Den}}
 	}
 	return prices, err
 }
@@ -227,6 +347,7 @@ func (s *Service) LastPrices(ctx context.Context, companyID, supplierID int64, c
 // it was.
 type Line struct {
 	Product, Quantity, Price, TaxID, Note string
+	Unit                                  string // that the quantity is in, the base unit if it is left out
 	Lot, Expiry, Serials                  string
 }
 
@@ -241,7 +362,7 @@ func Lines(form map[string][]string, price string) []Line {
 	}
 	var lines []Line
 	for i := range max(len(form["product"]), len(form["product_id"])) {
-		line := Line{Product: at("product", i), Quantity: at("qty", i), Price: at(price, i), TaxID: at("tax_id", i), Note: at("line_note", i),
+		line := Line{Product: at("product", i), Quantity: at("qty", i), Unit: at("unit", i), Price: at(price, i), TaxID: at("tax_id", i), Note: at("line_note", i),
 			Lot: at("lot_number", i), Expiry: at("expiry_date", i), Serials: at("serial_numbers", i)}
 		if id := at("product_id", i); line.Product == "" && id != "" && id != "0" {
 			line.Product = "#" + id

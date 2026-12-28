@@ -71,8 +71,8 @@
                     <tbody>
                         {{ range $o.Lines }}
                         <tr><td><span>{{ .Name }}</span><br><small class="text-muted">{{ .Sku }}</small>{{ with .Note }}<br><small>{{ . }}</small>{{ end }}{{ $term := index $contracts.Lines .ID }}{{ if $term.Number }}<br><small class="text-muted"><span>Kontrak / Contract</span> {{ if $.Data.SeesContracts }}<a href="/procurement/contracts/{{ $term.ContractID }}" data-verbatim>{{ $term.Number }}</a>{{ else }}<span data-verbatim>{{ $term.Number }}</span>{{ end }}: {{ $term.Currency }} {{ formatQuantity $term.Price }}, <span>{{ $term.Days }} hari / {{ $term.Days }} days</span></small>{{ end }}</td>
-                            <td class="numeric-right">{{ formatQuantity .Qty }} <span>{{ .Unit }}</span></td><td class="numeric-right">{{ formatQuantity .Price }}</td><td class="numeric-right">{{ formatQuantity .TaxRate }}</td>
-                            <td class="numeric-right">{{ if $o.Service }}—{{ else }}{{ formatQuantity .Received }}{{ end }}</td><td class="numeric-right">{{ formatQuantity .Billed }}</td><td class="numeric-right">{{ formatDecimal .Net }}</td></tr>
+                            <td class="numeric-right">{{ formatQuantity .Qty }} <span>{{ .Unit }}</span>{{ if .UnitID }}<br><small class="text-muted">= <span>{{ formatQuantity .BaseQty }}</span> <span data-verbatim>{{ .BaseUnit }}</span></small>{{ end }}</td><td class="numeric-right">{{ formatQuantity .Price }}</td><td class="numeric-right">{{ formatQuantity .TaxRate }}</td>
+                            <td class="numeric-right">{{ if $o.Service }}—{{ else }}{{ formatQuantity .Received }}{{ if .UnitID }} <span data-verbatim>{{ .BaseUnit }}</span>{{ end }}{{ end }}</td><td class="numeric-right">{{ formatQuantity .Billed }}{{ if .UnitID }} <span data-verbatim>{{ .BaseUnit }}</span>{{ end }}</td><td class="numeric-right">{{ formatDecimal .Net }}</td></tr>
                         {{ end }}
                     </tbody>
                     <tfoot>

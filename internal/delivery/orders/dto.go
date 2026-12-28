@@ -1,6 +1,10 @@
 package orders
 
-import "time"
+import (
+	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
+)
 
 // CreateRequest represents request to create a delivery order.
 type CreateRequest struct {
@@ -17,11 +21,12 @@ type CreateRequest struct {
 
 // CreateLineReq represents a line item in create request.
 type CreateLineReq struct {
-	SalesOrderLineID  int64   `json:"sales_order_line_id" validate:"required,gt=0"`
-	ProductID         int64   `json:"product_id" validate:"required,gt=0"`
-	QuantityToDeliver float64 `json:"quantity_to_deliver" validate:"required,gt=0"`
-	Notes             *string `json:"notes,omitempty"`
-	LineOrder         int     `json:"line_order" validate:"gte=0"`
+	SalesOrderLineID  int64         `json:"sales_order_line_id" validate:"required,gt=0"`
+	ProductID         int64         `json:"product_id" validate:"required,gt=0"`
+	QuantityToDeliver float64       `json:"quantity_to_deliver" validate:"required,gt=0"`
+	Notes             *string       `json:"notes,omitempty"`
+	LineOrder         int           `json:"line_order" validate:"gte=0"`
+	Written           units.Written `json:"-" validate:"-"` // in what unit; QuantityToDeliver is in the base unit
 }
 
 // UpdateRequest represents request to update delivery order (DRAFT only).
@@ -131,6 +136,7 @@ type CreateReturnLineReq struct {
 	SerialNumbers       []string
 	Notes               *string
 	LineOrder           int
+	Written             units.Written // in what unit; QuantityReturned is in the base unit
 }
 
 // ConfirmReturnRequest represents request to confirm a return delivery order.

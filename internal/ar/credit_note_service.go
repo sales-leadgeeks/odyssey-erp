@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -21,9 +23,12 @@ var (
 	// return delivery order that is not CONFIRMED when its row is locked.
 	// It is an ErrInvalidStatus.
 	ErrReturnNotConfirmed = fmt.Errorf("%w: return is not confirmed", ErrInvalidStatus)
+	// ErrNothingToCredit is returned for goods that are worth less than a cent beside what is credited already.
+	ErrNothingToCredit = errors.New("ar: credit note total must be positive")
 )
 
 func init() {
+	shared.RegisterUserSafeMessage(ErrNothingToCredit, "Nota kredit ini tidak bernilai: bersama yang sudah dikreditkan, barang ini tidak sampai satu sen lagi / This credit note is worth nothing: with what is credited already, these goods do not come to another cent")
 	shared.RegisterUserSafeMessage(ErrCreditNoteExists, "A credit note already exists for this return.")
 }
 
@@ -60,6 +65,7 @@ type ReturnDeliveryLineInfo struct {
 	DeliveryOrderLineID int64
 	ProductID           int64
 	Quantity            float64
+	Written             units.Written
 }
 
 // creditNoteForCompany is the company gate of every by-id credit-note
@@ -77,6 +83,18 @@ func (s *Service) creditNoteForCompany(ctx context.Context, companyID, id int64)
 		return ErrCreditNoteNotFound
 	}
 	return nil
+}
+
+// creditedIn is what went back as it was written, at the price that the invoice has for that unit.
+func creditedIn(w units.Written, billed ARInvoiceLine) units.Written {
+	switch {
+	case w.Base():
+	case w.ID == billed.Written.ID:
+		w.Price = billed.Written.Price
+	default:
+		w.Price = w.PriceFrom(billed.Written.Unit, fx.Exact(billed.Billed().Price), 4).Float64()
+	}
+	return w
 }
 
 func (s *Service) SetReturnDeliveryService(delivery ReturnDeliveryServicePort) {
@@ -138,6 +156,7 @@ func (s *Service) CreateARCreditNoteFromReturn(ctx context.Context, companyID in
 			Quantity:                  returnedLine.Quantity,
 			UnitPrice:                 invoiceLine.UnitPrice,
 			DiscountPct:               invoiceLine.DiscountPct,
+			Written:                   creditedIn(returnedLine.Written, invoiceLine),
 			TaxPct:                    invoiceLine.TaxPct,
 		})
 	}

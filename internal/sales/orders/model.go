@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 type SalesOrderStatus string
@@ -73,6 +74,18 @@ type SalesOrderLine struct {
 	CreatedAt              time.Time `json:"created_at" db:"created_at"`
 	UpdatedAt              time.Time `json:"updated_at" db:"updated_at"`
 	prices.Basis
+	Written units.Written `json:"-" db:"-"` // Quantity, UOM and UnitPrice are in the base unit
+}
+
+// Sold are the quantity and the price that stand on the line, and SoldBy is their unit.
+func (l SalesOrderLine) Sold() units.Written { return l.Written.Or(l.Quantity, l.UnitPrice) }
+
+// SoldBy is the name of the unit that the line is written in.
+func (l SalesOrderLine) SoldBy() string {
+	if l.Written.Base() {
+		return l.UOM
+	}
+	return l.Written.Name
 }
 
 type SalesOrderWithDetails struct {

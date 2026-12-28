@@ -70,6 +70,7 @@ Detailed guides for various business domains and technical workflows.
 * [Web Shops](./guides/web-shops.md)
 * [Notices by WhatsApp](./guides/whatsapp.md)
 * [Sales](./guides/sales.md)
+* [Units per product](./guides/units.md)
 * [POS](./guides/pos.md)
 * [Reports](./guides/reports.md)
 * [Portal](./guides/portal.md)

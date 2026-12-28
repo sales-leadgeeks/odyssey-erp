@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // CreateDeliveryOrder creates a new delivery order.
@@ -33,7 +34,7 @@ func (t *txRepository) CreateDeliveryOrder(ctx context.Context, do DeliveryOrder
 
 // InsertLine inserts a delivery order line.
 func (t *txRepository) InsertLine(ctx context.Context, line Line) (int64, error) {
-	return t.queries.InsertLine(ctx, sqlc.InsertLineParams{
+	id, err := t.queries.InsertLine(ctx, sqlc.InsertLineParams{
 		DeliveryOrderID:   line.DeliveryOrderID,
 		SalesOrderLineID:  line.SalesOrderLineID,
 		ProductID:         line.ProductID,
@@ -44,6 +45,10 @@ func (t *txRepository) InsertLine(ctx context.Context, line Line) (int64, error)
 		Notes:             pointerToText(line.Notes),
 		LineOrder:         int32(line.LineOrder),
 	})
+	if err != nil {
+		return 0, err
+	}
+	return id, units.Keep(ctx, t.tx, units.DeliveryLines, id, line.Written)
 }
 
 // UpdateStatus moves the delivery order to `to` with additional fields, only
@@ -117,12 +122,12 @@ func (t *txRepository) GetSalesOrderDetails(ctx context.Context, companyID, sale
 
 // GetDeliverableSOLines reads the deliverable lines through the transaction.
 func (t *txRepository) GetDeliverableSOLines(ctx context.Context, salesOrderID int64) ([]DeliverableSOLine, error) {
-	return getDeliverableSOLines(ctx, t.queries, salesOrderID)
+	return getDeliverableSOLines(ctx, t.tx, t.queries, salesOrderID)
 }
 
 // GetLines reads the delivery order's lines through the transaction.
 func (t *txRepository) GetLines(ctx context.Context, deliveryOrderID int64) ([]Line, error) {
-	return getLines(ctx, t.queries, deliveryOrderID)
+	return getLines(ctx, t.tx, t.queries, deliveryOrderID)
 }
 
 // OpenDeliveryQuantities sums, per line of the sales order, what the open

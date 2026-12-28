@@ -13,6 +13,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // Repository defines the interface for delivery order persistence.
@@ -250,7 +251,7 @@ func (r *repository) GetByID(ctx context.Context, companyID, id int64) (*Deliver
 		UpdatedAt:      row.UpdatedAt.Time,
 	}
 
-	lines, err := getLines(ctx, r.queries, id)
+	lines, err := getLines(ctx, r.pool, r.queries, id)
 	if err != nil {
 		return nil, err
 	}
@@ -259,9 +260,13 @@ func (r *repository) GetByID(ctx context.Context, companyID, id int64) (*Deliver
 	return do, nil
 }
 
+type pageReader interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 // getLines reads a delivery order's lines through q (the pool or a
 // transaction).
-func getLines(ctx context.Context, q *sqlc.Queries, deliveryOrderID int64) ([]Line, error) {
+func getLines(ctx context.Context, db pageReader, q *sqlc.Queries, deliveryOrderID int64) ([]Line, error) {
 	linesRows, err := q.GetLines(ctx, deliveryOrderID)
 	if err != nil {
 		return nil, err
@@ -284,7 +289,19 @@ func getLines(ctx context.Context, q *sqlc.Queries, deliveryOrderID int64) ([]Li
 			UpdatedAt:         l.UpdatedAt.Time,
 		})
 	}
-	return lines, nil
+	written, err := units.Of(ctx, db, units.DeliveryLines, lineIDs(lines, func(l Line) int64 { return l.ID }))
+	for i := range lines {
+		lines[i].Written = written[lines[i].ID]
+	}
+	return lines, err
+}
+
+func lineIDs[L any](lines []L, id func(L) int64) []int64 {
+	ids := make([]int64, len(lines))
+	for i, line := range lines {
+		ids[i] = id(line)
+	}
+	return ids
 }
 
 // GetByDocNumber retrieves a delivery order by document number.
@@ -321,27 +338,9 @@ func (r *repository) GetByDocNumber(ctx context.Context, companyID int64, docNum
 		UpdatedAt:      row.UpdatedAt.Time,
 	}
 
-	linesRows, err := r.queries.GetLines(ctx, do.ID)
+	lines, err := getLines(ctx, r.pool, r.queries, do.ID)
 	if err != nil {
 		return nil, err
-	}
-
-	var lines []Line
-	for _, l := range linesRows {
-		lines = append(lines, Line{
-			ID:                l.ID,
-			DeliveryOrderID:   l.DeliveryOrderID,
-			SalesOrderLineID:  l.SalesOrderLineID,
-			ProductID:         l.ProductID,
-			QuantityToDeliver: numericToFloat(l.QuantityToDeliver),
-			QuantityDelivered: numericToFloat(l.QuantityDelivered),
-			UOM:               l.Uom,
-			UnitPrice:         numericToFloat(l.UnitPrice),
-			Notes:             textToPointer(l.Notes),
-			LineOrder:         int(l.LineOrder),
-			CreatedAt:         l.CreatedAt.Time,
-			UpdatedAt:         l.UpdatedAt.Time,
-		})
 	}
 	do.Lines = lines
 
@@ -420,7 +419,11 @@ func (r *repository) GetLinesWithDetails(ctx context.Context, deliveryOrderID in
 			RemainingToDeliver: numericToFloat(l.RemainingToDeliver),
 		})
 	}
-	return lines, nil
+	written, err := units.Of(ctx, r.pool, units.DeliveryLines, lineIDs(lines, func(l LineWithDetails) int64 { return l.ID }))
+	for i := range lines {
+		lines[i].Written = written[lines[i].ID]
+	}
+	return lines, err
 }
 
 // List retrieves delivery orders with filters.
@@ -578,12 +581,12 @@ func (r *repository) List(ctx context.Context, req ListRequest) ([]WithDetails, 
 
 // GetDeliverableSOLines retrieves SO lines that can still be delivered.
 func (r *repository) GetDeliverableSOLines(ctx context.Context, salesOrderID int64) ([]DeliverableSOLine, error) {
-	return getDeliverableSOLines(ctx, r.queries, salesOrderID)
+	return getDeliverableSOLines(ctx, r.pool, r.queries, salesOrderID)
 }
 
 // getDeliverableSOLines reads the deliverable lines through q (the pool or a
 // transaction).
-func getDeliverableSOLines(ctx context.Context, q *sqlc.Queries, salesOrderID int64) ([]DeliverableSOLine, error) {
+func getDeliverableSOLines(ctx context.Context, db pageReader, q *sqlc.Queries, salesOrderID int64) ([]DeliverableSOLine, error) {
 	rows, err := q.GetDeliverableSOLines(ctx, salesOrderID)
 	if err != nil {
 		return nil, err
@@ -606,7 +609,11 @@ func getDeliverableSOLines(ctx context.Context, q *sqlc.Queries, salesOrderID in
 			FulfillmentWarehouseID: int8ToPointer(l.FulfillmentWarehouseID),
 		})
 	}
-	return lines, nil
+	written, err := units.Of(ctx, db, units.SalesLines, lineIDs(lines, func(l DeliverableSOLine) int64 { return l.SalesOrderLineID }))
+	for i := range lines {
+		lines[i].Written = written[lines[i].SalesOrderLineID]
+	}
+	return lines, err
 }
 
 // GenerateDocNumber generates a unique DO number.
@@ -784,7 +791,7 @@ func (r *repository) getReturnLines(ctx context.Context, returnDeliveryOrderID i
 		SELECT l.id, l.return_delivery_order_id, l.delivery_order_line_id, l.product_id, l.quantity_returned,
 		       l.unit_price, l.restock_warehouse_id, l.lot_number, l.serial_numbers, l.notes, l.line_order,
 		       l.created_at, l.updated_at, p.sku AS product_code, p.name AS product_name,
-		       dol.quantity_delivered AS original_quantity_delivered
+		       dol.quantity_delivered AS original_quantity_delivered, dol.uom
 		FROM return_delivery_order_lines l
 		INNER JOIN products p ON p.id = l.product_id
 		INNER JOIN delivery_order_lines dol ON dol.id = l.delivery_order_line_id
@@ -807,7 +814,7 @@ func (r *repository) getReturnLines(ctx context.Context, returnDeliveryOrderID i
 		err := rows.Scan(
 			&l.ID, &l.ReturnDeliveryOrderID, &l.DeliveryOrderLineID, &l.ProductID, &l.QuantityReturned,
 			&l.UnitPrice, &restockWH, &lotNumber, &l.SerialNumbers, &notes, &l.LineOrder,
-			&l.CreatedAt, &l.UpdatedAt, &l.ProductCode, &l.ProductName, &originalQty,
+			&l.CreatedAt, &l.UpdatedAt, &l.ProductCode, &l.ProductName, &originalQty, &l.UOM,
 		)
 		if err != nil {
 			return nil, err
@@ -823,7 +830,14 @@ func (r *repository) getReturnLines(ctx context.Context, returnDeliveryOrderID i
 		lines = append(lines, l)
 	}
 
-	return lines, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	written, err := units.Of(ctx, r.pool, units.SentBackLines, lineIDs(lines, func(l ReturnLine) int64 { return l.ID }))
+	for i := range lines {
+		lines[i].Written = written[lines[i].ID]
+	}
+	return lines, err
 }
 
 func (r *repository) ListReturns(ctx context.Context, req ListReturnRequest) ([]ReturnDeliveryOrderWithDetails, int, error) {
@@ -958,7 +972,10 @@ func (t *txRepository) InsertReturnLine(ctx context.Context, line ReturnLine) (i
 		line.ReturnDeliveryOrderID, line.DeliveryOrderLineID, line.ProductID, line.QuantityReturned, line.UnitPrice,
 		restockWH, line.LotNumber, line.SerialNumbers, pointerToText(line.Notes), line.LineOrder,
 	).Scan(&id, &line.CreatedAt, &line.UpdatedAt)
-	return id, mapReturnQuantityError(err)
+	if err != nil {
+		return 0, mapReturnQuantityError(err)
+	}
+	return id, units.Keep(ctx, t.tx, units.SentBackLines, id, line.Written)
 }
 
 func (t *txRepository) UpdateReturnStatus(ctx context.Context, companyID, id int64, from []ReturnStatus, to ReturnStatus, updates map[string]interface{}) error {

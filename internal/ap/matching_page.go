@@ -33,7 +33,7 @@ func (h *Handler) matchingPage(w http.ResponseWriter, r *http.Request, problem e
 	}
 	data := map[string]any{"Matching": matching, "Typed": r.PostForm, "Resolves": h.may(r, shared.PermProcurementP2PExceptionResolve), "Edits": h.may(r, "finance.ap.create"), "Posts": h.may(r, "finance.ap.post")}
 	if problem != nil {
-		data["Problem"] = shared.UserSafeMessage(problem)
+		data["Problem"] = shared.UserMessage(problem)
 	}
 	h.render(w, r, "pages/ap/ap_matching.html", data, status)
 }
@@ -74,6 +74,9 @@ func (h *Handler) enterBill(w http.ResponseWriter, r *http.Request) {
 			if line.ID, err = strconv.ParseInt(text, 10, 64); err != nil {
 				return ErrBilledAmounts
 			}
+			if unit, given := r.PostForm["unit:"+text]; given {
+				line.Unit = &unit[0]
+			}
 			for name, value := range map[string]*float64{"quantity": &line.Quantity, "unit_price": &line.UnitPrice, "tax_pct": &line.TaxPct} {
 				read := shared.ParseAmount
 				if name == "unit_price" {
@@ -92,7 +95,7 @@ func (h *Handler) enterBill(w http.ResponseWriter, r *http.Request) {
 	}()
 	page := "/finance/ap/matching/" + strconv.FormatInt(id, 10)
 	if errors.Is(err, ErrMatchingPolicyNotFound) { // it is saved all the same
-		h.redirectWithFlash(w, r, page, "warning", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, page, "warning", shared.UserMessage(err))
 		return
 	}
 	if err != nil {
@@ -120,7 +123,7 @@ func (h *Handler) policyPage(w http.ResponseWriter, r *http.Request, problem err
 	}
 	data := map[string]any{"Policies": policies, "Suppliers": suppliers, "Typed": r.PostForm, "Today": time.Now().Format(time.DateOnly), "Edits": h.may(r, shared.PermApprovalsPolicyAdmin)}
 	if problem != nil {
-		data["Problem"] = shared.UserSafeMessage(problem)
+		data["Problem"] = shared.UserMessage(problem)
 	}
 	h.render(w, r, "pages/ap/ap_matching_policies.html", data, status)
 }

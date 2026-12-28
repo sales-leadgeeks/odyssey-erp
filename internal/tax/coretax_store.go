@@ -96,8 +96,8 @@ func openInvoices(ctx context.Context, db rowsOrRow, companyID, periodID int64, 
 	for at, i := range invoices {
 		ids[at], place[i.InvoiceID] = i.InvoiceID, at
 	}
-	if rows, err = db.Query(ctx, `SELECT l.ar_invoice_id,l.product_id,p.unit_id,COALESCE(NULLIF(l.description,''),p.name),u.name,COALESCE(uc.code,''),COALESCE(pc.code,'000000'),COALESCE(pc.service,FALSE),TRIM_SCALE(l.quantity)::text,l.unit_price::text,l.subtotal::text,TRIM_SCALE(l.tax_pct)::text
-		FROM ar_invoice_lines l JOIN products p ON p.id=l.product_id JOIN units u ON u.id=p.unit_id LEFT JOIN tax_unit_codes uc ON uc.unit_id=u.id LEFT JOIN tax_product_codes pc ON pc.product_id=p.id
+	if rows, err = db.Query(ctx, `SELECT l.ar_invoice_id,l.product_id,u.id,COALESCE(NULLIF(l.description,''),p.name),u.name,COALESCE(uc.code,''),COALESCE(pc.code,'000000'),COALESCE(pc.service,FALSE),TRIM_SCALE(COALESCE(l.written_qty,l.quantity))::text,COALESCE(l.written_price,l.unit_price)::text,l.subtotal::text,TRIM_SCALE(l.tax_pct)::text
+		FROM ar_invoice_lines l JOIN products p ON p.id=l.product_id LEFT JOIN product_units x ON x.id=l.written_unit_id JOIN units u ON u.id=COALESCE(x.unit_id,p.unit_id) LEFT JOIN tax_unit_codes uc ON uc.unit_id=u.id LEFT JOIN tax_product_codes pc ON pc.product_id=p.id
 		WHERE l.ar_invoice_id=ANY($1) AND l.quantity<>0 ORDER BY l.ar_invoice_id,l.id`, ids); err != nil {
 		return nil, nil, err
 	}

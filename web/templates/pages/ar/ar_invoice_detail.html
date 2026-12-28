@@ -109,8 +109,8 @@
                         <tr>
                             <td>#{{ .ProductID }}</td>
                             <td>{{ .Description }}</td>
-                            <td class="numeric-right">{{ printf "%.2f" .Quantity }}</td>
-                            <td class="numeric-right">{{ printf "%.2f" .UnitPrice }}</td>
+                            <td class="numeric-right">{{ if .Unit }}{{ formatQuantity .Billed.Quantity }} <span data-verbatim>{{ .Unit }}</span>{{ else }}{{ printf "%.2f" .Quantity }}{{ end }}</td>
+                            <td class="numeric-right">{{ if .Unit }}{{ formatQuantity .Billed.Price }}{{ else }}{{ printf "%.2f" .UnitPrice }}{{ end }}</td>
                             <td class="numeric-right">{{ printf "%.2f" .TaxAmount }}</td>
                             <td class="numeric-right font-medium">{{ printf "%.2f" .Total }}</td>
                         </tr>

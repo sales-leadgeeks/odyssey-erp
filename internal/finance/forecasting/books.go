@@ -238,7 +238,7 @@ const ordered = `(SELECT ROUND(GREATEST(l.net-GREATEST(
 		COALESCE((SELECT SUM(i.subtotal) FROM ap_invoices i WHERE i.status IN ('POSTED','PAID') AND i.id IN (SELECT x.id FROM ap_invoices x WHERE x.po_id=p.id UNION SELECT x.id FROM ap_invoices x JOIN grns g ON g.id=x.grn_id WHERE g.po_id=p.id)),0),
 		COALESCE((SELECT SUM(a.subtotal) FROM ap_invoice_lines a JOIN ap_invoices i ON i.id=a.ap_invoice_id WHERE i.status IN ('POSTED','PAID') AND a.id IN
 			(SELECT x.id FROM ap_invoice_lines x JOIN po_lines o ON o.id=x.po_line_id WHERE o.po_id=p.id UNION SELECT x.id FROM ap_invoice_lines x JOIN grn_lines r ON r.id=x.grn_line_id JOIN grns g ON g.id=r.grn_id WHERE g.po_id=p.id)),0)),0)*l.gross/NULLIF(l.net,0),2)
-	FROM (SELECT SUM(o.qty*o.price) AS net,SUM(o.qty*o.price*(1+COALESCE(o.tax_rate,0)/100)) AS gross FROM po_lines o WHERE o.po_id=p.id) l)`
+	FROM (SELECT SUM(COALESCE(o.written_qty*o.written_price,o.qty*o.price)) AS net,SUM(COALESCE(o.written_qty*o.written_price,o.qty*o.price)*(1+COALESCE(o.tax_rate,0)/100)) AS gross FROM po_lines o WHERE o.po_id=p.id) l)`
 
 // toPay are the items of batches that go out, less what a provider has paid of them already. A batch that is confirmed by
 // hand is booked for one supplier after the other, and stays as it was when one of them fails: what has the number that

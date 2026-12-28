@@ -20,6 +20,7 @@ import (
 	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	furtherunits "github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // ErrMeanwhile is returned when a file no longer does what somebody has looked at.
@@ -151,7 +152,7 @@ func wrote[P any](entries []*Entry, statement func(context.Context, P) (int64, e
 		if err == nil && n != int64(len(entries)) {
 			err = ErrMeanwhile
 		}
-		return err
+		return furtherunits.Refused(err)
 	}
 }
 

@@ -12,7 +12,7 @@ import (
 // their price came from, and the release before gets back what it had.
 func TestPricesBeforeAndAfter000301And000302(t *testing.T) {
 	const lists, lines = "000301_price_lists", "000302_where_prices_come_from"
-	tx, run := rewind(t, lines, lists)
+	tx, run := rewind(t, "000304_units_in_sales", lines, lists)
 	id := func(query string, args ...any) (out int64) {
 		t.Helper()
 		require.NoError(t, tx.QueryRow(t.Context(), query, args...).Scan(&out), query)

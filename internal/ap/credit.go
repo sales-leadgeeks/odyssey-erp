@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // returnedGoods is what went back to a supplier of one line of a receipt.
@@ -22,6 +23,8 @@ type billedGoods struct {
 	UnitPrice, DiscountPct, TaxPct            float64
 	Quantity                                  fx.Decimal
 	Left                                      amounts
+	Written                                   units.Written
+	Whole, Net                                fx.Decimal // the quantity and the amount of the line, before any note
 }
 
 // credit returns the lines of the debit notes for a return, by invoice: the supplier has to
@@ -58,13 +61,21 @@ func credit(returned []returnedGoods, billed []billedGoods) (map[int64][]CreateA
 					if err != nil {
 						return err
 					}
+					if !b.Written.Base() { // its part of the line, which can have a cent of the order
+						part.net = units.Part(b.Net, b.Whole, b.Whole.Sub(b.Quantity), b.Net.Sub(b.Left.net), quantity)
+						part.tax = part.net.Mul(fx.Exact(b.TaxPct)).Div(fx.MustDecimal("100")).Round(2)
+					}
 					value = amounts{net: least(part.net, b.Left.net), tax: least(part.tax, b.Left.tax)}
 					value.total = value.net.Add(value.tax)
 				}
 				b.Quantity, rest, excess = b.Quantity.Sub(quantity), rest.Sub(quantity), excess.Sub(quantity)
 				b.Left = amounts{b.Left.net.Sub(value.net), b.Left.tax.Sub(value.tax), b.Left.total.Sub(value.total)}
+				var written units.Written
+				if of, ok := b.Written.FromBase(quantity.Float64()); ok && !b.Written.Base() {
+					written = units.Written{Unit: b.Written.Unit, Quantity: of, Price: b.Written.Price}
+				}
 				lines[b.InvoiceID] = append(lines[b.InvoiceID], CreateAPDebitNoteLineInput{APInvoiceLineID: &b.ID, GoodsReturnGRNLineID: &r.ID, ProductID: r.ProductID, Description: b.Description,
-					Quantity: quantity.Float64(), UnitPrice: b.UnitPrice, DiscountPct: b.DiscountPct, TaxPct: b.TaxPct, value: value})
+					Quantity: quantity.Float64(), UnitPrice: b.UnitPrice, DiscountPct: b.DiscountPct, TaxPct: b.TaxPct, Written: written, value: value})
 			}
 			return nil
 		}

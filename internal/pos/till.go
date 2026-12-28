@@ -14,6 +14,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 var (
@@ -23,6 +24,10 @@ var (
 	ErrNoTax         = errors.New("pos: product has no tax")
 	ErrNoProduct     = errors.New("pos: product cannot be sold")
 	ErrDiscount      = errors.New("pos: discount is not allowed")
+	ErrUnit          = errors.New("pos: product is not sold in this unit")
+	ErrNoUnitPrice   = errors.New("pos: unit comes to nothing at the price of the base unit")
+	ErrUneven        = errors.New("pos: quantity does not come out in the base unit")
+	ErrPartOfUnit    = errors.New("pos: a part of a unit comes back")
 	ErrNothingToPay  = errors.New("pos: nothing to pay")
 	ErrPaidInPart    = errors.New("pos: session has a ticket that is paid in part")
 	ErrNoDrawer      = errors.New("pos: no open drawer")
@@ -46,6 +51,10 @@ func init() {
 		ErrPriceChanged:  "Harga produk berubah; muat ulang katalog / The price of a product has changed; reload the catalog",
 		ErrNoTax:         "Produk ini belum memiliki pajak; pilih pajaknya di data produk, 0% bila tidak kena pajak / This product has no tax yet; choose one in the product data, 0% if it is not taxed",
 		ErrNoProduct:     "Produk ini tidak dapat dijual / This product cannot be sold",
+		ErrUnit:          "Produk ini tidak dijual dalam satuan ini lagi; muat ulang katalog / This product is not sold in this unit any more; reload the catalog",
+		ErrNoUnitPrice:   "Satuan ini belum memiliki harga: menurut harga satuan dasarnya nilainya kurang dari satu sen. Isi harga untuk satuan ini di daftar harga / This unit has no price: at the price of the base unit it comes to less than a cent. Give the unit a price in a price list",
+		ErrUneven:        "Jumlah ini tidak pas dalam satuan dasar produknya; kembalikan lebih banyak, atau semuanya / This quantity does not come out in the base unit of the product; take back more of it, or all",
+		ErrPartOfUnit:    "Barang kembali dalam satuan pada tiket, misalnya satu karton utuh, karena harganya untuk satuan itu. Bila pelanggan menyimpan sebagian: terima kembali seluruh kartonnya, lalu jual yang disimpan sebagai penjualan baru / Goods come back in the unit of the ticket, such as a whole carton, because the price is for that. If the customer keeps some of it: take the whole carton back, and sell what is kept as a new sale",
 		ErrDiscount:      "Hanya pengelola yang dapat memberi diskon / Only a manager can give a discount",
 		ErrNothingToPay:  "Total tiket harus lebih dari nol / The total of the ticket must be more than zero",
 		ErrPaidInPart:    "Ada tiket yang baru dibayar sebagian; selesaikan atau kembalikan uangnya dahulu / A ticket is paid in part; complete it or give the money back first",
@@ -269,14 +278,22 @@ func (t *Till) Sell(ctx context.Context, c Cashier, in Ticket) (Ticket, error) {
 		if in.Currency != "" && !strings.EqualFold(in.Currency, out.Currency) {
 			return ErrCurrency
 		}
-		held := make([]prices.Held, len(out.Lines))
+		held, written := make([]prices.Held, len(out.Lines)), make([]units.Written, len(out.Lines))
 		if t.lists {
-			products, quantities := make([]int64, len(out.Lines)), make([]float64, len(out.Lines))
-			for i, line := range out.Lines {
-				products[i], quantities[i] = line.ProductID, float64(line.Quantity)
-			}
 			var err error
-			if held, err = prices.Find(ctx, tx, prices.Terms{CompanyID: c.CompanyID, Currency: out.Currency, Day: shared.BusinessToday()}, products, quantities); err != nil {
+			asked := make([]prices.Asked, len(out.Lines))
+			for i, line := range out.Lines {
+				if written[i], err = unitOf(ctx, tx, line); err != nil {
+					return err
+				}
+				asked[i] = prices.Asked{ProductID: line.ProductID, Unit: written[i].Unit, Quantity: float64(line.Quantity), Pieces: float64(line.Quantity)}
+				if !written[i].Base() {
+					if asked[i].Pieces, err = written[i].ToBase(float64(line.Quantity), written[i].Name); err != nil {
+						return err
+					}
+				}
+			}
+			if held, err = prices.Find(ctx, tx, prices.Terms{CompanyID: c.CompanyID, Currency: out.Currency, Day: shared.BusinessToday()}, asked); err != nil {
 				return err
 			}
 		}
@@ -292,7 +309,7 @@ func (t *Till) Sell(ctx context.Context, c Cashier, in Ticket) (Ticket, error) {
 			var rate *int64
 			err := tx.QueryRow(ctx, `SELECT (p.price*100)::bigint,(x.rate*100)::bigint FROM products p LEFT JOIN taxes x ON x.id=p.tax_id
 				WHERE p.id=$1 AND p.is_active AND p.deleted_at IS NULL AND (p.company_id=$2 OR p.company_id IS NULL)`, line.ProductID, c.CompanyID).Scan(&priceCents, &rate)
-			if held[i].OfList() {
+			if held[i].OfList() || !written[i].Base() {
 				priceCents = cents(held[i].Price)
 			}
 			switch {
@@ -302,6 +319,8 @@ func (t *Till) Sell(ctx context.Context, c Cashier, in Ticket) (Ticket, error) {
 				return err
 			case rate == nil:
 				return ErrNoTax
+			case !written[i].Base() && held[i].Source == "": // nobody has decided to give it away
+				return ErrNoUnitPrice
 			case line.UnitPriceCents != 0 && line.UnitPriceCents != priceCents:
 				return ErrPriceChanged
 			}
@@ -326,7 +345,18 @@ func (t *Till) Sell(ctx context.Context, c Cashier, in Ticket) (Ticket, error) {
 			return err
 		}
 		for i, line := range out.Lines {
-			if _, err := tx.Exec(ctx, `INSERT INTO pos_ticket_lines(ticket_id,product_id,quantity,unit_price,discount,tax_amount,price_source,price_list_period_id) VALUES($1,$2,$3,$4/100.0,$5/100.0,$6/100.0,NULLIF($7,''),$8)`, out.ID, line.ProductID, line.Quantity, line.UnitPriceCents, line.DiscountCents, line.TaxCents, held[i].Source, held[i].PeriodID); err != nil {
+			quantity, price := float64(line.Quantity), float64(line.UnitPriceCents)/100
+			if !written[i].Base() {
+				var err error
+				if quantity, price, written[i], err = written[i].Write(quantity, price, written[i].Name, 2); err != nil {
+					return err
+				}
+			}
+			var stored int64
+			if err := tx.QueryRow(ctx, `INSERT INTO pos_ticket_lines(ticket_id,product_id,quantity,unit_price,discount,tax_amount,price_source,price_list_period_id) VALUES($1,$2,$3::float8::numeric,$4::float8::numeric,$5/100.0,$6/100.0,NULLIF($7,''),$8) RETURNING id`, out.ID, line.ProductID, quantity, price, line.DiscountCents, line.TaxCents, held[i].Source, held[i].PeriodID).Scan(&stored); err != nil {
+				return err
+			}
+			if err := units.Keep(ctx, tx, units.TicketLines, stored, written[i]); err != nil {
 				return err
 			}
 		}
@@ -336,6 +366,24 @@ func (t *Till) Sell(ctx context.Context, c Cashier, in Ticket) (Ticket, error) {
 		return Ticket{}, err
 	}
 	return out, nil
+}
+
+// unitOf finds the unit that a line names. The till counts whole units.
+func unitOf(ctx context.Context, tx pgx.Tx, line Line) (w units.Written, err error) {
+	name := strings.TrimSpace(line.Unit)
+	if name == "" {
+		return w, nil
+	}
+	var base string
+	err = tx.QueryRow(ctx, `SELECT b.code,COALESCE(x.id,0),COALESCE(u.code,''),COALESCE(x.num,1),COALESCE(x.den,1) FROM products p JOIN units b ON b.id=p.unit_id
+		LEFT JOIN (product_units x JOIN units u ON u.id=x.unit_id) ON x.product_id=p.id AND x.sells AND x.active AND LOWER(u.code)=LOWER($2) WHERE p.id=$1`, line.ProductID, name).Scan(&base, &w.ID, &w.Name, &w.Num, &w.Den)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return w, ErrNoProduct
+	case err == nil && w.Base() && !strings.EqualFold(name, base):
+		return w, ErrUnit
+	}
+	return w, err
 }
 
 // ticket locks a ticket and reads it with what has been paid.

@@ -27,8 +27,10 @@ type stockSuite struct {
 	c                            *sweepClient
 }
 
-func newStockSuite(t *testing.T) *stockSuite {
-	f := &stockSuite{httpSuite: newHTTPSuite(t)}
+func newStockSuite(t *testing.T) *stockSuite { return newStockSuiteFor(t, "full") }
+
+func newStockSuiteFor(t *testing.T, profile string) *stockSuite {
+	f := &stockSuite{httpSuite: newHTTPSuiteFor(t, profile)}
 	f.company, _, f.supplier = f.httpSuite.company("A")
 	f.user("keeper", f.company, "inventory.view", "inventory.edit", "procurement.view", "procurement.edit", "procurement.receive")
 	f.warehouse = f.httpSuite.warehouse(f.company, "W")

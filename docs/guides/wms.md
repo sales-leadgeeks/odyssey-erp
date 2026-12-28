@@ -10,7 +10,8 @@ Looking takes `wms.view`, doing takes `wms.manage`. Scanners and other programs 
    order is in one wave at a time. A product can be added alone, by its SKU. If the delivery order changes, the
    page says so and renews its tasks; what was picked beyond it goes back first.
 3. **Release** the wave. Scans count only from then on.
-4. **Scan** the SKU or a registered barcode with the quantity. One submission counts once, however often it
+4. **Scan** the SKU or a registered barcode with the quantity. Without a quantity it is all that is left. The barcode of a
+   further [unit](units.md) counts what is in it: one carton without a quantity, and so many cartons with one. One submission counts once, however often it
    is sent, and several people can pick the same task.
 5. **Pack**, or end the task as **short** if less was found; a task of which nothing was found is cancelled.
 6. **Ship**. The goods of a delivery order leave the stock when that is confirmed, so it has to be confirmed

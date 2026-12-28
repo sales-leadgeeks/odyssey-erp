@@ -354,8 +354,8 @@ func (h *Handler) ShowEditForm(w http.ResponseWriter, r *http.Request) {
 	}
 	lines := make([]salesshared.FormLine, len(order.Lines))
 	for i, l := range order.Lines {
-		lines[i] = salesshared.FormLine{Product: choices.Product{SKU: l.ProductSKU, Name: l.ProductName}.Label(), Quantity: salesshared.Number(l.Quantity), Price: salesshared.Number(l.UnitPrice),
-			Discount: salesshared.Number(l.DiscountPercent), Tax: salesshared.Number(l.TaxPercent), Note: deref(l.Notes), Description: deref(l.Description), Unit: l.UOM}
+		lines[i] = salesshared.FormLine{Product: choices.Product{SKU: l.ProductSKU, Name: l.ProductName}.Label(), Quantity: salesshared.Number(l.Sold().Quantity), Price: salesshared.Number(l.Sold().Price),
+			Discount: salesshared.Number(l.DiscountPercent), Tax: salesshared.Number(l.TaxPercent), Note: deref(l.Notes), Description: deref(l.Description), Unit: l.SoldBy()}
 		lines[i].UnitOf = lines[i].Product
 		salesshared.FromBasis(&lines[i], l.Basis)
 		if l.FulfillmentWarehouseID != nil {
@@ -495,6 +495,8 @@ func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
 			TaxPercent:             line.TaxPercent,
 			LineOrder:              line.LineOrder,
 			Notes:                  line.Notes,
+			Written:                line.Written,
+			Known:                  true,
 		})
 	}
 

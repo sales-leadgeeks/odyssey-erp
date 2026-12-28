@@ -67,7 +67,7 @@ var lists = []list{
 		query: `SELECT n.number,(COALESCE(n.posted_at,n.created_at) AT TIME ZONE 'Asia/Jakarta')::date,n.status::text,n.total::float8,n.currency::text
 			FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id AND c.company_id=$1 WHERE n.customer_id=$2 AND (n.status::text IN ('POSTED','PAID') OR n.status::text='VOID' AND n.posted_at IS NOT NULL) ORDER BY n.id DESC LIMIT 200`},
 	{Kind: "SUPPLIER", Name: "purchase-orders", Title: "Pesanan kami / Our orders", Columns: []column{columnNumber, {"Diharapkan tiba / Expected on", "day"}, columnState, columnAmount},
-		query: `SELECT p.number,p.expected_date,CASE p.status WHEN 'APPROVED' THEN 'OPEN' ELSE p.status END,COALESCE((SELECT SUM(l.qty*l.price) FROM po_lines l WHERE l.po_id=p.id),0)::float8,p.currency::text
+		query: `SELECT p.number,p.expected_date,CASE p.status WHEN 'APPROVED' THEN 'OPEN' ELSE p.status END,COALESCE((SELECT SUM(COALESCE(l.written_qty*l.written_price,l.qty*l.price)) FROM po_lines l WHERE l.po_id=p.id),0)::float8,p.currency::text
 			FROM pos p JOIN suppliers s ON s.id=p.supplier_id AND s.company_id=$1 WHERE p.supplier_id=$2 AND p.status IN ('APPROVED','CLOSED') ORDER BY p.id DESC LIMIT 200`},
 	{Kind: "SUPPLIER", Name: "receipts", Title: "Barang yang kami terima / Goods we received", Columns: []column{columnNumber, {"Diterima / Received", "day"}, {"Gudang / Warehouse", "text"}, columnState},
 		query: `SELECT g.number,(g.received_at AT TIME ZONE 'Asia/Jakarta')::date,COALESCE(w.name,''),g.status,''
@@ -347,7 +347,7 @@ func (h *Handler) uploads(ctx context.Context, company, user int64) ([]upload, e
 // requests lists what a supplier was asked to quote: not a draft, nor one that was called off before it was issued.
 func (h *Handler) requests(ctx context.Context, company, supplier int64) ([]request, error) {
 	rows, err := h.pool.Query(ctx, `SELECT q.id,q.number,q.response_due_at,q.currency::text,COALESCE(q.commercial_terms,''),
-			COALESCE((SELECT STRING_AGG(p.sku||' '||p.name||' × '||REPLACE(TRIM_SCALE(l.quantity)::text,'.',','),', ' ORDER BY l.line_order,l.id) FROM rfq_lines l JOIN products p ON p.id=l.product_id WHERE l.rfq_id=q.id),''),
+			COALESCE((SELECT STRING_AGG(p.sku||' '||p.name||' × '||REPLACE(TRIM_SCALE(COALESCE(l.written_qty,l.quantity))::text,'.',',')||COALESCE(' '||l.written_unit,''),', ' ORDER BY l.line_order,l.id) FROM rfq_lines l JOIN products p ON p.id=l.product_id WHERE l.rfq_id=q.id),''),
 			(SELECT n.proposed_price::float8 FROM portal_rfq_negotiations n WHERE n.rfq_id=q.id AND n.supplier_id=s.supplier_id ORDER BY n.id DESC LIMIT 1),
 			q.status='ISSUED' AND q.response_due_at>NOW() AND s.status<>'DECLINED'
 		FROM rfqs q JOIN rfq_suppliers s ON s.rfq_id=q.id AND s.supplier_id=$2 WHERE q.company_id=$1 AND q.issued_at IS NOT NULL ORDER BY q.id DESC LIMIT 100`, company, supplier)

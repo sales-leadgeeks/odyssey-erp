@@ -13,6 +13,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // ErrOrderWithoutPrice refuses to ask for the approval of an order that costs nothing: no
@@ -58,6 +59,7 @@ type POLineInput struct {
 	ProductID, TaxID int64
 	Qty, Price       float64
 	Note             string
+	Written          units.Written
 }
 
 // CreatePurchaseOrder makes a draft. Without lines of its own it has those of the request,
@@ -78,7 +80,7 @@ func (s *Service) CreatePurchaseOrder(ctx context.Context, input CreatePOInput) 
 		}
 		if len(input.Lines) == 0 {
 			for _, line := range requested {
-				input.Lines = append(input.Lines, POLineInput{ProductID: line.ProductID, Qty: line.Qty, Note: line.Note})
+				input.Lines = append(input.Lines, POLineInput{ProductID: line.ProductID, Qty: line.Qty, Note: line.Note, Written: line.Written})
 			}
 		}
 	}
@@ -172,7 +174,7 @@ func (input CreatePOInput) order(pr PurchaseRequest) (PurchaseOrder, error) {
 func (input CreatePOInput) lines(order int64) []POLine {
 	lines := make([]POLine, len(input.Lines))
 	for i, line := range input.Lines {
-		lines[i] = POLine{POID: order, ProductID: line.ProductID, Qty: line.Qty, Price: line.Price, TaxID: line.TaxID, Note: line.Note}
+		lines[i] = POLine{POID: order, ProductID: line.ProductID, Qty: line.Qty, Price: line.Price, TaxID: line.TaxID, Note: line.Note, Written: line.Written}
 	}
 	return lines
 }
@@ -239,6 +241,10 @@ func (s *Service) finish(ctx context.Context, companyID, id int64, from, to POSt
 func (s *Service) orderValue(ctx context.Context, po PurchaseOrder, lines []POLine) (float64, error) {
 	value := fx.MustDecimal("0")
 	for _, line := range lines {
+		if !line.Written.Base() {
+			value = value.Add(line.Written.Value(0, 0))
+			continue
+		}
 		quantity, err := fx.FromLegacyFloat(line.Qty, 4)
 		if err != nil {
 			return 0, err
@@ -356,6 +362,21 @@ type OrderDocument struct {
 // OrderDocumentLine is a line of an OrderDocument.
 type OrderDocumentLine struct {
 	sqlc.OrderLinesRow
+}
+
+// furtherUnit is the name of the unit that the line is written in, empty for the base unit.
+func (l OrderDocumentLine) furtherUnit() string {
+	if l.UnitID == 0 {
+		return ""
+	}
+	return l.Unit
+}
+
+func (d OrderDocument) has() (has already) {
+	for _, line := range d.Lines {
+		has.products, has.units = append(has.products, line.ProductID), append(has.units, line.UnitID)
+	}
+	return has
 }
 
 // Label is how the product is offered in forms.

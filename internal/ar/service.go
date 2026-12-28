@@ -18,6 +18,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // Error definitions
@@ -46,10 +47,13 @@ var (
 	// ErrDeliveryOrderNotFound is returned when an invoice is created from a
 	// delivery order of another company.
 	ErrDeliveryOrderNotFound = errors.New("ar: delivery order not found")
+	// ErrNothingToBill is returned for goods that are worth less than a cent beside what is invoiced of their order.
+	ErrNothingToBill = errors.New("ar: total must be positive")
 )
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrAlreadyInvoiced, "This delivery order already has an invoice.")
+	shared.RegisterUserSafeMessage(ErrNothingToBill, "Faktur ini tidak bernilai: bersama yang sudah difakturkan dari pesanannya, barang ini tidak sampai satu sen lagi / This invoice is worth nothing: with what is invoiced of the order already, these goods do not come to another cent")
 	shared.RegisterUserSafeMessage(ErrDuplicateInvoiceNumber, "Invoice number already exists.")
 	shared.RegisterUserSafeMessage(ErrInvoiceTotalsMismatch, "Subtotal plus tax must equal the total.")
 	shared.RegisterUserSafeMessage(ErrOfOpening, "Faktur ini berasal dari saldo awal: batalkan saldo awalnya, atau buat nota kredit. Fakturnya dicetak di program lama / This invoice came with the opening balances: undo those, or make a credit note. The old program prints it")
@@ -134,6 +138,8 @@ type DeliveryLineInfo struct {
 	UnitPrice   float64
 	DiscountPct float64
 	TaxPct      float64
+	Written     units.Written // Quantity and UnitPrice are in the base unit
+	OfOrder     bool          // as in CreateARInvoiceLineInput
 }
 
 // AccountingServicePort posts receivables to the ledger, on the transaction that
@@ -299,8 +305,9 @@ func (s *Service) CreateARInvoice(ctx context.Context, companyID int64, input Cr
 	if input.CustomerID == 0 {
 		return nil, errors.New("customer ID required")
 	}
-	if input.Total <= 0 {
-		return nil, errors.New("total must be positive")
+	// What parts of an order come to is for the repository to say, which knows the others.
+	if input.Total <= 0 && !slices.ContainsFunc(input.Lines, func(l CreateARInvoiceLineInput) bool { return l.OfOrder }) {
+		return nil, ErrNothingToBill
 	}
 	if err := s.customerForCompany(ctx, companyID, input.CustomerID); err != nil {
 		return nil, err
@@ -392,6 +399,8 @@ func (s *Service) CreateARInvoiceFromDelivery(ctx context.Context, companyID int
 			UnitPrice:           line.UnitPrice,
 			DiscountPct:         line.DiscountPct,
 			TaxPct:              line.TaxPct,
+			Written:             line.Written,
+			OfOrder:             line.OfOrder,
 		})
 	}
 

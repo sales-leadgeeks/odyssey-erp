@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/categories"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
@@ -29,6 +30,7 @@ type Handler struct {
 	csrf            *internalShared.CSRFManager
 	sessions        *internalShared.SessionManager
 	rbac            rbac.Middleware
+	pool            *pgxpool.Pool // of further units, see SetUnits
 }
 
 func NewHandler(
@@ -117,9 +119,9 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 	category, _ := h.categoryService.Get(r.Context(), shared.ScopeFrom(r.Context()).CompanyID, product.CategoryID)
 	unit, _ := h.unitService.Get(r.Context(), product.UnitID)
 	tax, _ := h.taxService.Get(r.Context(), product.TaxID)
-	h.render(w, r, "pages/masterdata/product_detail.html", map[string]any{
-		"Product": product, "Category": category.Name, "Unit": unit.Name, "Tax": tax.Name,
-	}, http.StatusOK)
+	data := map[string]any{"Product": product, "Category": category.Name, "Unit": unit.Name, "Tax": tax.Name}
+	h.unitsOf(r, product, unit.Code, data)
+	h.render(w, r, "pages/masterdata/product_detail.html", data, http.StatusOK)
 }
 
 func (h *Handler) Form(w http.ResponseWriter, r *http.Request) {
@@ -176,7 +178,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		ts, _, _ := h.taxService.List(r.Context(), shared.ListFilters{})
 		suppliers, _, _ := h.supplierService.List(r.Context(), shared.ListFilters{Limit: 500})
 		h.render(w, r, "pages/masterdata/product_form.html", map[string]any{
-			"Errors":     map[string]string{"general": internalShared.UserSafeMessage(err)},
+			"Errors":     map[string]string{"general": internalShared.UserMessage(err)},
 			"Product":    nil,
 			"Categories": cats,
 			"Units":      us,
@@ -272,7 +274,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		ts, _, _ := h.taxService.List(r.Context(), shared.ListFilters{})
 		suppliers, _, _ := h.supplierService.List(r.Context(), shared.ListFilters{Limit: 500})
 		h.render(w, r, "pages/masterdata/product_form.html", map[string]any{
-			"Errors":     map[string]string{"general": internalShared.UserSafeMessage(err)},
+			"Errors":     map[string]string{"general": internalShared.UserMessage(err)},
 			"Product":    product,
 			"Categories": cats,
 			"Units":      us,

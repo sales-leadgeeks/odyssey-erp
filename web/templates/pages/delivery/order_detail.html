@@ -143,9 +143,9 @@
                                         <div class="font-medium" data-verbatim>{{ .ProductName }}</div>
                                         <div class="text-xs text-muted" data-verbatim>{{ .ProductCode }}</div>
                                     </td>
-                                    <td class="numeric-right text-muted">{{ formatQuantity .SOLineQuantity }}</td>
-                                    <td class="numeric-right font-bold text-primary">{{ formatQuantity .QuantityToDeliver }}</td>
-                                    <td>{{ or .UOM "-" }}</td>
+                                    <td class="numeric-right text-muted">{{ formatQuantity .SOLineQuantity }}{{ if .Written.ID }} <span data-verbatim>{{ .UOM }}</span>{{ end }}</td>
+                                    <td class="numeric-right font-bold text-primary">{{ formatQuantity .Leaves }}{{ if .Written.ID }}<div class="text-xs text-muted">= <span>{{ formatQuantity .QuantityToDeliver }}</span> <span data-verbatim>{{ .UOM }}</span></div>{{ end }}</td>
+                                    <td data-verbatim>{{ or .LeavesIn "-" }}</td>
                                     <td class="text-sm text-secondary" data-verbatim>{{ if .Notes }}{{ .Notes }}{{ else }}-{{ end }}</td>
                                 </tr>
                                 {{ end }}

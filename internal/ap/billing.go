@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // What entering and matching an invoice refuses.
@@ -76,11 +78,46 @@ func lineAmounts(quantity, unitPrice, discountPct, taxPct float64) (a amounts, e
 	return a, nil
 }
 
+// amounts are those of the line that will be stored.
+func (l CreateAPInvoiceLineInput) amounts() (amounts, error) {
+	return billedAmounts(l.Written.Or(l.Quantity, l.UnitPrice), l.DiscountPct, l.TaxPct, l.Net)
+}
+
+// billedAmounts are those of a line as it is written, or with this net amount.
+func billedAmounts(w units.Written, discountPct, taxPct float64, net *fx.Decimal) (amounts, error) {
+	a, err := lineAmounts(w.Quantity, w.Price, discountPct, taxPct)
+	if err != nil || net == nil {
+		return a, err
+	}
+	rate, err := fx.FromLegacyFloat(taxPct, 2)
+	a.net, a.tax = *net, net.Mul(rate).Div(fx.MustDecimal("100")).Round(2)
+	a.total = a.net.Add(a.tax)
+	return a, err
+}
+
+// bill puts a quantity of a line of the order on an invoice, in the unit of the order if it comes out in that. The invoice
+// bills its part of what the line costs. facts remember it for the next line.
+func bill(line procurement.POLine, receiptLine *int64, facts map[int64]OrderFact, quantity fx.Decimal) CreateAPInvoiceLineInput {
+	fact := facts[line.ID]
+	billed := billLine(line, receiptLine, fact, quantity)
+	if !fact.Unit.Base() {
+		net := fact.part(quantity)
+		billed.Net = &net
+		if of, ok := fact.Unit.FromBase(billed.Quantity); ok {
+			billed.Written = units.Written{Unit: fact.Unit, Quantity: of, Price: fact.UnitPrice.Float64()}
+		}
+		fact.LineBilled = fact.LineBilled.Add(quantity)
+		facts[line.ID] = fact
+	}
+	return billed
+}
+
 // leftToBill returns the lines of an order with what can be invoiced of them: what has come
 // and was not billed, or what was ordered if nothing has come yet. Several lines of one
 // product share it in their order, each up to what is left of itself.
 func leftToBill(lines []procurement.POLine, facts map[int64]OrderFact) []CreateAPInvoiceLineInput {
 	zero := fx.MustDecimal("0")
+	facts = maps.Clone(facts)
 	left := map[int64]fx.Decimal{} // by product
 	for _, fact := range facts {
 		basis := fact.Ordered
@@ -104,7 +141,7 @@ func leftToBill(lines []procurement.POLine, facts map[int64]OrderFact) []CreateA
 			continue
 		}
 		left[line.ProductID] = left[line.ProductID].Sub(quantity)
-		billed = append(billed, billLine(line, nil, fact, quantity))
+		billed = append(billed, bill(line, nil, facts, quantity))
 	}
 	return billed
 }
@@ -114,6 +151,7 @@ func leftToBill(lines []procurement.POLine, facts map[int64]OrderFact) []CreateA
 // take it, one after the other.
 func billReceipt(received []procurement.GRNLine, lines []procurement.POLine, facts map[int64]OrderFact) ([]CreateAPInvoiceLineInput, error) {
 	zero := fx.MustDecimal("0")
+	facts = maps.Clone(facts)
 	left := map[int64]fx.Decimal{} // by line of the order
 	for id, fact := range facts {
 		left[id] = fact.LineOrdered.Sub(fact.LineBilled)
@@ -138,7 +176,7 @@ func billReceipt(received []procurement.GRNLine, lines []procurement.POLine, fac
 				continue
 			}
 			left[line.ID], rest = left[line.ID].Sub(quantity), rest.Sub(quantity)
-			billed = append(billed, billLine(line, &receipt.ID, facts[line.ID], quantity))
+			billed = append(billed, bill(line, &receipt.ID, facts, quantity))
 		}
 	}
 	return billed, nil
@@ -152,10 +190,42 @@ func billLine(line procurement.POLine, receiptLine *int64, fact OrderFact, quant
 	return CreateAPInvoiceLineInput{POLineID: &line.ID, GRNLineID: receiptLine, ProductID: line.ProductID, Description: description, Quantity: quantity.Float64(), UnitPrice: fact.Price.Float64(), TaxPct: fact.TaxPct.Float64()}
 }
 
-// BilledLine is what a supplier billed for a line of a draft.
+// BilledLine is what a supplier billed for a line of a draft: so many of a unit, at a price for one of it.
 type BilledLine struct {
 	ID                          int64
 	Quantity, UnitPrice, TaxPct float64
+	Unit                        *string       // nil leaves the one that the line has
+	Written                     units.Written // which EnterBill fills in, with Quantity and UnitPrice in the base unit
+}
+
+// LineUnits are the units that a line of an invoice can be written in.
+type LineUnits struct {
+	Base    string // the name of the base unit of the product
+	Further []units.Unit
+}
+
+// write is what was billed as the line will have it.
+func (u LineUnits) write(line BilledLine, was APInvoiceLine) (APInvoiceLine, error) {
+	unit := was.Written.Unit
+	if line.Unit != nil && *line.Unit != unit.Name {
+		unit = units.Unit{}
+		if name := strings.TrimSpace(*line.Unit); name != "" && name != u.Base {
+			at := slices.IndexFunc(u.Further, func(f units.Unit) bool { return strings.EqualFold(f.Name, name) })
+			if at < 0 {
+				return was, shared.NewValidationError("", "Produk ini tidak dibeli per "+shared.CleanText(name, 40)+" / This product is not bought by "+shared.CleanText(name, 40))
+			}
+			unit = u.Further[at]
+		}
+	}
+	price := line.UnitPrice
+	if !unit.Base() {
+		price = fx.Exact(price).Round(4).Float64()
+	} else if len(u.Further) == 0 { // as it was before there were units
+		line.Quantity = fx.Exact(line.Quantity).Round(4).Float64()
+	}
+	var err error
+	was.Quantity, was.UnitPrice, was.Written, err = unit.Write(line.Quantity, price, u.Base, 4)
+	return was, err
 }
 
 // BilledInvoice is what a supplier billed.
@@ -192,7 +262,13 @@ func (s *Service) EnterBill(ctx context.Context, in BilledInvoice) (MatchingRun,
 	sum := amounts{zero, zero, zero}
 	values := make(map[int64]amounts, len(in.Lines))
 	changed := false
-	for _, line := range in.Lines {
+	of, err := s.repo.BilledUnits(ctx, in.CompanyID, in.InvoiceID)
+	if err != nil {
+		return MatchingRun{}, err
+	}
+	in.Lines = slices.Clone(in.Lines)
+	for at := range in.Lines {
+		line := &in.Lines[at]
 		if line.Quantity < 0 || line.Quantity >= largestOnLine || line.UnitPrice < 0 || line.UnitPrice >= largestOnLine || line.TaxPct < 0 || line.TaxPct > 100 {
 			if line.Quantity >= largestOnLine || line.UnitPrice >= largestOnLine {
 				return MatchingRun{}, ErrTooMuch
@@ -203,13 +279,27 @@ func (s *Service) EnterBill(ctx context.Context, in BilledInvoice) (MatchingRun,
 		if i < 0 {
 			return MatchingRun{}, ErrInvoiceNotFound
 		}
-		a, err := lineAmounts(line.Quantity, line.UnitPrice, invoice.Lines[i].DiscountPct, line.TaxPct)
+		was := invoice.Lines[i]
+		billed, err := of[line.ID].write(*line, was)
+		if err != nil {
+			return MatchingRun{}, err
+		}
+		// What nobody has changed keeps its amount, which can have a cent of the order that quantity times price has not.
+		var net *fx.Decimal
+		if billed.Billed() == was.Billed() {
+			value, err := fx.FromLegacyFloat(was.Subtotal, 2)
+			if err != nil {
+				return MatchingRun{}, ErrBilledAmounts
+			}
+			net = &value
+		}
+		a, err := billedAmounts(billed.Billed(), was.DiscountPct, line.TaxPct, net)
 		if err != nil {
 			return MatchingRun{}, ErrBilledAmounts
 		}
+		changed = changed || net == nil || was.TaxPct != line.TaxPct
+		line.Quantity, line.UnitPrice, line.Written = billed.Quantity, billed.UnitPrice, billed.Written
 		values[line.ID] = a
-		was := invoice.Lines[i]
-		changed = changed || was.Quantity != line.Quantity || was.UnitPrice != line.UnitPrice || was.TaxPct != line.TaxPct
 		sum = amounts{sum.net.Add(a.net), sum.tax.Add(a.tax), sum.total.Add(a.total)}
 	}
 	if len(values) != len(invoice.Lines) || !slices.ContainsFunc(in.Lines, func(l BilledLine) bool { return l.Quantity > 0 }) {
@@ -262,6 +352,7 @@ func (s *Service) MatchAgain(ctx context.Context, companyID, invoiceID, userID i
 // MatchedLine is a line of an invoice with what the last run found.
 type MatchedLine struct {
 	APInvoiceLine
+	Units  LineUnits
 	Result *MatchingRunLine
 }
 
@@ -299,8 +390,12 @@ func (s *Service) Matching(ctx context.Context, companyID, invoiceID int64) (Mat
 			view.Moved = invoice.Status == APStatusDraft && !standing.current()
 		}
 	}
+	of, err := s.repo.BilledUnits(ctx, companyID, invoiceID)
+	if err != nil {
+		return view, err
+	}
 	for _, line := range invoice.Lines {
-		view.Lines = append(view.Lines, MatchedLine{APInvoiceLine: line, Result: results[line.ID]})
+		view.Lines = append(view.Lines, MatchedLine{APInvoiceLine: line, Units: of[line.ID], Result: results[line.ID]})
 	}
 	view.Exceptions, err = NewExceptionService(s.repo).ListExceptionsForCompany(ctx, companyID, "", 0, invoiceID, 20, 0)
 	return view, err

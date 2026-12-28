@@ -11,7 +11,8 @@ Menjamin alur pengadaan PR → PO → GRN → AP berjalan konsisten, terdokument
 
 ## Langkah Operasional
 1. **Permintaan pembelian (PR)**, `/procurement/prs`
-   - Tulis kode atau nama produk, jumlah, dan untuk apa. **Tambah baris** untuk produk lain.
+   - Tulis kode atau nama produk, jumlah, dan untuk apa. **Tambah baris** untuk produk lain. Produk yang dibeli per karton
+     dapat ditulis per karton di semua dokumen pembelian: lihat [Units per product](units.md).
    - Permintaan disimpan sebagai draf atas nama yang membuatnya. Tekan **Ajukan** setelah lengkap.
    - Tombol di dasbor persediaan membuat permintaan untuk stok di bawah minimum, per pemasok
      pilihan, dikurangi yang sudah diminta atau dipesan dan belum datang.

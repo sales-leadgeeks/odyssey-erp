@@ -13,10 +13,12 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 const requestList = "/procurement/rfqs"
@@ -104,11 +106,11 @@ func (h *Handler) requestDetail(w http.ResponseWriter, r *http.Request, problem 
 }
 
 // requestLine is a line of the form as it was typed.
-type requestLine struct{ Product, Quantity, Note, PRLine string }
+type requestLine struct{ Product, Quantity, Unit, Note, PRLine string }
 
 func requestLines(r *http.Request) (lines []requestLine) {
 	for i := range r.PostForm["product"] {
-		line := requestLine{Product: column(r, "product", i), Quantity: column(r, "qty", i), Note: column(r, "line_note", i), PRLine: column(r, "pr_line_id", i)}
+		line := requestLine{Product: column(r, "product", i), Quantity: column(r, "qty", i), Unit: column(r, "unit", i), Note: column(r, "line_note", i), PRLine: column(r, "pr_line_id", i)}
 		if line.Product != "" || line.Quantity != "" {
 			lines = append(lines, line)
 		}
@@ -144,7 +146,12 @@ func (h *Handler) newRequest(w http.ResponseWriter, r *http.Request) {
 		names[i] = "#" + strconv.FormatInt(row.ProductID, 10)
 	}
 	products, err := h.choices.Find(r.Context(), company, names)
-	if err != nil {
+	ids := make([]int64, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	written, err2 := units.Of(r.Context(), h.service.pool, units.RequestLines, ids)
+	if err := errors.Join(err, err2); err != nil {
 		h.fail(w, r, err)
 		return
 	}
@@ -156,6 +163,9 @@ func (h *Handler) newRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		lines[i] = requestLine{Product: products[names[i]].Label(), Quantity: short(fmt.Sprint(wanted)), Note: row.Note, PRLine: idText(row.ID)}
+		if w := written[row.ID]; !w.Base() {
+			lines[i].Quantity, lines[i].Unit = strconv.FormatFloat(w.Quantity, 'f', -1, 64), w.Name
+		}
 	}
 	form["pr"] = request.Number
 	h.requestForm(w, r, nil, form, lines, []string{idText(request.SupplierID.Int64)}, nil)
@@ -174,6 +184,9 @@ func (h *Handler) editRequest(w http.ResponseWriter, r *http.Request) {
 	lines, suppliers := make([]requestLine, len(request.Lines)), make([]string, len(request.Suppliers))
 	for i, line := range request.Lines {
 		lines[i] = requestLine{Product: choices.Product{SKU: line.Sku, Name: line.Name}.Label(), Quantity: short(line.Quantity), Note: line.Note, PRLine: idText(line.PrLineID)}
+		if !line.furtherUnit().Base() {
+			lines[i].Unit = line.Unit
+		}
 	}
 	for i, asked := range request.Suppliers {
 		suppliers[i] = idText(asked.SupplierID)
@@ -199,7 +212,11 @@ func (h *Handler) requestForm(w http.ResponseWriter, r *http.Request, request *R
 	if request != nil {
 		title = "Ubah permintaan penawaran / Edit request for quotation"
 	}
-	data := map[string]any{"R": request, "Form": form, "Lines": lines, "Blank": requestLine{}, "Asked": asked, "Products": products, "Suppliers": suppliers}
+	used := make([]string, len(lines))
+	for i, line := range lines {
+		used[i] = line.Unit
+	}
+	data := map[string]any{"Units": choices.UnitNames(products, choices.Buying, used...), "R": request, "Form": form, "Lines": lines, "Blank": requestLine{}, "Asked": asked, "Products": products, "Suppliers": suppliers}
 	if problem != nil {
 		h.logger.WarnContext(r.Context(), "request for quotation", slog.Any("error", problem))
 		status, data["Problem"] = http.StatusBadRequest, shared.UserMessage(problem)
@@ -262,6 +279,12 @@ func (h *Handler) readRequest(r *http.Request, lines []requestLine, was *Request
 	if err != nil {
 		return in, err
 	}
+	var before []int64
+	if was != nil {
+		for _, line := range was.Lines {
+			before = append(before, line.UnitID)
+		}
+	}
 	for i, line := range lines {
 		product, ok := found[line.Product]
 		if !ok {
@@ -277,7 +300,15 @@ func (h *Handler) readRequest(r *http.Request, lines []requestLine, was *Request
 		if wanted.Round(4).IsZero() || wanted.Cmp(largest) >= 0 {
 			return in, choices.Problem(i, "isi jumlah di atas nol", "enter a quantity above zero")
 		}
-		in.Lines = append(in.Lines, RequestLineInput{ProductID: product.ID, PRLineID: shared.FormID(line.PRLine), Quantity: wanted, Note: line.Note})
+		unit, err := product.UnitNamed(line.Unit, choices.Buying, before...)
+		if err != nil {
+			return in, choices.InLine(i, err)
+		}
+		base, _, written, err := unit.Write(wanted.Float64(), 0, product.Unit, 4)
+		if err != nil {
+			return in, choices.InLine(i, err)
+		}
+		in.Lines = append(in.Lines, RequestLineInput{ProductID: product.ID, PRLineID: shared.FormID(line.PRLine), Quantity: fx.Exact(base), Written: written, Note: line.Note})
 	}
 	return in, nil
 }

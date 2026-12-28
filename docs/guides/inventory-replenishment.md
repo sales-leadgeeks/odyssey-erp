@@ -12,6 +12,8 @@ Each product has an inventory policy configured in **Master Data → Products**:
 * **Traceability:** choose either batch/lot tracking or serial-number tracking;
   a product cannot use both modes.
 
+A product can have further units, such as a carton of 12; stock stays in the base unit ([Units per product](units.md)).
+
 ## Receiving stock
 
 Create a Goods Receipt (GRN) as usual. For a batch-tracked product, enter a lot

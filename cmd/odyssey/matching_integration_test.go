@@ -189,8 +189,10 @@ type matchingSuite struct {
 	ledger                       map[string]int64
 }
 
-func newMatchingSuite(t *testing.T) *matchingSuite {
-	m := &matchingSuite{httpSuite: newHTTPSuiteFor(t, "full")}
+func newMatchingSuite(t *testing.T) *matchingSuite { return newMatchingSuiteFor(t, "full") }
+
+func newMatchingSuiteFor(t *testing.T, profile string) *matchingSuite {
+	m := &matchingSuite{httpSuite: newHTTPSuiteFor(t, profile)}
 	m.company, _, m.supplier = m.httpSuite.company("A")
 	_, m.clerk = m.everything("clerk", m.company)
 	_, m.boss = m.everything("boss", m.company)

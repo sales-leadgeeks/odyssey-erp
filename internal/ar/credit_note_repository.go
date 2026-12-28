@@ -13,6 +13,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 func (r *Repository) GenerateCreditNoteNumber(ctx context.Context, companyID int64) (string, error) {
@@ -71,6 +72,9 @@ type creditNoteCreateTx interface {
 type creditedLine struct {
 	CreateARCreditNoteLineInput
 	quantity, subtotal, tax fx.Decimal
+	// Of a line of an invoice for an order in a further unit: what it was as a whole. It has its part of the order, which
+	// can be another cent than quantity times price.
+	wholeQuantity, wholeSubtotal *fx.Decimal
 }
 
 // credited values a line at its price, and at most at what is left of the
@@ -84,6 +88,10 @@ func credited(line CreateARCreditNoteLineInput, left creditedLine, known bool) (
 	out := creditedLine{CreateARCreditNoteLineInput: line, quantity: quantity}
 	if out.subtotal, out.tax, err = lineAmounts(line.Quantity, line.UnitPrice, line.DiscountPct, line.TaxPct); err != nil || !known {
 		return out, err
+	}
+	if left.wholeQuantity != nil {
+		out.subtotal = units.Part(*left.wholeSubtotal, *left.wholeQuantity, left.wholeQuantity.Sub(left.quantity), left.wholeSubtotal.Sub(left.subtotal), quantity)
+		out.tax = out.subtotal.Mul(fx.Exact(line.TaxPct)).Div(fx.MustDecimal("100")).Round(2)
 	}
 	if quantity.Cmp(left.quantity) >= 0 || out.subtotal.Cmp(left.subtotal) > 0 {
 		out.subtotal = left.subtotal
@@ -136,13 +144,13 @@ func createCreditNoteTx(ctx context.Context, tx creditNoteCreateTx, input Create
 			return nil, err
 		}
 		if known { // two lines of a return may be of one line of the invoice
-			left[line.ARInvoiceLineID] = creditedLine{quantity: of.quantity.Sub(lines[i].quantity), subtotal: of.subtotal.Sub(lines[i].subtotal), tax: of.tax.Sub(lines[i].tax)}
+			left[line.ARInvoiceLineID] = creditedLine{wholeQuantity: of.wholeQuantity, wholeSubtotal: of.wholeSubtotal, quantity: of.quantity.Sub(lines[i].quantity), subtotal: of.subtotal.Sub(lines[i].subtotal), tax: of.tax.Sub(lines[i].tax)}
 		}
 		subtotal, taxAmount = subtotal.Add(lines[i].subtotal), taxAmount.Add(lines[i].tax)
 	}
 	total := subtotal.Add(taxAmount)
 	if total.Cmp(fx.Decimal{}) <= 0 {
-		return nil, errors.New("ar: credit note total must be positive")
+		return nil, ErrNothingToCredit
 	}
 
 	creditNote := &ARCreditNote{
@@ -183,7 +191,8 @@ func (t *txRepo) leftToCredit(ctx context.Context, invoiceID int64) (map[int64]c
 	if _, err := t.tx.Exec(ctx, `SELECT 1 FROM ar_invoices WHERE id=$1 FOR UPDATE`, invoiceID); err != nil {
 		return nil, fmt.Errorf("ar: lock invoice %d: %w", invoiceID, err)
 	}
-	rows, err := t.tx.Query(ctx, `SELECT l.id, (l.quantity-COALESCE(SUM(c.quantity),0))::text, TRUNC(l.subtotal-COALESCE(SUM(c.subtotal),0),2)::text, TRUNC(l.tax_amount-COALESCE(SUM(c.tax_amount),0),2)::text
+	rows, err := t.tx.Query(ctx, `SELECT l.id, (l.quantity-COALESCE(SUM(c.quantity),0))::text, TRUNC(l.subtotal-COALESCE(SUM(c.subtotal),0),2)::text, TRUNC(l.tax_amount-COALESCE(SUM(c.tax_amount),0),2)::text,
+			l.quantity::text, TRUNC(l.subtotal,2)::text, l.quantity>0 AND (l.written_unit_id IS NOT NULL OR EXISTS (SELECT 1 FROM delivery_order_lines d JOIN sales_order_lines s ON s.id=d.sales_order_line_id WHERE d.id=l.delivery_order_line_id AND s.written_unit_id IS NOT NULL))
 		FROM ar_invoice_lines l LEFT JOIN (ar_credit_note_lines c JOIN ar_credit_notes n ON n.id=c.ar_credit_note_id AND n.status<>'VOID') ON c.ar_invoice_line_id=l.id
 		WHERE l.ar_invoice_id=$1 GROUP BY l.id`, invoiceID)
 	if err != nil {
@@ -191,14 +200,19 @@ func (t *txRepo) leftToCredit(ctx context.Context, invoiceID int64) (map[int64]c
 	}
 	left := map[int64]creditedLine{}
 	var id int64
-	var texts [3]string
-	_, err = pgx.ForEachRow(rows, []any{&id, &texts[0], &texts[1], &texts[2]}, func() error {
+	var texts [5]string
+	var part bool
+	_, err = pgx.ForEachRow(rows, []any{&id, &texts[0], &texts[1], &texts[2], &texts[3], &texts[4], &part}, func() error {
 		var line creditedLine
 		var err error
-		for i, value := range []*fx.Decimal{&line.quantity, &line.subtotal, &line.tax} {
+		var whole, value fx.Decimal
+		for i, value := range []*fx.Decimal{&line.quantity, &line.subtotal, &line.tax, &whole, &value} {
 			if *value, err = fx.ParseDecimal(texts[i]); err != nil {
 				return err
 			}
+		}
+		if part {
+			line.wholeQuantity, line.wholeSubtotal = &whole, &value
 		}
 		left[id] = line
 		return nil
@@ -224,11 +238,15 @@ func (t *txRepo) insertCreditNote(ctx context.Context, creditNote *ARCreditNote,
 		INSERT INTO ar_credit_note_lines (
 			ar_credit_note_id, ar_invoice_line_id, return_delivery_order_line_id, product_id,
 			description, quantity, unit_price, discount_pct, tax_pct, subtotal, tax_amount, total, created_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW())`
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW()) RETURNING id`
 	for _, line := range lines {
-		if _, err := t.tx.Exec(ctx, lineSQL, creditNote.ID, nullInt64(line.ARInvoiceLineID),
+		var id int64
+		if err := t.tx.QueryRow(ctx, lineSQL, creditNote.ID, nullInt64(line.ARInvoiceLineID),
 			nullInt64(line.ReturnDeliveryOrderLineID), line.ProductID, line.Description, line.Quantity,
-			line.UnitPrice, line.DiscountPct, line.TaxPct, line.subtotal.String(), line.tax.String(), line.subtotal.Add(line.tax).String()); err != nil {
+			line.UnitPrice, line.DiscountPct, line.TaxPct, line.subtotal.String(), line.tax.String(), line.subtotal.Add(line.tax).String()).Scan(&id); err != nil {
+			return err
+		}
+		if err := units.Keep(ctx, t.tx, units.CreditNoteLines, id, line.Written); err != nil {
 			return err
 		}
 	}
@@ -310,9 +328,10 @@ func (r *Repository) GetARCreditNoteWithDetails(ctx context.Context, companyID, 
 
 func (r *Repository) listARCreditNoteLines(ctx context.Context, id int64) ([]ARCreditNoteLine, error) {
 	const query = `
-		SELECT id, ar_credit_note_id, ar_invoice_line_id, return_delivery_order_line_id, product_id,
-		       description, quantity, unit_price, discount_pct, tax_pct, subtotal, tax_amount, total, created_at
-		FROM ar_credit_note_lines WHERE ar_credit_note_id = $1 ORDER BY id`
+		SELECT l.id, l.ar_credit_note_id, l.ar_invoice_line_id, l.return_delivery_order_line_id, l.product_id,
+		       l.description, l.quantity, l.unit_price, l.discount_pct, l.tax_pct, l.subtotal, l.tax_amount, l.total, l.created_at,
+		       CASE WHEN BOOL_OR(l.written_unit_id IS NOT NULL OR ROUND(l.unit_price, 2) <> l.unit_price) OVER () THEN COALESCE(l.written_unit, u.code) ELSE '' END
+		FROM ar_credit_note_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id WHERE l.ar_credit_note_id = $1 ORDER BY l.id`
 	rows, err := r.pool.Query(ctx, query, id)
 	if err != nil {
 		return nil, err
@@ -324,14 +343,25 @@ func (r *Repository) listARCreditNoteLines(ctx context.Context, id int64) ([]ARC
 		var invoiceLineID, returnLineID pgtype.Int8
 		if err := rows.Scan(&line.ID, &line.ARCreditNoteID, &invoiceLineID, &returnLineID, &line.ProductID,
 			&line.Description, &line.Quantity, &line.UnitPrice, &line.DiscountPct, &line.TaxPct,
-			&line.Subtotal, &line.TaxAmount, &line.Total, &line.CreatedAt); err != nil {
+			&line.Subtotal, &line.TaxAmount, &line.Total, &line.CreatedAt, &line.Unit); err != nil {
 			return nil, err
 		}
 		line.ARInvoiceLineID = invoiceLineID.Int64
 		line.ReturnDeliveryOrderLineID = returnLineID.Int64
 		lines = append(lines, line)
 	}
-	return lines, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	ids := make([]int64, len(lines))
+	for i, line := range lines {
+		ids[i] = line.ID
+	}
+	written, err := units.Of(ctx, r.pool, units.CreditNoteLines, ids)
+	for i := range lines {
+		lines[i].Written = written[lines[i].ID]
+	}
+	return lines, err
 }
 
 func (r *Repository) ListARCreditNotes(ctx context.Context, req ListARCreditNotesRequest) ([]ARCreditNote, error) {

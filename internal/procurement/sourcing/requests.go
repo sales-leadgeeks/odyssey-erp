@@ -18,6 +18,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
 
@@ -44,7 +45,8 @@ type RequestInput struct {
 // RequestLineInput is a line of a request, perhaps for a line of a purchase request.
 type RequestLineInput struct {
 	ProductID, PRLineID int64
-	Quantity            fx.Decimal
+	Quantity            fx.Decimal // in the base unit
+	Written             units.Written
 	Note                string
 }
 
@@ -117,8 +119,11 @@ func (s *Service) SaveRequest(ctx context.Context, by Actor, id int64, in Reques
 			if err != nil {
 				return err
 			}
-			if added != 1 {
+			if len(added) != 1 {
 				return choices.Problem(i, "produk tidak dikenal", "unknown product")
+			}
+			if err := units.Keep(ctx, tx, units.AskedLines, added[0], line.Written); err != nil {
+				return err
 			}
 		}
 		slices.Sort(in.Suppliers)
@@ -344,10 +349,14 @@ type Wanted struct {
 	Offers []Offer
 }
 
+func (w Wanted) furtherUnit() units.Unit {
+	return units.Unit{ID: w.UnitID, Name: w.Unit, Num: w.Num, Den: w.Den}
+}
+
 // Offer is what one supplier takes for a line. ID is 0 when it offers nothing.
 type Offer struct {
 	ID          int64
-	Price, Base string // of a piece, as offered and in the currency of the company
+	Price, Base string // for one of the unit that was asked for, as offered and in the currency of the company
 	Days        int32
 	Note        string
 	Cheapest    bool // of those that count today
@@ -666,8 +675,12 @@ func (s *Service) orderFrom(ctx context.Context, tx pgx.Tx, by Actor, r Request,
 		if err := errors.Join(err, err2); err != nil {
 			return err
 		}
+		quantity, price, written, err := one.line.furtherUnit().Write(quantity, price, one.line.Sku, 4)
+		if err != nil {
+			return err
+		}
 		days = max(days, int(one.offer.Days))
-		input.Lines = append(input.Lines, procurement.POLineInput{ProductID: one.line.ProductID, TaxID: one.line.TaxID, Qty: quantity, Price: price, Note: one.offer.Note})
+		input.Lines = append(input.Lines, procurement.POLineInput{ProductID: one.line.ProductID, TaxID: one.line.TaxID, Qty: quantity, Price: price, Note: one.offer.Note, Written: written})
 	}
 	input.ExpectedDate = shared.BusinessToday().AddDate(0, 0, days)
 	order, err := s.orders.CreateOrderTx(ctx, tx, input)
@@ -696,8 +709,8 @@ func (s *Service) contractFrom(ctx context.Context, tx pgx.Tx, by Actor, r Reque
 	supplier := r.Suppliers[won[0].supplier]
 	in := ContractInput{SupplierID: supplier.SupplierID, Currency: supplier.Currency, From: shared.BusinessToday(), To: until, NoticeDays: 30, PaymentTerms: supplier.PaymentTerms, Note: r.Number}
 	for _, one := range won {
-		agreed := decimal(one.line.Quantity)
-		in.Lines = append(in.Lines, ContractLineInput{ProductID: one.line.ProductID, Price: decimal(one.offer.Price), Days: int(one.offer.Days), AgreedQuantity: &agreed})
+		agreed := decimal(one.line.BaseQuantity) // contracts are about the base unit
+		in.Lines = append(in.Lines, ContractLineInput{ProductID: one.line.ProductID, Price: units.Unit{}.PriceFrom(one.line.furtherUnit(), decimal(one.offer.Price), 4), Days: int(one.offer.Days), AgreedQuantity: &agreed})
 	}
 	if err := in.check(); err != nil {
 		return err

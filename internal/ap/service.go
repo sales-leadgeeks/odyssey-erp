@@ -220,7 +220,7 @@ func (s *Service) createInvoice(ctx context.Context, input CreateAPInvoiceInput,
 		zero := fx.MustDecimal("0")
 		sum := amounts{zero, zero, zero}
 		for _, line := range input.Lines {
-			a, err := lineAmounts(line.Quantity, line.UnitPrice, line.DiscountPct, line.TaxPct)
+			a, err := line.amounts()
 			if err != nil {
 				return err
 			}

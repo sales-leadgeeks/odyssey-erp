@@ -16,6 +16,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // Repository provides PostgreSQL backed persistence for AR.
@@ -112,6 +113,10 @@ func (r *Repository) CreateARInvoice(ctx context.Context, input CreateARInvoiceI
 	}
 
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		amounts, err := invoiceAmounts(ctx, tx, &input)
+		if err != nil {
+			return err
+		}
 		if err := tx.QueryRow(ctx, query,
 			input.Number,
 			input.CustomerID,
@@ -126,8 +131,8 @@ func (r *Repository) CreateARInvoice(ctx context.Context, input CreateARInvoiceI
 		).Scan(&inv.ID, &inv.CreatedAt, &inv.UpdatedAt); err != nil {
 			return err
 		}
-		for _, line := range input.Lines {
-			if err := insertInvoiceLine(ctx, tx, inv.ID, line); err != nil {
+		for i, line := range input.Lines {
+			if err := insertInvoiceLine(ctx, tx, inv.ID, line, amounts[i]); err != nil {
 				return err
 			}
 		}
@@ -165,11 +170,60 @@ func lineAmounts(quantity, unitPrice, discountPct, taxPct float64) (subtotal, ta
 	return subtotal, subtotal.Mul(figures[3]).Div(hundred).Round(2), nil
 }
 
-func insertInvoiceLine(ctx context.Context, tx pgx.Tx, invoiceID int64, line CreateARInvoiceLineInput) error {
-	subtotal, taxAmount, err := lineAmounts(line.Quantity, line.UnitPrice, line.DiscountPct, line.TaxPct)
-	if err != nil {
-		return err
+// lineMoney is what a line comes to before tax, and the tax.
+type lineMoney struct{ subtotal, tax fx.Decimal }
+
+// invoiceAmounts are those of the lines of an invoice. Where some of them bill a part of an order in a further unit, the
+// totals of the invoice are made of them. Two invoices for the same line of an order wait for each other, or neither
+// would know what the other has.
+func invoiceAmounts(ctx context.Context, tx pgx.Tx, input *CreateARInvoiceInput) ([]lineMoney, error) {
+	amounts, parts := make([]lineMoney, len(input.Lines)), false
+	billed := map[int64][2]fx.Decimal{} // by lines before this one, which are not stored yet
+	for i, line := range input.Lines {
+		var err error
+		if amounts[i].subtotal, amounts[i].tax, err = lineAmounts(line.Quantity, line.UnitPrice, line.DiscountPct, line.TaxPct); err != nil {
+			return nil, err
+		}
+		if !line.OfOrder || line.DeliveryOrderLineID <= 0 {
+			continue
+		}
+		parts = true
+		var order int64
+		if err := tx.QueryRow(ctx, `SELECT s.id FROM sales_order_lines s JOIN delivery_order_lines d ON d.sales_order_line_id=s.id WHERE d.id=$1 FOR NO KEY UPDATE OF s`, line.DeliveryOrderLineID).Scan(&order); err != nil {
+			return nil, fmt.Errorf("ar: order of delivery line %d: %w", line.DeliveryOrderLineID, err)
+		}
+		var texts [4]string
+		if err := tx.QueryRow(ctx, `SELECT s.quantity::text,ROUND(COALESCE(s.written_qty*s.written_price,s.quantity*s.unit_price)-s.discount_amount,2)::text,COALESCE(b.quantity,0)::text,COALESCE(b.subtotal,0)::text
+			FROM sales_order_lines s LEFT JOIN LATERAL (SELECT SUM(l.quantity) AS quantity,SUM(l.subtotal) AS subtotal FROM ar_invoice_lines l JOIN ar_invoices i ON i.id=l.ar_invoice_id AND i.status<>'VOID'
+				JOIN delivery_order_lines d ON d.id=l.delivery_order_line_id WHERE d.sales_order_line_id=s.id) b ON TRUE WHERE s.id=$1`, order).Scan(&texts[0], &texts[1], &texts[2], &texts[3]); err != nil {
+			return nil, fmt.Errorf("ar: what is billed of an order: %w", err)
+		}
+		var of [4]fx.Decimal
+		for k := range texts {
+			if of[k], err = fx.ParseDecimal(texts[k]); err != nil {
+				return nil, err
+			}
+		}
+		before, quantity := billed[order], fx.Exact(line.Quantity)
+		amounts[i].subtotal = units.Part(of[1], of[0], of[2].Add(before[0]), of[3].Add(before[1]), quantity)
+		amounts[i].tax = amounts[i].subtotal.Mul(fx.Exact(line.TaxPct)).Div(fx.MustDecimal("100")).Round(2)
+		billed[order] = [2]fx.Decimal{before[0].Add(quantity), before[1].Add(amounts[i].subtotal)}
 	}
+	if parts {
+		var subtotal, tax fx.Decimal
+		for _, a := range amounts {
+			subtotal, tax = subtotal.Add(a.subtotal), tax.Add(a.tax)
+		}
+		input.Subtotal, input.TaxAmount, input.Total = subtotal.Float64(), tax.Float64(), subtotal.Add(tax).Float64()
+		if input.Total <= 0 {
+			return nil, ErrNothingToBill
+		}
+	}
+	return amounts, nil
+}
+
+func insertInvoiceLine(ctx context.Context, tx pgx.Tx, invoiceID int64, line CreateARInvoiceLineInput, money lineMoney) error {
+	subtotal, taxAmount := money.subtotal, money.tax
 	total := subtotal.Add(taxAmount)
 
 	query := `
@@ -177,14 +231,15 @@ func insertInvoiceLine(ctx context.Context, tx pgx.Tx, invoiceID int64, line Cre
 			ar_invoice_id, delivery_order_line_id, product_id, description,
 			quantity, unit_price, discount_pct, tax_pct,
 			subtotal, tax_amount, total, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())`
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW()) RETURNING id`
 
 	var doLineID pgtype.Int8
 	if line.DeliveryOrderLineID > 0 {
 		doLineID = pgtype.Int8{Int64: line.DeliveryOrderLineID, Valid: true}
 	}
 
-	_, err = tx.Exec(ctx, query,
+	var id int64
+	err := tx.QueryRow(ctx, query,
 		invoiceID,
 		doLineID,
 		line.ProductID,
@@ -196,8 +251,11 @@ func insertInvoiceLine(ctx context.Context, tx pgx.Tx, invoiceID int64, line Cre
 		subtotal.String(),
 		taxAmount.String(),
 		total.String(),
-	)
-	return err
+	).Scan(&id)
+	if err != nil {
+		return err
+	}
+	return units.Keep(ctx, tx, units.InvoiceLines, id, line.Written)
 }
 
 // GetARInvoice retrieves an invoice of a company.
@@ -451,12 +509,12 @@ func (r *Repository) ListARInvoices(ctx context.Context, req ListARInvoicesReque
 // ListARInvoiceLines returns line items for an invoice.
 func (r *Repository) ListARInvoiceLines(ctx context.Context, invoiceID int64) ([]ARInvoiceLine, error) {
 	query := `
-		SELECT id, ar_invoice_id, delivery_order_line_id, product_id,
-			description, quantity, unit_price, discount_pct, tax_pct,
-			subtotal, tax_amount, total, created_at
-		FROM ar_invoice_lines
-		WHERE ar_invoice_id = $1
-		ORDER BY id`
+		SELECT l.id, l.ar_invoice_id, l.delivery_order_line_id, l.product_id,
+			l.description, l.quantity, l.unit_price, l.discount_pct, l.tax_pct,
+			l.subtotal, l.tax_amount, l.total, l.created_at, CASE WHEN BOOL_OR(l.written_unit_id IS NOT NULL OR ROUND(l.unit_price, 2) <> l.unit_price) OVER () THEN COALESCE(l.written_unit, u.code) ELSE '' END
+		FROM ar_invoice_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id
+		WHERE l.ar_invoice_id = $1
+		ORDER BY l.id`
 
 	rows, err := r.pool.Query(ctx, query, invoiceID)
 	if err != nil {
@@ -472,7 +530,7 @@ func (r *Repository) ListARInvoiceLines(ctx context.Context, invoiceID int64) ([
 		err := rows.Scan(
 			&line.ID, &line.ARInvoiceID, &doLineID, &line.ProductID,
 			&line.Description, &line.Quantity, &line.UnitPrice, &line.DiscountPct, &line.TaxPct,
-			&line.Subtotal, &line.TaxAmount, &line.Total, &line.CreatedAt,
+			&line.Subtotal, &line.TaxAmount, &line.Total, &line.CreatedAt, &line.Unit,
 		)
 		if err != nil {
 			return nil, err
@@ -481,8 +539,18 @@ func (r *Repository) ListARInvoiceLines(ctx context.Context, invoiceID int64) ([
 		line.DeliveryOrderLineID = doLineID.Int64
 		lines = append(lines, line)
 	}
-
-	return lines, nil
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	ids := make([]int64, len(lines))
+	for i, line := range lines {
+		ids[i] = line.ID
+	}
+	written, err := units.Of(ctx, r.pool, units.InvoiceLines, ids)
+	for i := range lines {
+		lines[i].Written = written[lines[i].ID]
+	}
+	return lines, err
 }
 
 // GetInvoiceBalance returns the balance for an invoice.

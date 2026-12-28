@@ -291,7 +291,11 @@ func idOrNil(id int64) *int64 {
 }
 
 func (h *Handler) scan(ctx context.Context, q request) (int64, any, error) {
-	result, err := h.service.Scan(ctx, q.company, q.id, q.user, strings.TrimSpace(q.PostFormValue("barcode")), q.PostFormValue("idempotency_key"), quantity(q.PostFormValue("quantity")))
+	counted := quantity(q.PostFormValue("quantity"))
+	if counted == 0 && strings.TrimSpace(q.PostFormValue("quantity")) != "" {
+		counted = -1 // something else than a number, which is not the same as nothing
+	}
+	result, err := h.service.Scan(ctx, q.company, q.id, q.user, strings.TrimSpace(q.PostFormValue("barcode")), q.PostFormValue("idempotency_key"), counted)
 	return q.id, result, err
 }
 

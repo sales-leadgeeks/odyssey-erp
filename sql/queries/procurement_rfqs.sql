@@ -19,7 +19,8 @@ SELECT r.id, r.number, r.status, r.response_due_at, r.commercial_terms AS terms,
 SELECT id, number, status, response_due_at, updated_at FROM rfqs WHERE id = @id AND company_id = @company_id FOR UPDATE;
 
 -- name: RequestedLines :many
-SELECT l.id, l.product_id, p.sku, p.name, u.code AS unit, l.quantity::text AS quantity, l.note, COALESCE(p.tax_id, 0)::bigint AS tax_id, COALESCE(l.pr_line_id, 0)::bigint AS pr_line_id, COALESCE(x.pr_id, 0)::bigint AS pr_id, COALESCE(h.number, '')::text AS pr_number
+-- In the unit that was asked for; base_quantity is the same in that of the product.
+SELECT l.id, l.product_id, p.sku, p.name, COALESCE(l.written_unit, u.code)::text AS unit, COALESCE(l.written_qty, l.quantity)::text AS quantity, l.quantity::text AS base_quantity, COALESCE(l.written_unit_id, 0)::bigint AS unit_id, COALESCE(l.written_num, 1)::bigint AS num, COALESCE(l.written_den, 1)::bigint AS den, l.note, COALESCE(p.tax_id, 0)::bigint AS tax_id, COALESCE(l.pr_line_id, 0)::bigint AS pr_line_id, COALESCE(x.pr_id, 0)::bigint AS pr_id, COALESCE(h.number, '')::text AS pr_number
 FROM rfq_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id LEFT JOIN pr_lines x ON x.id = l.pr_line_id LEFT JOIN prs h ON h.id = x.pr_id WHERE l.rfq_id = $1 ORDER BY l.line_order, l.id;
 
 -- name: AskedSuppliers :many
@@ -30,7 +31,7 @@ SELECT a.id, a.supplier_id, s.name, s.email, a.status, a.sent_to, a.invited_at, 
 FROM rfq_suppliers a JOIN suppliers s ON s.id = a.supplier_id LEFT JOIN rfq_bids b ON b.rfq_id = a.rfq_id AND b.supplier_id = a.supplier_id AND b.status = 'SUBMITTED' WHERE a.rfq_id = $1 ORDER BY s.name, a.id;
 
 -- name: OfferedLines :many
-SELECT l.id, l.bid_id, l.rfq_line_id, l.unit_price::text AS price, l.lead_time_days AS days, l.note FROM rfq_bid_lines l JOIN rfq_bids b ON b.id = l.bid_id WHERE b.rfq_id = @rfq_id AND b.company_id = @company_id AND b.status = 'SUBMITTED' ORDER BY l.id;
+SELECT l.id, l.bid_id, l.rfq_line_id, COALESCE(l.written_price, l.unit_price)::text AS price, l.lead_time_days AS days, l.note FROM rfq_bid_lines l JOIN rfq_bids b ON b.id = l.bid_id WHERE b.rfq_id = @rfq_id AND b.company_id = @company_id AND b.status = 'SUBMITTED' ORDER BY l.id;
 
 -- name: AddQuotationRequest :one
 INSERT INTO rfqs (company_id, number, currency, response_due_at, commercial_terms, created_by) VALUES (@company_id, @number, @currency, @until, @terms, @actor_id) RETURNING id;
@@ -44,12 +45,12 @@ DELETE FROM rfq_lines WHERE rfq_id = $1;
 -- name: DropAskedSuppliers :exec
 DELETE FROM rfq_suppliers WHERE rfq_id = $1;
 
--- name: AddRequestedLine :execrows
+-- name: AddRequestedLine :many
 -- No row when the product belongs to another company. It is tied to the line of a purchase request that asks for the same
 -- product, whatever became of that: the award refuses to order a second time.
 INSERT INTO rfq_lines (rfq_id, product_id, quantity, note, line_order, pr_line_id)
 SELECT r.id, p.id, (@quantity::text)::numeric, @note::text, @place::int, (SELECT x.id FROM pr_lines x JOIN prs h ON h.id = x.pr_id WHERE x.id = @pr_line_id::bigint AND x.product_id = p.id AND h.company_id = r.company_id)
-FROM rfqs r JOIN products p ON p.company_id = r.company_id OR p.company_id IS NULL WHERE r.id = @rfq_id AND r.company_id = @company_id AND p.id = @product_id;
+FROM rfqs r JOIN products p ON p.company_id = r.company_id OR p.company_id IS NULL WHERE r.id = @rfq_id AND r.company_id = @company_id AND p.id = @product_id RETURNING rfq_lines.id;
 
 -- name: PurchaseRequestOfLine :one
 SELECT h.number, h.status FROM pr_lines x JOIN prs h ON h.id = x.pr_id WHERE x.id = @id AND x.product_id = @product_id AND h.company_id = @company_id::bigint;
@@ -79,8 +80,9 @@ RETURNING id;
 DELETE FROM rfq_bid_lines WHERE bid_id = $1;
 
 -- name: AddOfferedLine :execrows
-INSERT INTO rfq_bid_lines (bid_id, rfq_line_id, quantity, unit_price, unit_price_base, lead_time_days, note)
-SELECT b.id, l.id, l.quantity, (@price::text)::numeric, ROUND((@price::text)::numeric * b.fx_rate, 4), @days::int, @note::text FROM rfq_bids b JOIN rfq_lines l ON l.rfq_id = b.rfq_id WHERE b.id = @bid_id AND b.company_id = @company_id AND l.id = @rfq_line_id;
+-- The price is for the unit that was asked for.
+INSERT INTO rfq_bid_lines (bid_id, rfq_line_id, quantity, unit_price, unit_price_base, written_price, lead_time_days, note)
+SELECT b.id, l.id, l.quantity, ROUND((@price::text)::numeric * COALESCE(l.written_den, 1) / COALESCE(l.written_num, 1), 4), ROUND((@price::text)::numeric * COALESCE(l.written_den, 1) / COALESCE(l.written_num, 1) * b.fx_rate, 4), CASE WHEN l.written_unit_id IS NOT NULL THEN (@price::text)::numeric END, @days::int, @note::text FROM rfq_bids b JOIN rfq_lines l ON l.rfq_id = b.rfq_id WHERE b.id = @bid_id AND b.company_id = @company_id AND l.id = @rfq_line_id;
 
 -- name: SupplierAnswered :execrows
 -- With an offer, or without one when it says no. Who writes it is remembered, whoever wrote before.
@@ -98,7 +100,7 @@ SELECT EXISTS (SELECT 1 FROM rfq_suppliers a JOIN rfqs r ON r.id = a.rfq_id WHER
 UPDATE rfq_bids SET fx_rate = (@rate::text)::numeric, fx_rate_date = @rate_date, updated_at = NOW() WHERE rfq_id = @rfq_id AND company_id = @company_id AND currency = @currency AND status = 'SUBMITTED';
 
 -- name: ValueOfferedLines :exec
-UPDATE rfq_bid_lines l SET unit_price_base = ROUND(l.unit_price * b.fx_rate, 4) FROM rfq_bids b WHERE b.id = l.bid_id AND b.rfq_id = @rfq_id AND b.company_id = @company_id AND b.status = 'SUBMITTED';
+UPDATE rfq_bid_lines l SET unit_price_base = ROUND(COALESCE(l.written_price * q.written_den / q.written_num, l.unit_price) * b.fx_rate, 4) FROM rfq_bids b, rfq_lines q WHERE q.id = l.rfq_line_id AND b.id = l.bid_id AND b.rfq_id = @rfq_id AND b.company_id = @company_id AND b.status = 'SUBMITTED';
 
 -- name: AwardOfRequest :one
 -- One of an earlier release that was rejected, or never submitted, chose nobody.
@@ -113,8 +115,8 @@ INSERT INTO rfq_awards (rfq_id, company_id, kind, status, expected_warehouse_id,
 VALUES (@rfq_id, @company_id, @kind, 'APPROVED', NULLIF(@warehouse_id::bigint, 0), @note, @actor_id, @actor_id::bigint, NOW()) RETURNING id;
 
 -- name: AddAwardedLine :one
-INSERT INTO rfq_award_lines (award_id, rfq_line_id, bid_line_id, supplier_id, quantity, unit_price)
-SELECT @award_id::bigint, l.rfq_line_id, l.id, b.supplier_id, l.quantity, l.unit_price FROM rfq_bid_lines l JOIN rfq_bids b ON b.id = l.bid_id WHERE l.id = @bid_line_id AND b.company_id = @company_id RETURNING id;
+INSERT INTO rfq_award_lines (award_id, rfq_line_id, bid_line_id, supplier_id, quantity, unit_price, written_price)
+SELECT @award_id::bigint, l.rfq_line_id, l.id, b.supplier_id, l.quantity, l.unit_price, l.written_price FROM rfq_bid_lines l JOIN rfq_bids b ON b.id = l.bid_id WHERE l.id = @bid_line_id AND b.company_id = @company_id RETURNING id;
 
 -- name: OrderCameFromAward :exec
 UPDATE pos SET rfq_award_id = @award_id::bigint WHERE id = @id AND company_id = @company_id::bigint;
@@ -155,7 +157,7 @@ SELECT a.bid_line_id FROM rfq_award_lines a JOIN rfq_awards w ON w.id = a.award_
 SELECT r.id, r.number, EXISTS (SELECT 1 FROM po_lines l JOIN rfq_award_lines x ON x.id = l.rfq_award_line_id WHERE l.po_id = o.id AND x.supplier_id <> o.supplier_id) AS other_supplier,
     COALESCE((SELECT STRING_AGG(z.sku, ', ' ORDER BY z.missing, z.id) FROM (
         SELECT l.id, p.sku, FALSE AS missing FROM po_lines l JOIN products p ON p.id = l.product_id LEFT JOIN (rfq_award_lines x JOIN rfq_bid_lines y ON y.id = x.bid_line_id JOIN rfq_bids b ON b.id = y.bid_id) ON x.id = l.rfq_award_line_id
-        WHERE l.po_id = o.id AND (x.id IS NULL OR l.price <> x.unit_price OR l.qty <> x.quantity OR b.currency <> o.currency)
+        WHERE l.po_id = o.id AND (x.id IS NULL OR l.price <> x.unit_price OR l.written_price IS DISTINCT FROM x.written_price OR l.qty <> x.quantity OR b.currency <> o.currency)
         UNION ALL
         SELECT x.id, p.sku, TRUE FROM rfq_award_lines x JOIN rfq_lines q ON q.id = x.rfq_line_id JOIN products p ON p.id = q.product_id
         WHERE x.award_id = o.rfq_award_id AND x.supplier_id = o.supplier_id AND NOT EXISTS (SELECT 1 FROM po_lines l WHERE l.po_id = o.id AND l.rfq_award_line_id = x.id)) z), '')::text AS changed

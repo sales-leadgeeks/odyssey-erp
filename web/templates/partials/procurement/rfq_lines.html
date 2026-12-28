@@ -1,8 +1,8 @@
 {{ define "partials/procurement/rfq_line.html" }}
 <tr data-line>
-    <td class="table__wide"><input type="hidden" name="pr_line_id" value="{{ .PRLine }}"><input class="form-input" name="product" list="product-choices" required aria-label="Produk / Product" placeholder="Kode atau nama / Code or name" value="{{ .Product }}"></td>
-    <td><input class="form-input" name="qty" inputmode="decimal" required aria-label="Jumlah / Quantity" value="{{ .Quantity }}"></td>
-    <td><input class="form-input" name="line_note" maxlength="500" aria-label="Catatan untuk pemasok / Note for the suppliers" value="{{ .Note }}"></td>
+    <td class="table__wide"><input type="hidden" name="pr_line_id" value="{{ .Line.PRLine }}"><input class="form-input" name="product" list="product-choices" required aria-label="Produk / Product" placeholder="Kode atau nama / Code or name" value="{{ .Line.Product }}"></td>
+    <td><input class="form-input" name="qty" inputmode="decimal" required aria-label="Jumlah / Quantity" value="{{ .Line.Quantity }}">{{ template "partials/forms/unit_input.html" (dict "Units" .Units "Unit" .Line.Unit) }}</td>
+    <td><input class="form-input" name="line_note" maxlength="500" aria-label="Catatan untuk pemasok / Note for the suppliers" value="{{ .Line.Note }}"></td>
     <td><button type="button" class="btn btn--ghost btn--sm" data-line-remove hidden>Hapus / Remove</button></td>
 </tr>
 {{ end }}

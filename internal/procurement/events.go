@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 )
 
 // GRNLineEvent describes individual line values for integration mapping.
@@ -12,6 +14,7 @@ type GRNLineEvent struct {
 	ProductID int64
 	Qty       float64
 	UnitCost  float64
+	Value     *fx.Decimal // what the line costs; nil is Qty times UnitCost
 }
 
 // GRNPostedEvent captures details required to post a GRN to the ledger.

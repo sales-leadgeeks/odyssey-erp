@@ -908,6 +908,12 @@ type ApDebitNoteLine struct {
 	TaxAmount            pgtype.Numeric     `json:"tax_amount"`
 	Total                pgtype.Numeric     `json:"total"`
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	WrittenUnitID        pgtype.Int8        `json:"written_unit_id"`
+	WrittenUnit          pgtype.Text        `json:"written_unit"`
+	WrittenNum           pgtype.Int8        `json:"written_num"`
+	WrittenDen           pgtype.Int8        `json:"written_den"`
+	WrittenQty           pgtype.Numeric     `json:"written_qty"`
+	WrittenPrice         pgtype.Numeric     `json:"written_price"`
 }
 
 type ApException struct {
@@ -992,6 +998,12 @@ type ApInvoiceLine struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	PoLineID        pgtype.Int8        `json:"po_line_id"`
 	FreightChargeID pgtype.Int8        `json:"freight_charge_id"`
+	WrittenUnitID   pgtype.Int8        `json:"written_unit_id"`
+	WrittenUnit     pgtype.Text        `json:"written_unit"`
+	WrittenNum      pgtype.Int8        `json:"written_num"`
+	WrittenDen      pgtype.Int8        `json:"written_den"`
+	WrittenQty      pgtype.Numeric     `json:"written_qty"`
+	WrittenPrice    pgtype.Numeric     `json:"written_price"`
 }
 
 type ApInvoiceWithholding struct {
@@ -1272,6 +1284,12 @@ type ArCreditNoteLine struct {
 	TaxAmount                 pgtype.Numeric     `json:"tax_amount"`
 	Total                     pgtype.Numeric     `json:"total"`
 	CreatedAt                 pgtype.Timestamptz `json:"created_at"`
+	WrittenUnitID             pgtype.Int8        `json:"written_unit_id"`
+	WrittenUnit               pgtype.Text        `json:"written_unit"`
+	WrittenNum                pgtype.Int8        `json:"written_num"`
+	WrittenDen                pgtype.Int8        `json:"written_den"`
+	WrittenQty                pgtype.Numeric     `json:"written_qty"`
+	WrittenPrice              pgtype.Numeric     `json:"written_price"`
 }
 
 type ArInvoice struct {
@@ -1330,6 +1348,12 @@ type ArInvoiceLine struct {
 	TaxAmount           pgtype.Numeric     `json:"tax_amount"`
 	Total               pgtype.Numeric     `json:"total"`
 	CreatedAt           pgtype.Timestamptz `json:"created_at"`
+	WrittenUnitID       pgtype.Int8        `json:"written_unit_id"`
+	WrittenUnit         pgtype.Text        `json:"written_unit"`
+	WrittenNum          pgtype.Int8        `json:"written_num"`
+	WrittenDen          pgtype.Int8        `json:"written_den"`
+	WrittenQty          pgtype.Numeric     `json:"written_qty"`
+	WrittenPrice        pgtype.Numeric     `json:"written_price"`
 }
 
 type ArPayment struct {
@@ -2257,6 +2281,12 @@ type DeliveryOrderLine struct {
 	LineOrder         int32              `json:"line_order"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	WrittenUnitID     pgtype.Int8        `json:"written_unit_id"`
+	WrittenUnit       pgtype.Text        `json:"written_unit"`
+	WrittenNum        pgtype.Int8        `json:"written_num"`
+	WrittenDen        pgtype.Int8        `json:"written_den"`
+	WrittenQty        pgtype.Numeric     `json:"written_qty"`
+	WrittenPrice      pgtype.Numeric     `json:"written_price"`
 }
 
 // coordinates of customers and warehouses, for the order of the stops of a load
@@ -3111,6 +3141,13 @@ type GoodsReturnGrnLine struct {
 	LineOrder        int32              `json:"line_order"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	WrittenUnitID    pgtype.Int8        `json:"written_unit_id"`
+	WrittenUnit      pgtype.Text        `json:"written_unit"`
+	WrittenNum       pgtype.Int8        `json:"written_num"`
+	WrittenDen       pgtype.Int8        `json:"written_den"`
+	WrittenQty       pgtype.Numeric     `json:"written_qty"`
+	WrittenPrice     pgtype.Numeric     `json:"written_price"`
+	Value            pgtype.Numeric     `json:"value"`
 }
 
 type GrirClearing struct {
@@ -3153,6 +3190,14 @@ type GrnLine struct {
 	LotNumber     pgtype.Text    `json:"lot_number"`
 	ExpiryDate    pgtype.Date    `json:"expiry_date"`
 	SerialNumbers []string       `json:"serial_numbers"`
+	WrittenUnitID pgtype.Int8    `json:"written_unit_id"`
+	WrittenUnit   pgtype.Text    `json:"written_unit"`
+	WrittenNum    pgtype.Int8    `json:"written_num"`
+	WrittenDen    pgtype.Int8    `json:"written_den"`
+	WrittenQty    pgtype.Numeric `json:"written_qty"`
+	WrittenPrice  pgtype.Numeric `json:"written_price"`
+	Value         pgtype.Numeric `json:"value"`
+	ValueTyped    bool           `json:"value_typed"`
 }
 
 type HorizonIdempotencyKey struct {
@@ -5448,6 +5493,12 @@ type PoLine struct {
 	RfqAwardLineID pgtype.Int8    `json:"rfq_award_line_id"`
 	TaxRate        pgtype.Numeric `json:"tax_rate"`
 	ContractLineID pgtype.Int8    `json:"contract_line_id"`
+	WrittenUnitID  pgtype.Int8    `json:"written_unit_id"`
+	WrittenUnit    pgtype.Text    `json:"written_unit"`
+	WrittenNum     pgtype.Int8    `json:"written_num"`
+	WrittenDen     pgtype.Int8    `json:"written_den"`
+	WrittenQty     pgtype.Numeric `json:"written_qty"`
+	WrittenPrice   pgtype.Numeric `json:"written_price"`
 }
 
 type PoLineProgress struct {
@@ -5456,7 +5507,7 @@ type PoLineProgress struct {
 	ProductID      int64          `json:"product_id"`
 	OrderedQty     pgtype.Numeric `json:"ordered_qty"`
 	UnitPrice      pgtype.Numeric `json:"unit_price"`
-	OrderedAmount  int32          `json:"ordered_amount"`
+	OrderedAmount  interface{}    `json:"ordered_amount"`
 	ReceivedQty    int64          `json:"received_qty"`
 	InvoicedQty    int64          `json:"invoiced_qty"`
 	InvoicedAmount int64          `json:"invoiced_amount"`
@@ -5476,6 +5527,12 @@ type PoMatchingFact struct {
 	BilledQty      pgtype.Numeric `json:"billed_qty"`
 	LineOrderedQty pgtype.Numeric `json:"line_ordered_qty"`
 	LineBilledQty  pgtype.Numeric `json:"line_billed_qty"`
+	WrittenUnitID  pgtype.Int8    `json:"written_unit_id"`
+	WrittenUnit    pgtype.Text    `json:"written_unit"`
+	WrittenNum     pgtype.Int8    `json:"written_num"`
+	WrittenDen     pgtype.Int8    `json:"written_den"`
+	WrittenPrice   pgtype.Numeric `json:"written_price"`
+	LineValue      pgtype.Numeric `json:"line_value"`
 }
 
 type PortalAnalyticsEvent struct {
@@ -5678,6 +5735,12 @@ type PosTicketLine struct {
 	TaxAmount         pgtype.Numeric `json:"tax_amount"`
 	PriceSource       pgtype.Text    `json:"price_source"`
 	PriceListPeriodID pgtype.Int8    `json:"price_list_period_id"`
+	WrittenUnitID     pgtype.Int8    `json:"written_unit_id"`
+	WrittenUnit       pgtype.Text    `json:"written_unit"`
+	WrittenNum        pgtype.Int8    `json:"written_num"`
+	WrittenDen        pgtype.Int8    `json:"written_den"`
+	WrittenQty        pgtype.Numeric `json:"written_qty"`
+	WrittenPrice      pgtype.Numeric `json:"written_price"`
 }
 
 type Pr struct {
@@ -5692,11 +5755,17 @@ type Pr struct {
 }
 
 type PrLine struct {
-	ID        int64          `json:"id"`
-	PrID      int64          `json:"pr_id"`
-	ProductID int64          `json:"product_id"`
-	Qty       pgtype.Numeric `json:"qty"`
-	Note      string         `json:"note"`
+	ID            int64          `json:"id"`
+	PrID          int64          `json:"pr_id"`
+	ProductID     int64          `json:"product_id"`
+	Qty           pgtype.Numeric `json:"qty"`
+	Note          string         `json:"note"`
+	WrittenUnitID pgtype.Int8    `json:"written_unit_id"`
+	WrittenUnit   pgtype.Text    `json:"written_unit"`
+	WrittenNum    pgtype.Int8    `json:"written_num"`
+	WrittenDen    pgtype.Int8    `json:"written_den"`
+	WrittenQty    pgtype.Numeric `json:"written_qty"`
+	WrittenPrice  pgtype.Numeric `json:"written_price"`
 }
 
 type PriceList struct {
@@ -5710,12 +5779,13 @@ type PriceList struct {
 }
 
 type PriceListLine struct {
-	ID          int64          `json:"id"`
-	CompanyID   int64          `json:"company_id"`
-	PeriodID    int64          `json:"period_id"`
-	ProductID   int64          `json:"product_id"`
-	MinQuantity pgtype.Numeric `json:"min_quantity"`
-	Price       pgtype.Numeric `json:"price"`
+	ID            int64          `json:"id"`
+	CompanyID     int64          `json:"company_id"`
+	PeriodID      int64          `json:"period_id"`
+	ProductID     int64          `json:"product_id"`
+	MinQuantity   pgtype.Numeric `json:"min_quantity"`
+	Price         pgtype.Numeric `json:"price"`
+	ProductUnitID pgtype.Int8    `json:"product_unit_id"`
 }
 
 type PriceListPeriod struct {
@@ -5762,6 +5832,20 @@ type Product struct {
 	TrackSerial         bool           `json:"track_serial"`
 	WeightKg            pgtype.Numeric `json:"weight_kg"`
 	VolumeCbm           pgtype.Numeric `json:"volume_cbm"`
+}
+
+type ProductUnit struct {
+	ID        int64              `json:"id"`
+	ProductID int64              `json:"product_id"`
+	UnitID    int64              `json:"unit_id"`
+	Num       int64              `json:"num"`
+	Den       int64              `json:"den"`
+	Buys      bool               `json:"buys"`
+	Sells     bool               `json:"sells"`
+	Active    bool               `json:"active"`
+	Used      bool               `json:"used"`
+	CreatedBy int64              `json:"created_by"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type Project struct {
@@ -6084,6 +6168,12 @@ type QuotationLine struct {
 	PriceListPeriodID pgtype.Int8        `json:"price_list_period_id"`
 	PriceListed       pgtype.Numeric     `json:"price_listed"`
 	PriceReason       string             `json:"price_reason"`
+	WrittenUnitID     pgtype.Int8        `json:"written_unit_id"`
+	WrittenUnit       pgtype.Text        `json:"written_unit"`
+	WrittenNum        pgtype.Int8        `json:"written_num"`
+	WrittenDen        pgtype.Int8        `json:"written_den"`
+	WrittenQty        pgtype.Numeric     `json:"written_qty"`
+	WrittenPrice      pgtype.Numeric     `json:"written_price"`
 }
 
 type RateCard struct {
@@ -6241,6 +6331,12 @@ type ReturnDeliveryOrderLine struct {
 	LineOrder             int32              `json:"line_order"`
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
+	WrittenUnitID         pgtype.Int8        `json:"written_unit_id"`
+	WrittenUnit           pgtype.Text        `json:"written_unit"`
+	WrittenNum            pgtype.Int8        `json:"written_num"`
+	WrittenDen            pgtype.Int8        `json:"written_den"`
+	WrittenQty            pgtype.Numeric     `json:"written_qty"`
+	WrittenPrice          pgtype.Numeric     `json:"written_price"`
 }
 
 type Rfq struct {
@@ -6293,6 +6389,7 @@ type RfqAwardLine struct {
 	FreightAmount pgtype.Numeric `json:"freight_amount"`
 	PoID          pgtype.Int8    `json:"po_id"`
 	PoLineID      pgtype.Int8    `json:"po_line_id"`
+	WrittenPrice  pgtype.Numeric `json:"written_price"`
 }
 
 type RfqBid struct {
@@ -6330,6 +6427,7 @@ type RfqBidLine struct {
 	CommercialScore      int32          `json:"commercial_score"`
 	SupplierRatingScore  int32          `json:"supplier_rating_score"`
 	Note                 string         `json:"note"`
+	WrittenPrice         pgtype.Numeric `json:"written_price"`
 }
 
 type RfqComparisonSnapshot struct {
@@ -6343,13 +6441,19 @@ type RfqComparisonSnapshot struct {
 }
 
 type RfqLine struct {
-	ID        int64          `json:"id"`
-	RfqID     int64          `json:"rfq_id"`
-	PrLineID  pgtype.Int8    `json:"pr_line_id"`
-	ProductID int64          `json:"product_id"`
-	Quantity  pgtype.Numeric `json:"quantity"`
-	Note      string         `json:"note"`
-	LineOrder int32          `json:"line_order"`
+	ID            int64          `json:"id"`
+	RfqID         int64          `json:"rfq_id"`
+	PrLineID      pgtype.Int8    `json:"pr_line_id"`
+	ProductID     int64          `json:"product_id"`
+	Quantity      pgtype.Numeric `json:"quantity"`
+	Note          string         `json:"note"`
+	LineOrder     int32          `json:"line_order"`
+	WrittenUnitID pgtype.Int8    `json:"written_unit_id"`
+	WrittenUnit   pgtype.Text    `json:"written_unit"`
+	WrittenNum    pgtype.Int8    `json:"written_num"`
+	WrittenDen    pgtype.Int8    `json:"written_den"`
+	WrittenQty    pgtype.Numeric `json:"written_qty"`
+	WrittenPrice  pgtype.Numeric `json:"written_price"`
 }
 
 type RfqSupplier struct {
@@ -6461,6 +6565,12 @@ type SalesOrderLine struct {
 	PriceListPeriodID      pgtype.Int8        `json:"price_list_period_id"`
 	PriceListed            pgtype.Numeric     `json:"price_listed"`
 	PriceReason            string             `json:"price_reason"`
+	WrittenUnitID          pgtype.Int8        `json:"written_unit_id"`
+	WrittenUnit            pgtype.Text        `json:"written_unit"`
+	WrittenNum             pgtype.Int8        `json:"written_num"`
+	WrittenDen             pgtype.Int8        `json:"written_den"`
+	WrittenQty             pgtype.Numeric     `json:"written_qty"`
+	WrittenPrice           pgtype.Numeric     `json:"written_price"`
 }
 
 type SavedReport struct {
@@ -7627,12 +7737,13 @@ type WebhookSubscription struct {
 }
 
 type WmsBarcodeAlias struct {
-	ID        int64              `json:"id"`
-	CompanyID int64              `json:"company_id"`
-	Barcode   string             `json:"barcode"`
-	ProductID pgtype.Int8        `json:"product_id"`
-	BinID     pgtype.Int8        `json:"bin_id"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID            int64              `json:"id"`
+	CompanyID     int64              `json:"company_id"`
+	Barcode       string             `json:"barcode"`
+	ProductID     pgtype.Int8        `json:"product_id"`
+	BinID         pgtype.Int8        `json:"bin_id"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	ProductUnitID pgtype.Int8        `json:"product_unit_id"`
 }
 
 type WmsBin struct {

@@ -3,6 +3,9 @@ package procurement
 import (
 	"errors"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // Purchase request lifecycle statuses.
@@ -62,6 +65,7 @@ type PRLine struct {
 	ProductID int64
 	Qty       float64
 	Note      string
+	Written   units.Written
 }
 
 // PurchaseOrder domain model.
@@ -87,6 +91,7 @@ type POLine struct {
 	Price     float64
 	TaxID     int64
 	Note      string
+	Written   units.Written
 }
 
 // GoodsReceipt domain model.
@@ -112,7 +117,7 @@ type GRNDocument struct {
 }
 
 // GRNDocumentLine is one line of a GRNDocument.
-type GRNDocumentLine struct{ Product, Quantity, UnitCost string }
+type GRNDocumentLine struct{ Product, Quantity, Unit, UnitCost string }
 
 // GRNLine describes received goods.
 type GRNLine struct {
@@ -124,6 +129,10 @@ type GRNLine struct {
 	LotNumber     string
 	ExpiryDate    *time.Time
 	SerialNumbers []string
+	Written       units.Written
+	// Value is what the line costs as a part of its order, exactly. nil is Qty times UnitCost.
+	Value *fx.Decimal
+	Typed bool // somebody has entered another cost than that of the order
 }
 
 // APInvoice model.
@@ -241,6 +250,8 @@ type GoodsReturnGRNLine struct {
 	OriginalGRNQty float64
 	LotNumber      string  // with which the goods arrived
 	ReceiptCost    float64 // at which they arrived, in the currency of the company
+	Written        units.Written
+	Value          *fx.Decimal // as that of a GRNLine
 }
 
 // CreateGoodsReturnGRNInput for creating a goods return from a GRN.
@@ -264,6 +275,7 @@ type GoodsReturnGRNLineInput struct {
 	UnitCost         float64
 	Notes            *string
 	LineOrder        int
+	Written          units.Written
 }
 
 var (

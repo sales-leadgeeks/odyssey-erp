@@ -3,11 +3,15 @@ package orders
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // Forms reads what the pages offer to choose from.
@@ -40,6 +44,29 @@ type LineToDeliver struct {
 	WarehouseID                             *int64
 	Warehouse                               string
 	Quantity, Notes                         string // as entered
+	// Of what was ordered in a further unit: that unit, and the quantity in it.
+	UnitID  int64
+	In      string
+	Num     int64
+	Den     int64
+	Written string
+	Units   []units.Unit `db:"-"` // to choose from
+	Unit    string       `db:"-"` // that was chosen
+}
+
+// Base says whether it was ordered in the base unit.
+func (l LineToDeliver) Base() bool { return l.UnitID == 0 }
+
+// propose is everything that is left, in the unit of the order if it comes out in that.
+func (l *LineToDeliver) propose() {
+	l.Quantity = l.Remaining
+	left, err := shared.ParseAmount(l.Remaining)
+	if l.Base() || err != nil {
+		return
+	}
+	if of, ok := (units.Unit{ID: l.UnitID, Name: l.In, Num: l.Num, Den: l.Den}).FromBase(left); ok {
+		l.Quantity, l.Unit = strconv.FormatFloat(of, 'f', -1, 64), l.In
+	}
 }
 
 // lineLeft joins what other open delivery orders reserve, as OpenDeliveryQuantities
@@ -78,17 +105,26 @@ func (f *Forms) Lines(ctx context.Context, companyID, salesOrderID, except int64
 		return order, nil, err
 	}
 	rows, err := f.pool.Query(ctx, `SELECT l.id,l.product_id,p.sku,p.name,l.uom,TRIM_SCALE(l.quantity)::text,TRIM_SCALE(l.quantity_delivered)::text,TRIM_SCALE(open.quantity)::text,
-			TRIM_SCALE(GREATEST(l.quantity-l.quantity_delivered-open.quantity,0))::text,l.quantity-l.quantity_delivered-open.quantity>0,l.fulfillment_warehouse_id,COALESCE(w.name,''),'',''
+			TRIM_SCALE(GREATEST(l.quantity-l.quantity_delivered-open.quantity,0))::text,l.quantity-l.quantity_delivered-open.quantity>0,l.fulfillment_warehouse_id,COALESCE(w.name,''),'','',COALESCE(l.written_unit_id,0),COALESCE(l.written_unit,''),COALESCE(l.written_num,1),COALESCE(l.written_den,1),COALESCE(TRIM_SCALE(l.written_qty)::text,'')
 		FROM sales_order_lines l JOIN sales_orders o ON o.id=l.sales_order_id JOIN products p ON p.id=l.product_id LEFT JOIN warehouses w ON w.id=l.fulfillment_warehouse_id`+lineLeft+`
 		WHERE o.company_id=$1 AND o.id=$2 ORDER BY l.line_order,l.id`, companyID, salesOrderID, except)
 	if err != nil {
 		return order, nil, err
 	}
 	lines, err := pgx.CollectRows(rows, pgx.RowToStructByPos[LineToDeliver])
-	for _, line := range lines {
+	if err != nil {
+		return order, nil, err
+	}
+	ids := make([]int64, len(lines))
+	for i, line := range lines {
+		ids[i] = line.SalesOrderLineID
 		if line.Left {
 			order.Lines++
 		}
+	}
+	of, err := f.Units(ctx, companyID, ids)
+	for i := range lines {
+		lines[i].Units = of[lines[i].ProductID].Further
 	}
 	return order, lines, err
 }

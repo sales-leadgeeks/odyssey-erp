@@ -150,7 +150,7 @@ func (q *Queries) AddOrderDifference(ctx context.Context, arg AddOrderDifference
 }
 
 const calledOff = `-- name: CalledOff :many
-SELECT l.product_id, SUM(q.qty)::text AS quantity, COALESCE(SUM(ROUND(q.qty * pl.price, 2)) FILTER (WHERE o.currency = c.currency), 0)::text AS value,
+SELECT l.product_id, SUM(q.qty)::text AS quantity, COALESCE(SUM(ROUND(q.qty * COALESCE(pl.written_price * pl.written_den / pl.written_num, pl.price), 2)) FILTER (WHERE o.currency = c.currency), 0)::text AS value,
     COUNT(DISTINCT o.id) AS orders, (COUNT(*) FILTER (WHERE o.currency <> c.currency))::bigint AS other_currency
 FROM supplier_contracts c JOIN contract_price_lines l ON l.contract_id = c.id JOIN po_lines pl ON pl.contract_line_id = l.id
 JOIN pos o ON o.id = pl.po_id AND o.company_id = c.company_id AND o.status IN ('APPROVAL', 'APPROVED', 'CLOSED')
@@ -986,7 +986,7 @@ func (q *Queries) OrderDifferences(ctx context.Context, arg OrderDifferencesPara
 }
 
 const orderToCompare = `-- name: OrderToCompare :many
-SELECT l.id, l.product_id, p.sku, p.name, l.price::text AS price, (SUM(l.qty) OVER (PARTITION BY l.product_id))::text AS quantity, o.supplier_id, o.currency, o.status, o.written_by
+SELECT l.id, l.product_id, p.sku, p.name, COALESCE(l.written_price, l.price)::text AS price, COALESCE(l.written_unit_id, 0)::bigint AS unit_id, COALESCE(l.written_unit, '')::text AS unit, COALESCE(l.written_num, 1)::bigint AS num, COALESCE(l.written_den, 1)::bigint AS den, (SUM(l.qty) OVER (PARTITION BY l.product_id))::text AS quantity, o.supplier_id, o.currency, o.status, o.written_by
 FROM pos o JOIN po_lines l ON l.po_id = o.id JOIN products p ON p.id = l.product_id WHERE o.id = $1 AND o.company_id = $2::bigint ORDER BY l.id
 `
 
@@ -1001,6 +1001,10 @@ type OrderToCompareRow struct {
 	Sku        string  `json:"sku"`
 	Name       string  `json:"name"`
 	Price      string  `json:"price"`
+	UnitID     int64   `json:"unit_id"`
+	Unit       string  `json:"unit"`
+	Num        int64   `json:"num"`
+	Den        int64   `json:"den"`
 	Quantity   string  `json:"quantity"`
 	SupplierID int64   `json:"supplier_id"`
 	Currency   string  `json:"currency"`
@@ -1024,6 +1028,10 @@ func (q *Queries) OrderToCompare(ctx context.Context, arg OrderToCompareParams) 
 			&i.Sku,
 			&i.Name,
 			&i.Price,
+			&i.UnitID,
+			&i.Unit,
+			&i.Num,
+			&i.Den,
 			&i.Quantity,
 			&i.SupplierID,
 			&i.Currency,
@@ -1056,7 +1064,7 @@ func (q *Queries) OrderUnderContract(ctx context.Context, arg OrderUnderContract
 }
 
 const ordersOfContract = `-- name: OrdersOfContract :many
-SELECT o.id, o.number, o.status, o.created_at, o.currency, SUM(ROUND(pl.qty * pl.price, 2))::text AS value
+SELECT o.id, o.number, o.status, o.created_at, o.currency, SUM(ROUND(COALESCE(pl.written_qty * pl.written_price, pl.qty * pl.price), 2))::text AS value
 FROM supplier_contracts c JOIN contract_price_lines l ON l.contract_id = c.id JOIN po_lines pl ON pl.contract_line_id = l.id JOIN pos o ON o.id = pl.po_id AND o.company_id = c.company_id
 WHERE c.company_id = $1 AND c.number = $2 GROUP BY o.id ORDER BY o.id DESC LIMIT 50
 `

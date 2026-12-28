@@ -34,6 +34,7 @@ func (r CreateLineReq) ToLine(doID int64, deliverable *DeliverableSOLine) Line {
 		UnitPrice:         deliverable.UnitPrice,
 		Notes:             r.Notes,
 		LineOrder:         r.LineOrder,
+		Written:           priced(r.Written, deliverable.Written, deliverable.UnitPrice),
 	}
 }
 

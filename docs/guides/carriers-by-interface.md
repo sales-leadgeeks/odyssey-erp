@@ -35,8 +35,8 @@ asks DHL, and the page shows the number and the label.
 - What is booked stays on the load, and the load with its carrier. Cancel the booking first.
 - Right before DHL is asked, the program looks whether the goods still wait. If a delivery was cancelled meanwhile, the booking is
   cancelled with that reason, and no courier comes.
-- To another country, DHL makes the invoice for customs from the lines of the sales orders, with the
-  price after the discount of the line, in whole cents. That needs whole pieces,
+- To another country, DHL makes the invoice for customs from the lines of the sales orders, in the
+  [base unit](units.md) of each product, with the price after the discount of the line, in whole cents. That needs whole pieces,
   one currency and the net weight of each product. Transfers and samples go through the site of DHL; enter their number on the
   load.
 

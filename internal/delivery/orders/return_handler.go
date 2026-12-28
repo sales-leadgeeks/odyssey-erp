@@ -1,6 +1,7 @@
 package orders
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 func (h *Handler) showReturnForm(w http.ResponseWriter, r *http.Request) {
@@ -23,15 +25,18 @@ func (h *Handler) showReturnForm(w http.ResponseWriter, r *http.Request) {
 	}
 	lines, err := h.service.GetLinesWithDetails(r.Context(), id)
 	var warehouses []Warehouse
+	var of map[int64]Sold
 	if err == nil && h.forms != nil {
-		warehouses, err = h.forms.Warehouses(r.Context(), getCompanyID(r))
+		if warehouses, err = h.forms.Warehouses(r.Context(), getCompanyID(r)); err == nil {
+			of, err = h.unitsOf(r.Context(), order.CompanyID, order.Lines)
+		}
 	}
 	if err != nil {
 		h.logger.Error("read what can be returned", "error", err, "id", id)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
-	h.render(w, r, "pages/delivery/return_form.html", map[string]interface{}{"DeliveryOrder": order, "Lines": lines, "Warehouses": warehouses, "Today": time.Now().Format("2006-01-02")})
+	h.render(w, r, "pages/delivery/return_form.html", map[string]interface{}{"DeliveryOrder": order, "Lines": lines, "Units": of, "Warehouses": warehouses, "Today": time.Now().Format("2006-01-02")})
 }
 
 func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +79,11 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		warehouseID, _ := strconv.ParseInt(valueAt(warehouses, i), 10, 64)
-		lines = append(lines, CreateReturnLineReq{DeliveryOrderLineID: lineID, ProductID: productID, QuantityReturned: quantity, UnitPrice: price, RestockWarehouseID: &warehouseID, LineOrder: i})
+		lines = append(lines, CreateReturnLineReq{DeliveryOrderLineID: lineID, ProductID: productID, QuantityReturned: quantity, UnitPrice: price, RestockWarehouseID: &warehouseID, LineOrder: i, Written: units.Written{Unit: units.Unit{Name: valueAt(r.Form["unit[]"], i)}}})
+	}
+	if err := h.returnedUnits(r, id, lines); err != nil {
+		h.actionFailed(w, r, err, "/delivery/orders/"+strconv.FormatInt(id, 10)+"/returns/new")
+		return
 	}
 	returned, err := h.service.CreateReturnDeliveryOrder(r.Context(), CreateReturnRequest{
 		CompanyID: getCompanyID(r), OriginalDeliveryOrderID: id, ReturnDate: returnDate,
@@ -85,6 +94,38 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.redirect(w, r, "/delivery/orders/returns/"+strconv.FormatInt(returned.ID, 10), "Return delivery order created")
+}
+
+// unitsOf are the units that the goods of a delivery order can be counted in, by product.
+func (h *Handler) unitsOf(ctx context.Context, companyID int64, lines []Line) (map[int64]Sold, error) {
+	if h.forms == nil {
+		return nil, nil
+	}
+	return h.forms.Units(ctx, companyID, lineIDs(lines, func(l Line) int64 { return l.SalesOrderLineID }))
+}
+
+// returnedUnits finds the units that lines name, and what their quantities are in the base unit.
+func (h *Handler) returnedUnits(r *http.Request, delivery int64, lines []CreateReturnLineReq) error {
+	order, err := h.service.GetByID(r.Context(), delivery, getCompanyID(r))
+	if err != nil {
+		return err
+	}
+	of, err := h.unitsOf(r.Context(), order.CompanyID, order.Lines)
+	if err != nil {
+		return err
+	}
+	for i := range lines {
+		line := &lines[i]
+		sold, known := of[line.ProductID]
+		if !known { // which the service says
+			line.Written = units.Written{}
+			continue
+		}
+		if line.QuantityReturned, line.Written, err = sold.write(line.LineOrder+1, line.Written.Name, line.QuantityReturned); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *Handler) showReturn(w http.ResponseWriter, r *http.Request) {

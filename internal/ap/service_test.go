@@ -141,6 +141,10 @@ func (m *memoryAPRepo) GetActiveMatchingPolicy(ctx context.Context, companyID, s
 }
 
 // OrderFacts are those that a test has set: everything came and nothing was billed.
+func (m *memoryAPRepo) BilledUnits(context.Context, int64, int64) (map[int64]LineUnits, error) {
+	return nil, nil
+}
+
 func (m *memoryAPRepo) OrderFacts(_ context.Context, poID int64) (map[int64]OrderFact, error) {
 	return m.facts[poID], nil
 }

@@ -477,6 +477,10 @@ func (h *Hooks) HandleGRNPosted(ctx context.Context, tx pgx.Tx, evt procurement.
 	}
 	var total float64
 	for _, line := range evt.Lines {
+		if line.Value != nil {
+			total += line.Value.Float64()
+			continue
+		}
 		total += monetary(line.Qty, line.UnitCost)
 	}
 	total = round2(total)
@@ -962,7 +966,7 @@ func (h *Hooks) receipts(ctx context.Context, tx pgx.Tx, grnID, poID int64) (boo
 	}
 	rows, err := tx.Query(ctx, `SELECT g.id, o.id IS NULL OR c.id IS NULL OR UPPER(o.currency)=UPPER(c.base_currency) OR g.fx_rate IS NOT NULL,
 			g.fx_rate IS NULL AND o.id IS NOT NULL AND c.id IS NOT NULL AND UPPER(o.currency)<>UPPER(c.base_currency),
-			COALESCE((SELECT SUM(l.qty*l.unit_cost) FROM grn_lines l WHERE l.grn_id=g.id),0)::float8*COALESCE(g.fx_rate,1)::float8
+			COALESCE((SELECT SUM(COALESCE(l.value,l.qty*l.unit_cost)) FROM grn_lines l WHERE l.grn_id=g.id),0)::float8*COALESCE(g.fx_rate,1)::float8
 		FROM grns g LEFT JOIN pos o ON o.id=g.po_id LEFT JOIN companies c ON c.id=COALESCE(g.company_id,o.company_id)
 		WHERE CASE WHEN $1::bigint > 0 THEN g.id=$1 ELSE g.po_id=$2 END AND g.status='POSTED' ORDER BY g.id`, grnID, poID)
 	if err != nil {
@@ -1265,6 +1269,9 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		// that is what the supplier takes back. Stock gives up the average cost; the
 		// difference is a gain or a loss.
 		amount, received := monetary(abs(evt.Qty), evt.UnitCost), monetary(abs(evt.Qty), evt.ReceiptCost)
+		if evt.ReceiptValue != nil {
+			received = evt.ReceiptValue.Float64()
+		}
 		if amount == 0 && received == 0 {
 			return nil, nil
 		}

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // billedLine is a posted line of 11% tax, of which nothing has been credited.
@@ -79,4 +80,21 @@ func TestCredit(t *testing.T) {
 	}
 	require.Equal(t, []string{"11.16", "11.16", "11.15"}, totals)
 	require.True(t, left.Left.total.IsZero())
+}
+
+// TestACartonIsCreditedByThePiece: a dozen was billed for 0.18, and no piece of it is credited for more than two cents or
+// for less than one.
+func TestACartonIsCreditedByThePiece(t *testing.T) {
+	d := fx.MustDecimal
+	line := billedGoods{ID: 1, InvoiceID: 1, GRNLineID: 1, ProductID: 7, UnitPrice: 0.015, Quantity: d("12"), Left: amounts{d("0.18"), d("0"), d("0.18")},
+		Written: units.Written{Unit: units.Unit{ID: 1, Name: "CTN", Num: 12, Den: 1}, Quantity: 1, Price: 0.18}, Whole: d("12"), Net: d("0.18")}
+	for i := range 12 {
+		kept := line.Quantity.Sub(d("1"))
+		lines, err := credit([]returnedGoods{{ID: 1, GRNLineID: 1, ProductID: 7, Returned: d("1"), Kept: kept}}, []billedGoods{line})
+		require.NoError(t, err)
+		value := lines[1][0].value.net
+		require.Zero(t, value.Cmp(d([]string{"0.02", "0.01"}[i%2])), "%s for piece %d", value, i+1)
+		line.Quantity, line.Left.net, line.Left.total = kept, line.Left.net.Sub(value), line.Left.total.Sub(value)
+	}
+	require.True(t, line.Left.net.IsZero())
 }

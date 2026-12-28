@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // Lists writes the price lists of companies.
@@ -197,11 +198,11 @@ func (s *Lists) Period(ctx context.Context, companyID, list, id int64, search st
 	if err != nil {
 		return period, nil, 0, err
 	}
-	const found = ` FROM price_list_lines l JOIN products p ON p.id=l.product_id LEFT JOIN units u ON u.id=p.unit_id WHERE l.company_id=$1 AND l.period_id=$2 AND ($3='' OR POSITION(LOWER($3) IN LOWER(p.sku||' '||p.name))>0)`
+	const found = ` FROM price_list_lines l JOIN products p ON p.id=l.product_id LEFT JOIN product_units x ON x.id=l.product_unit_id LEFT JOIN units u ON u.id=COALESCE(x.unit_id,p.unit_id) WHERE l.company_id=$1 AND l.period_id=$2 AND ($3='' OR POSITION(LOWER($3) IN LOWER(p.sku||' '||p.name))>0)`
 	if err = s.pool.QueryRow(ctx, `SELECT COUNT(*)`+found, companyID, id, search).Scan(&matching); err != nil {
 		return period, nil, 0, err
 	}
-	rows, err = s.pool.Query(ctx, `SELECT l.id,p.sku,p.name,COALESCE(u.code,''),TRIM_SCALE(l.min_quantity)::text,l.price::text`+found+` ORDER BY p.sku,l.product_id,l.min_quantity LIMIT $4 OFFSET $5`, companyID, id, search, PageSize, page*PageSize)
+	rows, err = s.pool.Query(ctx, `SELECT l.id,p.sku,p.name,COALESCE(u.code,''),TRIM_SCALE(l.min_quantity)::text,l.price::text`+found+` ORDER BY p.sku,l.product_id,x.num::numeric/x.den NULLS FIRST,l.min_quantity LIMIT $4 OFFSET $5`, companyID, id, search, PageSize, page*PageSize)
 	if err != nil {
 		return period, nil, 0, err
 	}
@@ -254,7 +255,7 @@ func (s *Lists) AddPeriod(ctx context.Context, companyID, actorID, list int64, f
 		if err := tx.QueryRow(ctx, `INSERT INTO price_list_periods(company_id,price_list_id,valid_from,valid_to,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id`, companyID, list, from, to, actorID).Scan(&id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO price_list_lines(company_id,period_id,product_id,min_quantity,price) SELECT $1,$2,l.product_id,l.min_quantity,l.price FROM price_list_lines l
+		if _, err := tx.Exec(ctx, `INSERT INTO price_list_lines(company_id,period_id,product_id,product_unit_id,min_quantity,price) SELECT $1,$2,l.product_id,l.product_unit_id,l.min_quantity,l.price FROM price_list_lines l
 			WHERE l.company_id=$1 AND l.period_id=(SELECT p.id FROM price_list_periods p WHERE p.price_list_id=$3 AND p.company_id=$1 AND p.released_at IS NOT NULL
 				ORDER BY p.valid_from<=$4 AND (p.valid_to IS NULL OR p.valid_to>=$4) DESC,p.valid_from DESC,p.released_at DESC,p.id DESC LIMIT 1)`, companyID, id, list, today()); err != nil {
 			return err
@@ -284,38 +285,38 @@ func (s *Lists) SetDays(ctx context.Context, companyID, actorID, list, id int64,
 	})
 }
 
-// SetPrice writes a line of a draft, over the one with the same quantity.
-func (s *Lists) SetPrice(ctx context.Context, companyID, actorID, list, id, product int64, quantity, price float64) error {
+// SetPrice writes a line of a draft, over the one with the same quantity. Both are for the unit.
+func (s *Lists) SetPrice(ctx context.Context, companyID, actorID, list, id, product int64, unit units.Unit, quantity, price float64) error {
 	if quantity < 0 || quantity > 9999999999 || price < 0.005 || price > 999999999999 {
 		return said("Isi harga di atas nol, dan jumlah nol atau lebih", "Enter a price above zero, and a quantity of zero or more")
 	}
 	return s.inPeriod(ctx, companyID, list, id, true, func(tx pgx.Tx, _ Period) error {
 		var line int64
 		var sku string
-		err := tx.QueryRow(ctx, `INSERT INTO price_list_lines(company_id,period_id,product_id,min_quantity,price) SELECT $1,$2,p.id,$4::float8::numeric,$5::float8::numeric FROM products p WHERE p.id=$3 AND (p.company_id=$1 OR p.company_id IS NULL)
-			ON CONFLICT (period_id,product_id,min_quantity) DO UPDATE SET price=EXCLUDED.price RETURNING id,(SELECT sku FROM products WHERE id=$3)`, companyID, id, product, quantity, price).Scan(&line, &sku)
+		err := tx.QueryRow(ctx, `INSERT INTO price_list_lines(company_id,period_id,product_id,min_quantity,price,product_unit_id) SELECT $1,$2,p.id,$4::float8::numeric,$5::float8::numeric,NULLIF($6::bigint,0) FROM products p WHERE p.id=$3 AND (p.company_id=$1 OR p.company_id IS NULL)
+			ON CONFLICT ON CONSTRAINT price_list_lines_once DO UPDATE SET price=EXCLUDED.price RETURNING id,(SELECT sku FROM products WHERE id=$3)`, companyID, id, product, quantity, price, unit.ID).Scan(&line, &sku)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return shared.ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		return audit(ctx, tx, companyID, actorID, "price_list.price_set", "price_list", list, map[string]any{"validity_id": id, "product": sku, "quantity": quantity, "price": price})
+		return audit(ctx, tx, companyID, actorID, "price_list.price_set", "price_list", list, map[string]any{"validity_id": id, "product": sku, "unit": unit.Name, "quantity": quantity, "price": price})
 	})
 }
 
 // RemovePrice takes a line out of a draft.
 func (s *Lists) RemovePrice(ctx context.Context, companyID, actorID, list, id, line int64) error {
 	return s.inPeriod(ctx, companyID, list, id, true, func(tx pgx.Tx, _ Period) error {
-		var sku, quantity, price string
-		err := tx.QueryRow(ctx, `DELETE FROM price_list_lines l USING products p WHERE l.id=$1 AND l.period_id=$2 AND l.company_id=$3 AND p.id=l.product_id RETURNING p.sku,TRIM_SCALE(l.min_quantity)::text,l.price::text`, line, id, companyID).Scan(&sku, &quantity, &price)
+		var sku, unit, quantity, price string
+		err := tx.QueryRow(ctx, `DELETE FROM price_list_lines l USING products p WHERE l.id=$1 AND l.period_id=$2 AND l.company_id=$3 AND p.id=l.product_id RETURNING p.sku,COALESCE((SELECT u.code FROM product_units x JOIN units u ON u.id=x.unit_id WHERE x.id=l.product_unit_id),''),TRIM_SCALE(l.min_quantity)::text,l.price::text`, line, id, companyID).Scan(&sku, &unit, &quantity, &price)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return shared.ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		return audit(ctx, tx, companyID, actorID, "price_list.price_removed", "price_list", list, map[string]any{"validity_id": id, "product": sku, "quantity": quantity, "price": price})
+		return audit(ctx, tx, companyID, actorID, "price_list.price_removed", "price_list", list, map[string]any{"validity_id": id, "product": sku, "unit": unit, "quantity": quantity, "price": price})
 	})
 }
 

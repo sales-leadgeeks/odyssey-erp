@@ -229,7 +229,11 @@ func (h *Handler) setPrice(a act, list, period int64) error {
 	if err = cmp.Or(err, err2); err != nil {
 		return err
 	}
-	return h.lists.SetPrice(a.r.Context(), a.company, a.user, list, period, product.ID, quantity, price)
+	unit, err := product.UnitNamed(a.text("unit"), choices.Selling)
+	if err != nil {
+		return err
+	}
+	return h.lists.SetPrice(a.r.Context(), a.company, a.user, list, period, product.ID, unit, quantity, price)
 }
 
 // show renders a page with what read finds.
@@ -371,9 +375,11 @@ func (h *Handler) validity(w http.ResponseWriter, r *http.Request, status int, w
 		data["Wrong"], data["WrongRows"], data["Most"] = wrong, count, mostPrices
 		if validity.Released == nil {
 			// With more than these the page gets too large, and people know the code or have a file.
-			if data["Products"], err = h.choices.Products(r.Context(), company); len(data["Products"].([]choices.Product)) > 1000 {
-				data["Products"] = nil
+			var products []choices.Product
+			if products, err = h.choices.Products(r.Context(), company); len(products) <= 1000 {
+				data["Products"] = products
 			}
+			data["Units"] = choices.UnitNames(products, choices.Selling)
 		}
 		return err
 	})
@@ -418,14 +424,19 @@ func (h *Handler) holds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	found, err := h.choices.Find(r.Context(), who.CompanyID, named)
-	products, quantities := make([]int64, len(named)), make([]float64, len(named))
+	asked := make([]Asked, len(named))
 	for i := range named {
-		products[i] = found[named[i]].ID
-		quantities[i], _ = shared.ParseOptionalAmount(typed[i])
+		product := found[named[i]]
+		asked[i].ProductID = product.ID
+		if in := query["unit"]; len(in) == len(named) {
+			asked[i].Unit, _ = product.UnitNamed(in[i], choices.Selling) // or it is not typed yet
+		}
+		asked[i].Quantity, _ = shared.ParseOptionalAmount(typed[i])
+		asked[i].Pieces, _ = asked[i].Unit.ToBase(asked[i].Quantity, product.Unit)
 	}
 	var held []Held
 	if err == nil {
-		held, err = Find(r.Context(), h.lists.pool, Terms{CompanyID: who.CompanyID, CustomerID: number(query.Get("customer_id")), Currency: query.Get("currency"), Day: day}, products, quantities)
+		held, err = Find(r.Context(), h.lists.pool, Terms{CompanyID: who.CompanyID, CustomerID: number(query.Get("customer_id")), Currency: query.Get("currency"), Day: day}, asked)
 	}
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "prices of a form", slog.Any("error", err))
@@ -440,7 +451,7 @@ func (h *Handler) holds(w http.ResponseWriter, r *http.Request) {
 	}
 	answers := make([]answer, len(held))
 	for i, p := range held {
-		answers[i] = answer{Known: products[i] != 0, Source: p.Source, List: p.List}
+		answers[i] = answer{Known: asked[i].ProductID != 0, Source: p.Source, List: p.List}
 		if p.Source != "" {
 			answers[i].Price = strconv.FormatFloat(p.Price, 'f', -1, 64)
 		}

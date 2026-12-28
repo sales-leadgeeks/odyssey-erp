@@ -11,6 +11,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 // Contracts knows what was agreed with suppliers (package sourcing). Without it, as in v0.10-core, orders are compared
@@ -38,6 +39,15 @@ type Term struct {
 	Days               int
 	Own                bool // with the supplier that was asked about
 	Applies            bool // and not only from a larger quantity on
+}
+
+// PriceFor is what one of a unit costs under the contract, which is about the base unit.
+func (t Term) PriceFor(unit units.Unit) string {
+	price, err := fx.ParseDecimal(t.Price)
+	if err != nil || unit.Base() {
+		return t.Price
+	}
+	return unit.PriceFrom(units.Unit{}, price, 4).String()
 }
 
 // OrderContracts is what contracts say about an order.
@@ -92,8 +102,15 @@ func (h *Handler) atContractTerms(ctx context.Context, input *CreatePOInput, bla
 		}
 		days = max(days, term.Days)
 		if blank[i] && term.Currency == input.Currency {
-			if input.Lines[i].Price, err = shared.ParseAmount(term.Price); err != nil {
+			line := &input.Lines[i]
+			if line.Price, err = shared.ParseAmount(term.Price); err != nil {
 				return err
+			}
+			if !line.Written.Base() {
+				if line.Written.Price, err = shared.ParseAmount(term.PriceFor(line.Written.Unit)); err != nil {
+					return err
+				}
+				line.Price = units.Unit{}.PriceFrom(line.Written.Unit, fx.Exact(line.Written.Price), 4).Float64()
 			}
 		}
 	}

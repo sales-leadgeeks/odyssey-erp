@@ -40,8 +40,8 @@ func (q *Queries) AddAward(ctx context.Context, arg AddAwardParams) (int64, erro
 }
 
 const addAwardedLine = `-- name: AddAwardedLine :one
-INSERT INTO rfq_award_lines (award_id, rfq_line_id, bid_line_id, supplier_id, quantity, unit_price)
-SELECT $1::bigint, l.rfq_line_id, l.id, b.supplier_id, l.quantity, l.unit_price FROM rfq_bid_lines l JOIN rfq_bids b ON b.id = l.bid_id WHERE l.id = $2 AND b.company_id = $3 RETURNING id
+INSERT INTO rfq_award_lines (award_id, rfq_line_id, bid_line_id, supplier_id, quantity, unit_price, written_price)
+SELECT $1::bigint, l.rfq_line_id, l.id, b.supplier_id, l.quantity, l.unit_price, l.written_price FROM rfq_bid_lines l JOIN rfq_bids b ON b.id = l.bid_id WHERE l.id = $2 AND b.company_id = $3 RETURNING id
 `
 
 type AddAwardedLineParams struct {
@@ -58,8 +58,8 @@ func (q *Queries) AddAwardedLine(ctx context.Context, arg AddAwardedLineParams) 
 }
 
 const addOfferedLine = `-- name: AddOfferedLine :execrows
-INSERT INTO rfq_bid_lines (bid_id, rfq_line_id, quantity, unit_price, unit_price_base, lead_time_days, note)
-SELECT b.id, l.id, l.quantity, ($1::text)::numeric, ROUND(($1::text)::numeric * b.fx_rate, 4), $2::int, $3::text FROM rfq_bids b JOIN rfq_lines l ON l.rfq_id = b.rfq_id WHERE b.id = $4 AND b.company_id = $5 AND l.id = $6
+INSERT INTO rfq_bid_lines (bid_id, rfq_line_id, quantity, unit_price, unit_price_base, written_price, lead_time_days, note)
+SELECT b.id, l.id, l.quantity, ROUND(($1::text)::numeric * COALESCE(l.written_den, 1) / COALESCE(l.written_num, 1), 4), ROUND(($1::text)::numeric * COALESCE(l.written_den, 1) / COALESCE(l.written_num, 1) * b.fx_rate, 4), CASE WHEN l.written_unit_id IS NOT NULL THEN ($1::text)::numeric END, $2::int, $3::text FROM rfq_bids b JOIN rfq_lines l ON l.rfq_id = b.rfq_id WHERE b.id = $4 AND b.company_id = $5 AND l.id = $6
 `
 
 type AddOfferedLineParams struct {
@@ -71,6 +71,7 @@ type AddOfferedLineParams struct {
 	RfqLineID int64  `json:"rfq_line_id"`
 }
 
+// The price is for the unit that was asked for.
 func (q *Queries) AddOfferedLine(ctx context.Context, arg AddOfferedLineParams) (int64, error) {
 	result, err := q.db.Exec(ctx, addOfferedLine,
 		arg.Price,
@@ -113,10 +114,10 @@ func (q *Queries) AddQuotationRequest(ctx context.Context, arg AddQuotationReque
 	return id, err
 }
 
-const addRequestedLine = `-- name: AddRequestedLine :execrows
+const addRequestedLine = `-- name: AddRequestedLine :many
 INSERT INTO rfq_lines (rfq_id, product_id, quantity, note, line_order, pr_line_id)
 SELECT r.id, p.id, ($1::text)::numeric, $2::text, $3::int, (SELECT x.id FROM pr_lines x JOIN prs h ON h.id = x.pr_id WHERE x.id = $4::bigint AND x.product_id = p.id AND h.company_id = r.company_id)
-FROM rfqs r JOIN products p ON p.company_id = r.company_id OR p.company_id IS NULL WHERE r.id = $5 AND r.company_id = $6 AND p.id = $7
+FROM rfqs r JOIN products p ON p.company_id = r.company_id OR p.company_id IS NULL WHERE r.id = $5 AND r.company_id = $6 AND p.id = $7 RETURNING rfq_lines.id
 `
 
 type AddRequestedLineParams struct {
@@ -131,8 +132,8 @@ type AddRequestedLineParams struct {
 
 // No row when the product belongs to another company. It is tied to the line of a purchase request that asks for the same
 // product, whatever became of that: the award refuses to order a second time.
-func (q *Queries) AddRequestedLine(ctx context.Context, arg AddRequestedLineParams) (int64, error) {
-	result, err := q.db.Exec(ctx, addRequestedLine,
+func (q *Queries) AddRequestedLine(ctx context.Context, arg AddRequestedLineParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, addRequestedLine,
 		arg.Quantity,
 		arg.Note,
 		arg.Place,
@@ -142,9 +143,21 @@ func (q *Queries) AddRequestedLine(ctx context.Context, arg AddRequestedLinePara
 		arg.ProductID,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const askSupplier = `-- name: AskSupplier :execrows
@@ -652,7 +665,7 @@ func (q *Queries) MoveQuotationRequest(ctx context.Context, arg MoveQuotationReq
 }
 
 const offeredLines = `-- name: OfferedLines :many
-SELECT l.id, l.bid_id, l.rfq_line_id, l.unit_price::text AS price, l.lead_time_days AS days, l.note FROM rfq_bid_lines l JOIN rfq_bids b ON b.id = l.bid_id WHERE b.rfq_id = $1 AND b.company_id = $2 AND b.status = 'SUBMITTED' ORDER BY l.id
+SELECT l.id, l.bid_id, l.rfq_line_id, COALESCE(l.written_price, l.unit_price)::text AS price, l.lead_time_days AS days, l.note FROM rfq_bid_lines l JOIN rfq_bids b ON b.id = l.bid_id WHERE b.rfq_id = $1 AND b.company_id = $2 AND b.status = 'SUBMITTED' ORDER BY l.id
 `
 
 type OfferedLinesParams struct {
@@ -769,7 +782,7 @@ const requestOfOrder = `-- name: RequestOfOrder :one
 SELECT r.id, r.number, EXISTS (SELECT 1 FROM po_lines l JOIN rfq_award_lines x ON x.id = l.rfq_award_line_id WHERE l.po_id = o.id AND x.supplier_id <> o.supplier_id) AS other_supplier,
     COALESCE((SELECT STRING_AGG(z.sku, ', ' ORDER BY z.missing, z.id) FROM (
         SELECT l.id, p.sku, FALSE AS missing FROM po_lines l JOIN products p ON p.id = l.product_id LEFT JOIN (rfq_award_lines x JOIN rfq_bid_lines y ON y.id = x.bid_line_id JOIN rfq_bids b ON b.id = y.bid_id) ON x.id = l.rfq_award_line_id
-        WHERE l.po_id = o.id AND (x.id IS NULL OR l.price <> x.unit_price OR l.qty <> x.quantity OR b.currency <> o.currency)
+        WHERE l.po_id = o.id AND (x.id IS NULL OR l.price <> x.unit_price OR l.written_price IS DISTINCT FROM x.written_price OR l.qty <> x.quantity OR b.currency <> o.currency)
         UNION ALL
         SELECT x.id, p.sku, TRUE FROM rfq_award_lines x JOIN rfq_lines q ON q.id = x.rfq_line_id JOIN products p ON p.id = q.product_id
         WHERE x.award_id = o.rfq_award_id AND x.supplier_id = o.supplier_id AND NOT EXISTS (SELECT 1 FROM po_lines l WHERE l.po_id = o.id AND l.rfq_award_line_id = x.id)) z), '')::text AS changed
@@ -819,24 +832,29 @@ func (q *Queries) RequestWasSent(ctx context.Context, arg RequestWasSentParams) 
 }
 
 const requestedLines = `-- name: RequestedLines :many
-SELECT l.id, l.product_id, p.sku, p.name, u.code AS unit, l.quantity::text AS quantity, l.note, COALESCE(p.tax_id, 0)::bigint AS tax_id, COALESCE(l.pr_line_id, 0)::bigint AS pr_line_id, COALESCE(x.pr_id, 0)::bigint AS pr_id, COALESCE(h.number, '')::text AS pr_number
+SELECT l.id, l.product_id, p.sku, p.name, COALESCE(l.written_unit, u.code)::text AS unit, COALESCE(l.written_qty, l.quantity)::text AS quantity, l.quantity::text AS base_quantity, COALESCE(l.written_unit_id, 0)::bigint AS unit_id, COALESCE(l.written_num, 1)::bigint AS num, COALESCE(l.written_den, 1)::bigint AS den, l.note, COALESCE(p.tax_id, 0)::bigint AS tax_id, COALESCE(l.pr_line_id, 0)::bigint AS pr_line_id, COALESCE(x.pr_id, 0)::bigint AS pr_id, COALESCE(h.number, '')::text AS pr_number
 FROM rfq_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id LEFT JOIN pr_lines x ON x.id = l.pr_line_id LEFT JOIN prs h ON h.id = x.pr_id WHERE l.rfq_id = $1 ORDER BY l.line_order, l.id
 `
 
 type RequestedLinesRow struct {
-	ID        int64  `json:"id"`
-	ProductID int64  `json:"product_id"`
-	Sku       string `json:"sku"`
-	Name      string `json:"name"`
-	Unit      string `json:"unit"`
-	Quantity  string `json:"quantity"`
-	Note      string `json:"note"`
-	TaxID     int64  `json:"tax_id"`
-	PrLineID  int64  `json:"pr_line_id"`
-	PrID      int64  `json:"pr_id"`
-	PrNumber  string `json:"pr_number"`
+	ID           int64  `json:"id"`
+	ProductID    int64  `json:"product_id"`
+	Sku          string `json:"sku"`
+	Name         string `json:"name"`
+	Unit         string `json:"unit"`
+	Quantity     string `json:"quantity"`
+	BaseQuantity string `json:"base_quantity"`
+	UnitID       int64  `json:"unit_id"`
+	Num          int64  `json:"num"`
+	Den          int64  `json:"den"`
+	Note         string `json:"note"`
+	TaxID        int64  `json:"tax_id"`
+	PrLineID     int64  `json:"pr_line_id"`
+	PrID         int64  `json:"pr_id"`
+	PrNumber     string `json:"pr_number"`
 }
 
+// In the unit that was asked for; base_quantity is the same in that of the product.
 func (q *Queries) RequestedLines(ctx context.Context, rfqID int64) ([]RequestedLinesRow, error) {
 	rows, err := q.db.Query(ctx, requestedLines, rfqID)
 	if err != nil {
@@ -853,6 +871,10 @@ func (q *Queries) RequestedLines(ctx context.Context, rfqID int64) ([]RequestedL
 			&i.Name,
 			&i.Unit,
 			&i.Quantity,
+			&i.BaseQuantity,
+			&i.UnitID,
+			&i.Num,
+			&i.Den,
 			&i.Note,
 			&i.TaxID,
 			&i.PrLineID,
@@ -990,7 +1012,7 @@ func (q *Queries) SupplierAnswered(ctx context.Context, arg SupplierAnsweredPara
 }
 
 const valueOfferedLines = `-- name: ValueOfferedLines :exec
-UPDATE rfq_bid_lines l SET unit_price_base = ROUND(l.unit_price * b.fx_rate, 4) FROM rfq_bids b WHERE b.id = l.bid_id AND b.rfq_id = $1 AND b.company_id = $2 AND b.status = 'SUBMITTED'
+UPDATE rfq_bid_lines l SET unit_price_base = ROUND(COALESCE(l.written_price * q.written_den / q.written_num, l.unit_price) * b.fx_rate, 4) FROM rfq_bids b, rfq_lines q WHERE q.id = l.rfq_line_id AND b.id = l.bid_id AND b.rfq_id = $1 AND b.company_id = $2 AND b.status = 'SUBMITTED'
 `
 
 type ValueOfferedLinesParams struct {

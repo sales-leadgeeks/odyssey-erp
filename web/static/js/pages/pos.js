@@ -160,8 +160,9 @@
     // before it was loaded. What is no longer sold is taken out, and gone tells which.
     function reprice(cart, gone) {
         return cart.map(item => {
-            const product = state.catalog.find(p => p.id === item.product.id);
-            if (!product) gone.add(item.product.name);
+            let product = state.catalog.find(p => p.id === item.product.id);
+            if (item.unit && !(product?.units || []).some(u => u.name === item.unit)) product = undefined;
+            if (!product) gone.add(item.unit ? `${item.product.name} per ${item.unit}` : item.product.name);
             return { ...item, product };
         }).filter(item => item.product);
     }
@@ -373,7 +374,8 @@
             filtered = filtered.filter(p =>
                 (p.name && p.name.toLowerCase().includes(q)) ||
                 (p.sku && p.sku.toLowerCase().includes(q)) ||
-                (p.barcode && p.barcode.toLowerCase().includes(q))
+                (p.barcode && p.barcode.toLowerCase().includes(q)) ||
+                (p.units || []).some(u => u.barcode && u.barcode.toLowerCase().includes(q))
             );
         }
 
@@ -403,10 +405,20 @@
         `).join('');
     }
 
-    // What one piece costs in a quantity: the last step of the price list that is reached.
-    function priceOf(product, quantity) {
-        const step = (product.prices || []).filter(p => p.from <= quantity).pop();
-        return step || { cents: product.price_cents, list: '' };
+    // What one piece, or one carton, costs in a quantity: the last step of the price list that is reached.
+    function priceOf(item) {
+        const sold = unitOf(item) || item.product;
+        const step = (sold.prices || []).filter(p => p.from <= item.quantity).pop();
+        return step || { cents: sold.price_cents, list: '' };
+    }
+
+    // The further unit that a line of the cart is in, such as a carton; none is the base unit.
+    function unitOf(item) {
+        return item.unit ? (item.product.units || []).find(u => u.name === item.unit) : undefined;
+    }
+
+    function unitName(item) {
+        return item.unit || item.product.unit || 'pcs';
     }
 
     // Cart Calculation. The server decides; this is the same sum for the screen.
@@ -414,7 +426,7 @@
         let subtotalCents = 0;
         let taxCents = 0;
         state.cart.forEach(item => {
-            const net = item.quantity * priceOf(item.product, item.quantity).cents;
+            const net = item.quantity * priceOf(item).cents;
             subtotalCents += net;
             taxCents += Math.floor((net * (item.product.tax_basis_points || 0) + 5000) / 10000);
         });
@@ -457,14 +469,14 @@
         }
 
         container.innerHTML = state.cart.map((item, index) => {
-            const price = priceOf(item.product, item.quantity);
+            const price = priceOf(item);
             const lineTotal = item.quantity * price.cents;
             return `
                 <div class="pos-cart-item" data-index="${index}">
                     <div class="pos-cart-item__top">
                         <div>
                             <div class="pos-cart-item__name">${esc(item.product.name)}</div>
-                            <div class="pos-cart-item__price">${formatMoney(price.cents)} / ${esc(item.product.unit || 'pcs')}${price.list ? ` · ${esc(price.list)}` : ''}</div>
+                            <div class="pos-cart-item__price">${formatMoney(price.cents)} / ${esc(unitName(item))}${price.list ? ` · ${esc(price.list)}` : ''}</div>
                         </div>
                         <div class="pos-cart-item__total">${formatMoney(lineTotal)}</div>
                     </div>
@@ -474,6 +486,7 @@
                             <span class="pos-stepper-val">${item.quantity}</span>
                             <button class="pos-stepper-btn" data-action="inc" data-index="${index}">+</button>
                         </div>
+                        ${(item.product.units || []).length ? `<select class="pos-unit" data-unit-of="${index}" aria-label="Satuan ${esc(item.product.name)}"><option value="">${esc(item.product.unit || 'pcs')}</option>${item.product.units.map(u => `<option value="${esc(u.name)}"${u.name === item.unit ? ' selected' : ''}>${esc(u.name)} = ${esc(u.is)}</option>`).join('')}</select>` : ''}
                         <button class="pos-item-del" data-action="del" data-index="${index}" title="Hapus Item">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                         </button>
@@ -495,19 +508,20 @@
         if (await settle() && !state.selling) change();
     }
 
-    function addToCart(product) {
+    function addToCart(product, unit = '') {
         if (!product) return;
         if (product.tax_basis_points === null) {
             audio.error();
             alert(`${product.name} belum memiliki pajak. Pilih pajaknya di data produk, 0% bila tidak kena pajak.`);
             return;
         }
-        const existing = state.cart.find(item => item.product.id === product.id);
+        const existing = state.cart.find(item => item.product.id === product.id && (item.unit || '') === unit);
         if (existing) {
             existing.quantity += 1;
         } else {
             state.cart.push({
                 product,
+                unit,
                 quantity: 1
             });
         }
@@ -522,6 +536,19 @@
             state.cart.splice(index, 1);
         }
         audio.beep(800, 0.05);
+        renderCart();
+    }
+
+    function changeUnit(index, unit) {
+        const item = state.cart[index];
+        if (!item) return;
+        const same = state.cart.find(other => other !== item && other.product.id === item.product.id && (other.unit || '') === unit);
+        if (same) {
+            same.quantity += item.quantity;
+            state.cart.splice(index, 1);
+        } else {
+            item.unit = unit;
+        }
         renderCart();
     }
 
@@ -543,15 +570,18 @@
 
         const found = state.catalog.find(p =>
             (p.barcode && p.barcode.toLowerCase() === clean) ||
-            (p.sku && p.sku.toLowerCase() === clean)
+            (p.sku && p.sku.toLowerCase() === clean) ||
+            (p.units || []).some(u => u.barcode && u.barcode.toLowerCase() === clean)
         );
 
         if (found) {
+            // The barcode of a carton adds one carton.
+            const pack = (found.units || []).find(u => u.barcode && u.barcode.toLowerCase() === clean);
             if (state.selling) {
                 audio.error(); // scan it again when the payment is done
                 return;
             }
-            changeCart(() => addToCart(found));
+            changeCart(() => addToCart(found, pack ? pack.name : ''));
             const scannerInput = document.getElementById('posScannerInput');
             if (scannerInput) scannerInput.value = '';
         } else {
@@ -775,14 +805,14 @@
             if (!sale) {
                 const ticket = await send('/pos/tickets', {
                     session_id: state.terminal.session_id,
-                    lines: state.cart.map(item => ({ product_id: item.product.id, quantity: item.quantity, unit_price_cents: priceOf(item.product, item.quantity).cents }))
+                    lines: state.cart.map(item => ({ product_id: item.product.id, unit: item.unit || undefined, quantity: item.quantity, unit_price_cents: priceOf(item).cents }))
                 });
                 sale = {
                     cartId: state.cartId,
                     attempts: 0,
                     ticket: { id: ticket.id, number: ticket.number, subtotal_cents: ticket.subtotal_cents, tax_cents: ticket.tax_cents, total_cents: ticket.total_cents },
                     terminal: state.terminal.name,
-                    items: state.cart.map(item => ({ product: { name: item.product.name, price_cents: priceOf(item.product, item.quantity).cents }, quantity: item.quantity }))
+                    items: state.cart.map(item => ({ product: { name: item.product.name, price_cents: priceOf(item).cents }, unit: item.unit || '', quantity: item.quantity }))
                 };
             }
         } catch (err) {
@@ -851,7 +881,8 @@
 
         const lineItemsText = data.items.map(i => {
             const lTotal = (i.quantity * i.product.price_cents) / 100;
-            return `${i.product.name.slice(0, 18).padEnd(18)} ${String(i.quantity).padStart(2)}x ${lTotal.toLocaleString('id-ID').padStart(9)}`;
+            const line = `${i.product.name.slice(0, 18).padEnd(18)} ${String(i.quantity).padStart(2)}x ${lTotal.toLocaleString('id-ID').padStart(9)}`;
+            return i.unit ? `${line}\n  per ${i.unit}` : line;
         }).join('\n');
 
         const receiptText = `
@@ -941,6 +972,11 @@ Kembalian         : ${formatMoney(data.change)}
                 else if (action === 'dec') updateItemQty(index, -1);
                 else if (action === 'del') removeItem(index);
             });
+        });
+
+        document.getElementById('posCartItems')?.addEventListener('change', e => {
+            const select = e.target.closest('[data-unit-of]');
+            if (select) changeCart(() => changeUnit(Number(select.dataset.unitOf), select.value));
         });
 
         // Pay button

@@ -1111,7 +1111,7 @@ func (q *Queries) FreeBookedDocuments(ctx context.Context, arg FreeBookedDocumen
 const goodsOfDeliveries = `-- name: GoodsOfDeliveries :many
 SELECT p.name, SUM(l.quantity_to_deliver)::text AS quantity, u.price::text AS price, COALESCE(TRIM_SCALE(SUM(l.quantity_to_deliver * p.weight_kg)), 0)::text AS weight, s.currency
 FROM delivery_order_lines l JOIN delivery_orders o ON o.id = l.delivery_order_id JOIN sales_orders s ON s.id = o.sales_order_id JOIN products p ON p.id = l.product_id
-JOIN sales_order_lines i ON i.id = l.sales_order_line_id CROSS JOIN LATERAL (SELECT ROUND((i.quantity * i.unit_price - i.discount_amount) / i.quantity, 2) AS price) u
+JOIN sales_order_lines i ON i.id = l.sales_order_line_id CROSS JOIN LATERAL (SELECT ROUND((COALESCE(i.written_qty * i.written_price, i.quantity * i.unit_price) - i.discount_amount) / i.quantity, 2) AS price) u
 WHERE o.id = ANY($1::bigint[]) AND o.company_id = $2 GROUP BY p.id, p.name, u.price, s.currency ORDER BY p.name, u.price
 `
 
@@ -1128,7 +1128,7 @@ type GoodsOfDeliveriesRow struct {
 	Currency string `json:"currency"`
 }
 
-// With the price that the customer pays for each after the discount of the line, in whole cents, and what they weigh together,
+// In the base unit, with the price that the customer pays for each after the discount of the line, in whole cents, and what they weigh together,
 // or nothing if the product has no weight.
 func (q *Queries) GoodsOfDeliveries(ctx context.Context, arg GoodsOfDeliveriesParams) ([]GoodsOfDeliveriesRow, error) {
 	rows, err := q.db.Query(ctx, goodsOfDeliveries, arg.Ids, arg.CompanyID)

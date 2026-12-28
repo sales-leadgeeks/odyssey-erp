@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -100,6 +101,8 @@ type AdjustmentInput struct {
 	// everything does, and the ledger gets the cost of the receipt as well,
 	// or UnitCost if there is no such movement.
 	CostOf string
+	// ReceiptValue is what such goods cost the supplier together, where Qty at that cost, rounded, is not.
+	ReceiptValue *fx.Decimal
 	// LotNumber is the lot that somebody named, empty when nobody did. Goods
 	// that are added to a lot new to the warehouse open it with ExpiryDate.
 	LotNumber  string
@@ -132,6 +135,7 @@ type InboundInput struct {
 	ProductID     int64
 	Qty           float64
 	UnitCost      float64
+	Value         *fx.Decimal // what they cost together, exactly; nil is Qty times UnitCost
 	Note          string
 	ActorID       int64
 	RefModule     string

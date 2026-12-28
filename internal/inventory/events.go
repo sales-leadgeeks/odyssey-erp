@@ -1,6 +1,10 @@
 package inventory
 
-import "time"
+import (
+	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+)
 
 // AdjustmentPostedEvent represents an inventory adjustment ready for ledger posting.
 type AdjustmentPostedEvent struct {
@@ -12,6 +16,8 @@ type AdjustmentPostedEvent struct {
 	// ReceiptCost is the unit cost at which goods came that go back to the
 	// supplier, the same as UnitCost where it is not known.
 	ReceiptCost float64
+	// ReceiptValue is that of all of them, nil where it is Qty at ReceiptCost.
+	ReceiptValue *fx.Decimal
 	// BalanceQty and BalanceCost are what the warehouse has of the product after the movement, and its average cost.
 	BalanceQty, BalanceCost float64
 	// CostBefore is the average cost before the movement.

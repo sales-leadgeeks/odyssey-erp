@@ -1189,7 +1189,7 @@ func (q *Queries) PositionsForImport(ctx context.Context, arg PositionsForImport
 
 const productsForImport = `-- name: ProductsForImport :many
 SELECT p.id, (p.company_id IS NULL)::boolean AS shared, ARRAY[p.sku, p.name, c.code, u.code,
-    COALESCE((SELECT string_agg(b.barcode, ' · ' ORDER BY b.id) FROM wms_barcode_aliases b WHERE b.product_id = p.id AND b.company_id = $1::bigint), ''),
+    COALESCE((SELECT string_agg(b.barcode, ' · ' ORDER BY b.id) FROM wms_barcode_aliases b WHERE b.product_id = p.id AND b.product_unit_id IS NULL AND b.company_id = $1::bigint), ''),
     trim_scale(p.price)::text, trim_scale(p.min_stock)::text, trim_scale(p.reorder_target)::text, p.cost_method,
     CASE WHEN p.track_serial THEN 'SERIAL' WHEN p.track_batch THEN 'LOT' ELSE 'NONE' END,
     COALESCE(t.code, ''), COALESCE(s.code, ''), trim_scale(COALESCE(p.weight_kg, 0))::text, CASE WHEN p.is_active THEN 'yes' ELSE 'no' END]::text[] AS record

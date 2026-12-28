@@ -22,8 +22,8 @@
                         {{ range .Data.Lines }}
                         <tr>
                             <td>{{ .ProductName }}<br><small class="text-muted">{{ .ProductCode }}</small><input type="hidden" name="delivery_order_line_id[]" value="{{ .ID }}"><input type="hidden" name="product_id[]" value="{{ .ProductID }}"><input type="hidden" name="unit_price[]" value="{{ .UnitPrice }}"></td>
-                            <td class="numeric-right">{{ printf "%.2f" .QuantityDelivered }}</td>
-                            <td><input class="form-input" name="quantity[]" type="number" min="0" max="{{ .QuantityDelivered }}" step="0.0001" value="0"></td>
+                            {{ $units := index $.Data.Units .ProductID }}<td class="numeric-right">{{ if $units.Further }}{{ formatQuantity .QuantityDelivered }} {{ $units.Base }}{{ else }}{{ printf "%.2f" .QuantityDelivered }}{{ end }}</td>
+                            <td><input class="form-input" name="quantity[]" type="number" min="0"{{ if not $units.Further }} max="{{ .QuantityDelivered }}"{{ end }} step="0.0001" value="0">{{ if $units.Further }}{{ $in := .Written.Name }}<select class="form-select" name="unit[]" aria-label="Satuan / Unit"><option value="">{{ $units.Base }}</option>{{ range $units.Further }}<option value="{{ .Name }}"{{ if eq .Name $in }} selected{{ end }}>{{ .Name }} = {{ .Factor $units.Base }}</option>{{ end }}</select>{{ else }}<input type="hidden" name="unit[]" value="">{{ end }}</td>
                             <td><select class="form-select" name="restock_warehouse_id[]" aria-label="Gudang penerima / Receiving warehouse">{{ range $.Data.Warehouses }}<option value="{{ .ID }}"{{ if eq .ID $order.WarehouseID }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></td>
                         </tr>
                         {{ end }}

@@ -14,6 +14,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 var (
@@ -85,7 +86,9 @@ func (r *repository) Get(ctx context.Context, companyID, id int64) (*Quotation, 
 	if err != nil {
 		return nil, err
 	}
-	q.Lines = mapLinesFromSqlc(lineRows)
+	if q.Lines, err = r.written(ctx, mapLinesFromSqlc(lineRows)); err != nil {
+		return nil, err
+	}
 	return &q, nil
 }
 
@@ -102,7 +105,9 @@ func (r *repository) GetByDocNumber(ctx context.Context, companyID int64, docNum
 	if err != nil {
 		return nil, err
 	}
-	q.Lines = mapLinesFromSqlc(lineRows)
+	if q.Lines, err = r.written(ctx, mapLinesFromSqlc(lineRows)); err != nil {
+		return nil, err
+	}
 	return &q, nil
 }
 
@@ -382,7 +387,10 @@ func (r *repository) InsertLine(ctx context.Context, companyID int64, line Quota
 		}
 		return 0, ErrProductNotAvailable
 	}
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	return id, units.Keep(ctx, r.db, units.QuotationLines, id, line.Written)
 }
 
 func (r *repository) UpdateStatus(ctx context.Context, companyID, id int64, from []QuotationStatus, status QuotationStatus, userID int64, reason *string) error {
@@ -552,6 +560,19 @@ func mapQuotationSQLRow(row quotationSQLRow) Quotation {
 		q.RejectionReason = &val
 	}
 	return q
+}
+
+// written adds the units that lines were written in.
+func (r *repository) written(ctx context.Context, lines []QuotationLine) ([]QuotationLine, error) {
+	ids := make([]int64, len(lines))
+	for i, line := range lines {
+		ids[i] = line.ID
+	}
+	of, err := units.Of(ctx, r.db, units.QuotationLines, ids)
+	for i := range lines {
+		lines[i].Written = of[lines[i].ID]
+	}
+	return lines, err
 }
 
 func mapLinesFromSqlc(rows []sqlc.GetQuotationLinesRow) []QuotationLine {

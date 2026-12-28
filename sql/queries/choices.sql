@@ -12,6 +12,13 @@ FROM products p JOIN units u ON u.id = p.unit_id
 WHERE (p.company_id = @company_id::bigint OR p.company_id IS NULL) AND p.deleted_at IS NULL
   AND (UPPER(p.sku) = ANY(@skus::text[]) OR p.id = ANY(@ids::bigint[]));
 
+-- name: UnitsOfProducts :many
+-- The further units of the products of a company, or of some of them.
+SELECT x.id, x.product_id, u.code AS name, x.num, x.den, x.buys, x.sells, x.active
+FROM product_units x JOIN units u ON u.id = x.unit_id JOIN products p ON p.id = x.product_id
+WHERE (p.company_id = @company_id::bigint OR p.company_id IS NULL) AND (CARDINALITY(@products::bigint[]) = 0 OR x.product_id = ANY(@products::bigint[]))
+ORDER BY x.product_id, x.num::numeric / x.den, x.id;
+
 -- name: ListWarehouseChoices :many
 SELECT w.id, w.code, w.name FROM warehouses w JOIN branches b ON b.id = w.branch_id
 WHERE b.company_id = @company_id::bigint ORDER BY w.name, w.id;
@@ -40,7 +47,7 @@ SELECT id, code, name, rate::text AS rate FROM taxes ORDER BY code;
 
 -- name: LastPurchasePrices :many
 -- What the products cost in the last order of a supplier that was approved, in a currency.
-SELECT DISTINCT ON (l.product_id) l.product_id, l.price::text AS price, COALESCE(l.tax_id, 0)::bigint AS tax_id
+SELECT DISTINCT ON (l.product_id) l.product_id, COALESCE(l.written_price, l.price)::text AS price, COALESCE(l.tax_id, 0)::bigint AS tax_id, COALESCE(l.written_unit_id, 0)::bigint AS unit_id, COALESCE(l.written_num, 1)::bigint AS num, COALESCE(l.written_den, 1)::bigint AS den
 FROM po_lines l JOIN pos o ON o.id = l.po_id
 WHERE o.company_id = @company_id::bigint AND o.supplier_id = @supplier_id AND o.currency = @currency AND o.status IN ('APPROVED', 'CLOSED') AND l.product_id = ANY(@products::bigint[])
 ORDER BY l.product_id, o.approved_at DESC NULLS LAST, l.id DESC;

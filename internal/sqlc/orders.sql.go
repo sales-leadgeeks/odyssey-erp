@@ -250,15 +250,30 @@ WHERE delivery_order_id = $1
 ORDER BY line_order, id
 `
 
-func (q *Queries) GetLines(ctx context.Context, deliveryOrderID int64) ([]DeliveryOrderLine, error) {
+type GetLinesRow struct {
+	ID                int64              `json:"id"`
+	DeliveryOrderID   int64              `json:"delivery_order_id"`
+	SalesOrderLineID  int64              `json:"sales_order_line_id"`
+	ProductID         int64              `json:"product_id"`
+	QuantityToDeliver pgtype.Numeric     `json:"quantity_to_deliver"`
+	QuantityDelivered pgtype.Numeric     `json:"quantity_delivered"`
+	Uom               string             `json:"uom"`
+	UnitPrice         pgtype.Numeric     `json:"unit_price"`
+	Notes             pgtype.Text        `json:"notes"`
+	LineOrder         int32              `json:"line_order"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) GetLines(ctx context.Context, deliveryOrderID int64) ([]GetLinesRow, error) {
 	rows, err := q.db.Query(ctx, getLines, deliveryOrderID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []DeliveryOrderLine
+	var items []GetLinesRow
 	for rows.Next() {
-		var i DeliveryOrderLine
+		var i GetLinesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.DeliveryOrderID,

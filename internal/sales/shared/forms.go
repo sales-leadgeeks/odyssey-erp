@@ -29,7 +29,8 @@ type Forms struct {
 // back as it was.
 type FormLine struct {
 	Product, Warehouse, Quantity, Price, Discount, Tax, Note, Description string
-	// Unit is what the document has for UnitOf, a product that may be sold in another unit since.
+	// Unit is what somebody typed, where products have more than one. Otherwise nobody sees it, and it is what the document
+	// has for UnitOf, a product that may be sold in another unit since.
 	Unit, UnitOf string
 	// Reason is why somebody typed another price. From says where that of a stored line came from, and Held what it was.
 	Reason, From, Held string
@@ -97,8 +98,22 @@ func (f Forms) Data(ctx context.Context, companyID int64, values map[string]stri
 	if values["currency"] == "" {
 		values["currency"] = base
 	}
+	data["Units"] = []string(nil)
+	if used := unitsOf(lines); f.Lists {
+		data["Units"] = choices.UnitNames(products, choices.Selling, used...)
+	}
 	data["Lines"], data["Blank"], data["Products"], data["Customers"], data["Warehouses"], data["Rates"], data["Base"] = lines, blank, products, customers, warehouses, rates(taxes), base
 	return data, errors.Join(err, err2, err3, err4, err5)
+}
+
+// unitsOf are the units that lines name themselves: those that a product had before are no reason to ask for one.
+func unitsOf(lines []FormLine) (names []string) {
+	for _, line := range lines {
+		if line.UnitOf == "" {
+			names = append(names, line.Unit)
+		}
+	}
+	return names
 }
 
 // FromBasis shows where the price of a stored line came from. That of a list is not proposed as if somebody had typed it:
@@ -179,7 +194,7 @@ func (f Forms) Understand(ctx context.Context, companyID int64, currency string,
 			return nil, choices.Problem(i, fmt.Sprintf("produk %s tidak dijual lagi", product.SKU), fmt.Sprintf("product %s is not sold any more", product.SKU))
 		}
 		l := Line{ProductID: product.ID, Unit: product.Unit, Number: i + 1, Note: text(line.Note), Description: text(line.Description)}
-		if line.Unit != "" && line.UnitOf == line.Product {
+		if line.Unit != "" && (line.UnitOf == line.Product || line.UnitOf == "" && f.Lists) {
 			l.Unit = line.Unit
 		}
 		if l.WarehouseID, err = strconv.ParseInt(line.Warehouse, 10, 64); warehouses && (err != nil || l.WarehouseID <= 0) {

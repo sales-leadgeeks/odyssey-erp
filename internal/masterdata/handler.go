@@ -31,6 +31,7 @@ type Handler struct {
 	categoriesHandler *categories.Handler
 	suppliersHandler  *suppliers.Handler
 	productsHandler   *products.Handler
+	db                *pgxpool.Pool
 }
 
 // NewHandler builds Handler instance. globalRoles are the roles that work in every company.
@@ -78,11 +79,15 @@ func NewHandler(logger *slog.Logger, db *pgxpool.Pool, templates *view.Engine, c
 		categoriesHandler: categoriesHandler,
 		suppliersHandler:  suppliersHandler,
 		productsHandler:   productsHandler,
+		db:                db,
 	}
 }
 
 // ShowCourse adds the scores of a supplier over the months to its page.
 func (h *Handler) ShowCourse(course suppliers.Course) { h.suppliersHandler.ShowCourse(course) }
+
+// OfferUnits lets products have units besides their base unit.
+func (h *Handler) OfferUnits() { h.productsHandler.SetUnits(h.db) }
 
 // MountRoutes registers master data routes.
 func (h *Handler) MountRoutes(r chi.Router) {

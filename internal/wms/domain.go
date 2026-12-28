@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 var (
@@ -70,6 +71,8 @@ type PickTask struct {
 
 type BarcodeTarget struct {
 	ProductID, BinID int64
+	Unit             units.Unit // that the barcode is on, such as a carton
+	Base             string
 }
 
 type ScanResult struct {
@@ -180,13 +183,14 @@ const decimals = 1e4
 // rounded is a quantity as it is stored. Sums of floats are not: three times 0.7 is less than 2.1.
 func rounded(quantity float64) float64 { return math.Round(quantity*decimals) / decimals }
 
-// Scan counts what was picked. The task is locked meanwhile, so that two scanners do not lose a count.
+// Scan counts what was picked, so many of what the barcode is on; without a quantity all that is left, or one carton if it is
+// on a carton. The task is locked meanwhile, so that two scanners do not lose a count.
 func (s *Service) Scan(ctx context.Context, companyID, taskID, actorID int64, barcode, idempotencyKey string, quantity float64) (ScanResult, error) {
 	if s == nil || s.repo == nil {
 		return ScanResult{}, errors.New("wms: repository is required")
 	}
 	quantity = rounded(quantity)
-	if companyID == 0 || taskID == 0 || actorID == 0 || barcode == "" || idempotencyKey == "" || !(quantity > 0) {
+	if companyID == 0 || taskID == 0 || actorID == 0 || barcode == "" || idempotencyKey == "" || !(quantity >= 0) {
 		return ScanResult{}, ErrInvalidQuantity
 	}
 	var result ScanResult
@@ -217,6 +221,19 @@ func (s *Service) Scan(ctx context.Context, companyID, taskID, actorID int64, ba
 		}
 		if target.ProductID != task.ProductID {
 			return ErrWrongProduct
+		}
+		counted := quantity
+		if counted == 0 && target.Unit.Base() {
+			counted = rounded(task.RequestedQty - task.PickedQty)
+		} else if counted == 0 {
+			counted = 1
+		}
+		quantity, err := target.Unit.ToBase(counted, target.Base)
+		if err != nil {
+			return err
+		}
+		if !(quantity > 0) {
+			return ErrInvalidQuantity
 		}
 		picked, requested := rounded(task.PickedQty+quantity), rounded(task.RequestedQty)
 		if picked > requested {

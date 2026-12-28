@@ -289,6 +289,23 @@ func (tx *memoryProcTx) InsertGRNLine(ctx context.Context, line GRNLine) error {
 
 func (tx *memoryProcTx) PGXTx() pgx.Tx { return nil }
 
+func (tx *memoryProcTx) ReceivedParts(_ context.Context, _, order, besides int64) ([]ReceivedPart, error) {
+	var parts []ReceivedPart
+	for id, grn := range tx.repo.grns {
+		if grn.POID != order || id == besides || grn.Status == GRNStatusCancelled {
+			continue
+		}
+		for _, line := range tx.repo.grnLines[id] {
+			parts = append(parts, ReceivedPart{ProductID: line.ProductID, Qty: fx.Exact(line.Qty), Value: line.Value})
+		}
+	}
+	return parts, nil
+}
+
+func (tx *memoryProcTx) ReturnValues(context.Context, int64) (map[int64]fx.Decimal, error) {
+	return nil, nil
+}
+
 func (*memoryProcTx) ProductsBookedForGRN(context.Context, int64, int64, []uuid.UUID) ([]int64, error) {
 	return nil, nil
 }

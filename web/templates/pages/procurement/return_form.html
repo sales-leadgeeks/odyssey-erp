@@ -23,8 +23,8 @@
                 <thead><tr><th>Barang / Item</th><th>Lot</th><th class="text-right">Diterima / Received</th><th class="text-right">Dapat kembali / Can go back</th><th>Kembalikan / Return</th></tr></thead>
                 <tbody>{{ range .Data.Lines }}<tr>
                     <td><span>{{ .Name }}</span> <span class="text-muted">{{ .Sku }}</span></td><td>{{ or .LotNumber "—" }}</td>
-                    <td class="text-right">{{ formatQuantity .Received }}</td><td class="text-right"><span>{{ formatQuantity .QuantityLeft }}</span> <span class="text-muted">{{ .Unit }}</span></td>
-                    <td><input class="form-input" type="number" step="any" min="0" max="{{ plainNumber .QuantityLeft }}" name="quantity_{{ .ID }}" value="{{ $form.Get (printf "quantity_%d" .ID) }}" aria-label="Jumlah {{ .Name }} / Quantity of {{ .Name }}"></td>
+                    {{ $base := .Unit }}<td class="text-right">{{ formatQuantity .Received }} <span class="text-muted">{{ .Unit }}</span></td><td class="text-right"><span>{{ formatQuantity .QuantityLeft }}</span> <span class="text-muted">{{ .Unit }}</span></td>
+                    <td><input class="form-input" type="number" step="any" min="0"{{ if not (index $.Data.Units .ID) }} max="{{ plainNumber .QuantityLeft }}"{{ end }} name="quantity_{{ .ID }}" value="{{ $form.Get (printf "quantity_%d" .ID) }}" aria-label="Jumlah {{ .Name }} / Quantity of {{ .Name }}">{{ $unit := printf "unit_%d" .ID }}{{ $chosen := $form.Get $unit }}{{ with index $.Data.Units .ID }}<select class="form-select" name="{{ $unit }}" aria-label="Satuan / Unit"><option value="">{{ $base }}</option>{{ range . }}<option value="{{ .Name }}"{{ if eq .Name $chosen }} selected{{ end }}>{{ .Name }} = {{ .Factor $base }}</option>{{ end }}</select>{{ end }}</td>
                 </tr>{{ end }}</tbody>
             </table></div>
             <p class="text-muted mt-4">Stok baru berkurang saat pengembalian dikonfirmasi. / The stock goes down when the return is confirmed.</p>

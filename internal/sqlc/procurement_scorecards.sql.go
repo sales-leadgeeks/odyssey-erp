@@ -436,9 +436,9 @@ WITH due AS (
     SELECT DISTINCT a.id FROM arrived a JOIN qms_inspections i ON i.company_id = $1::bigint AND i.reference_id = a.id AND UPPER(TRIM(i.reference_module)) IN ('GRN', 'PROCUREMENT')
     WHERE i.status = 'FAILED' OR EXISTS (SELECT 1 FROM qms_inspection_results r WHERE r.inspection_id = i.id AND NOT r.is_conforming)
 ), bought AS (
-    SELECT o.id, o.supplier_id, o.number, (o.approved_at AT TIME ZONE 'Asia/Jakarta')::date AS day, l.price, CASE WHEN l.contract_line_id IS NULL THEN before.price WHEN c.currency = o.currency THEN t.unit_price * (1 + t.tolerance_percent / 100) END AS agreed
+    SELECT o.id, o.supplier_id, o.number, (o.approved_at AT TIME ZONE 'Asia/Jakarta')::date AS day, COALESCE(l.written_price, l.price) AS price, CASE WHEN l.contract_line_id IS NULL THEN before.price WHEN c.currency = o.currency THEN ROUND(t.unit_price * COALESCE(l.written_num, 1) / COALESCE(l.written_den, 1), 4) * (1 + t.tolerance_percent / 100) END AS agreed
     FROM pos o JOIN po_lines l ON l.po_id = o.id LEFT JOIN contract_price_lines t ON t.id = l.contract_line_id LEFT JOIN supplier_contracts c ON c.id = t.contract_id
-    LEFT JOIN LATERAL (SELECT y.price FROM pos z JOIN po_lines y ON y.po_id = z.id WHERE z.company_id = o.company_id AND z.supplier_id = o.supplier_id AND z.currency = o.currency AND y.product_id = l.product_id AND z.status IN ('APPROVED', 'CLOSED') AND z.approved_at < o.approved_at AND y.price > 0
+    LEFT JOIN LATERAL (SELECT ROUND(COALESCE(y.written_price * y.written_den / y.written_num, y.price) * COALESCE(l.written_num, 1) / COALESCE(l.written_den, 1), 4) AS price FROM pos z JOIN po_lines y ON y.po_id = z.id WHERE z.company_id = o.company_id AND z.supplier_id = o.supplier_id AND z.currency = o.currency AND y.product_id = l.product_id AND z.status IN ('APPROVED', 'CLOSED') AND z.approved_at < o.approved_at AND y.price > 0
         ORDER BY z.approved_at DESC, y.id DESC LIMIT 1) before ON TRUE
     WHERE o.company_id = $1::bigint AND ($2::bigint = 0 OR o.supplier_id = $2::bigint) AND o.status IN ('APPROVED', 'CLOSED')
         AND (o.approved_at AT TIME ZONE 'Asia/Jakarta')::date >= $3::date AND (o.approved_at AT TIME ZONE 'Asia/Jakarta')::date < $4::date
@@ -491,7 +491,7 @@ type SupplierFactsRow struct {
 //	inspection of the receipt found something wrong.
 //	PRICE: orders approved in the month; the part of their lines that cost no more than their contract with its
 //	tolerance, or without one than the same product cost the last time in the same currency. Lines that can be compared
-//	with nothing do not count.
+//	with nothing do not count. Prices are compared for the unit that the line was written in.
 //	ANSWERS: requests for quotation that ended in the month and were sent to the supplier, or that it has answered; good
 //	when it answered, be it with a no. Who had no address, or whose email never left, was not asked.
 func (q *Queries) SupplierFacts(ctx context.Context, arg SupplierFactsParams) ([]SupplierFactsRow, error) {

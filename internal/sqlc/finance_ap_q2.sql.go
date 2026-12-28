@@ -12,7 +12,7 @@ import (
 )
 
 const billedGoods = `-- name: BilledGoods :many
-SELECT l.id, l.ap_invoice_id, COALESCE(l.grn_line_id, 0)::bigint AS grn_line_id, COALESCE(i.po_id, 0)::bigint AS po_id, COALESCE(l.product_id, 0)::bigint AS product_id, l.description, l.quantity::text AS quantity, l.unit_price::text AS unit_price, l.discount_pct::text AS discount_pct, l.tax_pct::text AS tax_pct,
+SELECT l.id, l.ap_invoice_id, COALESCE(l.grn_line_id, 0)::bigint AS grn_line_id, COALESCE(i.po_id, 0)::bigint AS po_id, COALESCE(l.product_id, 0)::bigint AS product_id, l.description, l.quantity::text AS quantity, l.unit_price::text AS unit_price, l.discount_pct::text AS discount_pct, l.tax_pct::text AS tax_pct, l.subtotal::text AS net,
        (l.quantity - COALESCE(n.quantity, 0))::text AS quantity_left, (l.subtotal - COALESCE(n.subtotal, 0))::text AS net_left, (l.tax_amount - COALESCE(n.tax_amount, 0))::text AS tax_left
 FROM ap_invoice_lines l JOIN ap_invoices i ON i.id = l.ap_invoice_id
 LEFT JOIN LATERAL (SELECT SUM(x.quantity) AS quantity, SUM(x.subtotal) AS subtotal, SUM(x.tax_amount) AS tax_amount
@@ -39,6 +39,7 @@ type BilledGoodsRow struct {
 	UnitPrice    string `json:"unit_price"`
 	DiscountPct  string `json:"discount_pct"`
 	TaxPct       string `json:"tax_pct"`
+	Net          string `json:"net"`
 	QuantityLeft string `json:"quantity_left"`
 	NetLeft      string `json:"net_left"`
 	TaxLeft      string `json:"tax_left"`
@@ -66,6 +67,7 @@ func (q *Queries) BilledGoods(ctx context.Context, arg BilledGoodsParams) ([]Bil
 			&i.UnitPrice,
 			&i.DiscountPct,
 			&i.TaxPct,
+			&i.Net,
 			&i.QuantityLeft,
 			&i.NetLeft,
 			&i.TaxLeft,
@@ -613,7 +615,7 @@ SELECT r.id AS run_id, r.status, r.action_recommended, i.total::text AS total, i
     (r.invoice_total = i.total AND NOT EXISTS (
         SELECT 1 FROM ap_invoice_lines a WHERE a.ap_invoice_id = i.id AND NOT EXISTS (
             SELECT 1 FROM ap_matching_run_lines l WHERE l.ap_matching_run_id = r.id AND l.ap_invoice_line_id = a.id
-                AND l.invoice_qty = a.quantity AND l.invoice_price = a.unit_price AND COALESCE(l.invoice_tax_pct, a.tax_pct) = a.tax_pct)))::bool AS describes,
+                AND l.invoice_qty = a.quantity AND l.invoice_price = COALESCE(a.written_price, a.unit_price) AND COALESCE(l.invoice_tax_pct, a.tax_pct) = a.tax_pct)))::bool AS describes,
     EXISTS (SELECT 1 FROM ap_matching_run_lines l JOIN po_matching_facts f ON f.po_id = i.po_id AND f.po_line_id = l.po_line_id
         WHERE l.ap_matching_run_id = r.id AND l.prior_qty IS NOT NULL AND (l.prior_qty <> f.billed_qty OR l.line_prior_qty IS DISTINCT FROM f.line_billed_qty OR f.received_qty < l.grn_qty))::bool AS moved,
     (r.policy_id IS NULL OR EXISTS (SELECT 1 FROM ap_matching_policies p WHERE p.id = r.policy_id AND (p.effective_to IS NULL OR p.effective_to >= CURRENT_DATE)))::bool AS policy_counts,
@@ -801,6 +803,55 @@ func (q *Queries) SuppliersOfCompany(ctx context.Context, companyID int64) ([]Su
 	return items, nil
 }
 
+const unitsOfInvoice = `-- name: UnitsOfInvoice :many
+SELECT l.id, b.code AS base, COALESCE(x.id, 0)::bigint AS unit_id, COALESCE(u.code, '')::text AS unit, COALESCE(x.num, 1)::bigint AS num, COALESCE(x.den, 1)::bigint AS den
+FROM ap_invoice_lines l JOIN ap_invoices i ON i.id = l.ap_invoice_id JOIN products p ON p.id = l.product_id JOIN units b ON b.id = p.unit_id
+LEFT JOIN product_units x ON x.product_id = p.id AND (x.buys AND x.active OR x.id = l.written_unit_id) LEFT JOIN units u ON u.id = x.unit_id
+WHERE i.id = $1 AND i.company_id = $2::bigint ORDER BY l.id, x.num::numeric / x.den, x.id
+`
+
+type UnitsOfInvoiceParams struct {
+	InvoiceID int64 `json:"invoice_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type UnitsOfInvoiceRow struct {
+	ID     int64  `json:"id"`
+	Base   string `json:"base"`
+	UnitID int64  `json:"unit_id"`
+	Unit   string `json:"unit"`
+	Num    int64  `json:"num"`
+	Den    int64  `json:"den"`
+}
+
+// In which units the lines of an invoice can be written: the base unit of the product, and those that it is bought in.
+func (q *Queries) UnitsOfInvoice(ctx context.Context, arg UnitsOfInvoiceParams) ([]UnitsOfInvoiceRow, error) {
+	rows, err := q.db.Query(ctx, unitsOfInvoice, arg.InvoiceID, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UnitsOfInvoiceRow
+	for rows.Next() {
+		var i UnitsOfInvoiceRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Base,
+			&i.UnitID,
+			&i.Unit,
+			&i.Num,
+			&i.Den,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateDraftInvoice = `-- name: UpdateDraftInvoice :execrows
 UPDATE ap_invoices
 SET supplier_document_number = NULLIF($1::text, ''), due_at = $2, subtotal = $3, tax_amount = $4, total = $5, updated_at = NOW(),
@@ -838,7 +889,8 @@ func (q *Queries) UpdateDraftInvoice(ctx context.Context, arg UpdateDraftInvoice
 
 const updateDraftInvoiceLine = `-- name: UpdateDraftInvoiceLine :execrows
 UPDATE ap_invoice_lines
-SET quantity = $1, unit_price = $2, tax_pct = $3, subtotal = $4, tax_amount = $5, total = $6
+SET quantity = $1, unit_price = $2, tax_pct = $3, subtotal = $4, tax_amount = $5, total = $6,
+    written_unit_id = NULL, written_unit = NULL, written_num = NULL, written_den = NULL, written_qty = NULL, written_price = NULL -- which the caller writes after this
 WHERE id = $7 AND ap_invoice_id = $8
 `
 

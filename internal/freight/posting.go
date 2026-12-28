@@ -97,7 +97,7 @@ const receiptCard = `(SELECT MAX(k.id) FROM inventory_cards k JOIN inventory_tx 
 
 // arrivedLines ends where sharesOf goes on.
 const arrivedLines = `goods AS (
-	SELECT 'RECEIPT' AS kind,g.id AS document_id,g.number,l.id AS line_id,g.warehouse_id,l.product_id,l.qty,l.qty*l.unit_cost*COALESCE(g.fx_rate,1) AS value,
+	SELECT 'RECEIPT' AS kind,g.id AS document_id,g.number,l.id AS line_id,g.warehouse_id,l.product_id,l.qty,COALESCE(l.value,l.qty*l.unit_cost)*COALESCE(g.fx_rate,1) AS value,
 		` + receiptCard + ` AS arrived
 	FROM c JOIN grns g ON g.status='POSTED' AND (g.po_id=c.po_id OR EXISTS (SELECT 1 FROM freight_charge_goods y WHERE y.charge_id=c.id AND y.grn_id=g.id)) JOIN grn_lines l ON l.grn_id=g.id
 	UNION ALL SELECT 'TRANSFER',t.id,t.transfer_number,l.id,t.to_warehouse_id,l.product_id,l.quantity_received,l.quantity_received*COALESCE(l.unit_cost,0),
@@ -115,7 +115,7 @@ const (
 	arrivedShares = `WITH c AS (SELECT c.id,c.company_id,COALESCE(c.po_id,x.po_id) AS po_id,x.transfer_order_id,c.load_id FROM freight_charges c LEFT JOIN shipments x ON x.id=c.shipment_id AND x.company_id=c.company_id WHERE c.company_id=$1 AND c.id=$2), ` +
 		arrivedLines + sharesOf + `'0','0','0'` + sharesFrom
 	postedShares = `WITH goods AS (SELECT CASE WHEN a.grn_line_id IS NULL THEN 'TRANSFER' ELSE 'RECEIPT' END AS kind,COALESCE(g.id,t.id) AS document_id,COALESCE(g.number,t.transfer_number) AS number,COALESCE(a.grn_line_id,a.transfer_line_id) AS line_id,a.warehouse_id,a.product_id,a.quantity AS qty,
-			COALESCE(l.qty*l.unit_cost*COALESCE(g.fx_rate,1),tl.quantity_received*tl.unit_cost,0) AS value,a.amount,a.still_there,a.in_stock,NULL::bigint AS arrived
+			COALESCE(COALESCE(l.value,l.qty*l.unit_cost)*COALESCE(g.fx_rate,1),tl.quantity_received*tl.unit_cost,0) AS value,a.amount,a.still_there,a.in_stock,NULL::bigint AS arrived
 		FROM freight_allocations a LEFT JOIN grn_lines l ON l.id=a.grn_line_id LEFT JOIN grns g ON g.id=l.grn_id LEFT JOIN transfer_order_lines tl ON tl.id=a.transfer_line_id LEFT JOIN transfer_orders t ON t.id=tl.transfer_order_id WHERE a.company_id=$1 AND a.charge_id=$2` +
 		sharesOf + `g.amount::text,TRIM_SCALE(g.still_there)::text,g.in_stock::text` + sharesFrom
 )

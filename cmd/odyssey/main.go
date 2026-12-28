@@ -709,6 +709,10 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		masterdataHandler.ShowCourse(supplierPages.SupplierCourse)
 	}
 
+	if releaseProfile.Offers("POST /masterdata/products/{id}/units") {
+		masterdataHandler.OfferUnits()
+	}
+
 	var companyModules *modules.Store // the certified release has no page for them
 	if releaseProfile != app.ReleaseProfileV010Core {
 		companyModules = modules.NewStore(dbpool)
