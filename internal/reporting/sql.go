@@ -147,7 +147,7 @@ FROM (
 	) s
 	WHERE c.company_id = $1 AND i.status <> 'DRAFT' AND COALESCE(i.posted_at, i.created_at)::date <= $2::date AND (i.status <> 'VOID' OR i.voided_at::date > $2::date)
 	UNION ALL
-	SELECT c.code, c.name, NULL, NULL, NULL, NULL, m.currency, m.rate, -m.amount FROM unused_money($2::date) m JOIN customers c ON c.id = m.party_id AND c.company_id = m.company_id WHERE m.side = 'ar' AND m.company_id = $1
+	SELECT c.code, c.name, NULL, NULL, NULL, NULL, m.currency, m.rate, -m.amount FROM unused_money($2::date) m JOIN customers c ON c.id = m.party_id AND c.company_id = m.company_id WHERE m.side = 'ar' AND m.company_id = $1 AND m.advance_account_id IS NULL
 ) o WHERE o.amount <> 0
 ORDER BY o.name, o.due, o.number`
 
@@ -164,9 +164,17 @@ FROM (
 	) s
 	WHERE COALESCE(i.company_id, v.company_id) = $1 AND i.status <> 'DRAFT' AND COALESCE(i.posted_at::date, i.issued_at) <= $2::date AND (i.status <> 'VOID' OR i.voided_at::date > $2::date)
 	UNION ALL
-	SELECT v.code, v.name, NULL, NULL, NULL, NULL, m.currency, m.rate, -m.amount FROM unused_money($2::date) m JOIN suppliers v ON v.id = m.party_id WHERE m.side = 'ap' AND m.company_id = $1
+	SELECT v.code, v.name, NULL, NULL, NULL, NULL, m.currency, m.rate, -m.amount FROM unused_money($2::date) m JOIN suppliers v ON v.id = m.party_id WHERE m.side = 'ap' AND m.company_id = $1 AND m.advance_account_id IS NULL
 ) o WHERE o.amount <> 0
 ORDER BY o.name, o.due, o.number`
+
+const customerAdvancesSQL = `SELECT c.code, c.name, p.number, p.paid_at::date, o.doc_number, a.code || ' ' || a.name, m.amount, m.currency, ROUND(m.amount * m.rate, 2)
+FROM unused_money($2::date) m JOIN ar_payments p ON p.id = m.payment_id JOIN customers c ON c.id = m.party_id JOIN accounts a ON a.id = m.advance_account_id LEFT JOIN sales_orders o ON o.id = p.sales_order_id AND o.company_id = m.company_id
+WHERE m.side = 'ar' AND m.company_id = $1 AND m.amount <> 0 ORDER BY c.name, p.paid_at, p.number`
+
+const supplierAdvancesSQL = `SELECT v.code, v.name, p.number, p.paid_at, o.number, a.code || ' ' || a.name, m.amount, m.currency, ROUND(m.amount * m.rate, 2)
+FROM unused_money($2::date) m JOIN ap_payments p ON p.id = m.payment_id JOIN suppliers v ON v.id = m.party_id JOIN accounts a ON a.id = m.advance_account_id LEFT JOIN pos o ON o.id = p.purchase_order_id AND o.company_id = m.company_id
+WHERE m.side = 'ap' AND m.company_id = $1 AND m.amount <> 0 ORDER BY v.name, p.paid_at, p.number`
 
 const ledgerSQL = `SELECT a.code, a.name, a.type::text, l.month, d.name, k.name, l.debit, l.credit, l.debit - l.credit, CASE WHEN a.type IN ('REVENUE', 'EXPENSE') THEN l.credit - l.debit ELSE 0 END
 FROM (

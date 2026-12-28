@@ -149,10 +149,15 @@ not found.
 |------------|----------------------------------------|
 | `finance.ar.view` | Invoice list, new-invoice form, invoice detail, payment list and form, aging, customer statement |
 | `finance.ar.edit` | Create invoice (including from a delivery order), record payment, post, void, email and pay-online on an invoice |
+| `finance.ar.view`, `finance.ar.edit` | [Advances](../guides/advances.md) of customers under `/finance/ar/advances`: seeing them, and recording, using and paying them back |
 | `finance.ar.credit_note.view` | Credit-note list, detail and PDF |
 | `finance.ar.credit_note.create` | `POST /credit-notes/from-return/{returnID}`, `POST /invoices/{id}/credit-note` for invoices from the opening balances |
 | `finance.ar.credit_note.post` | `POST /credit-notes/{id}/post` |
 | `finance.ar.credit_note.void` | `POST /credit-notes/{id}/void` |
+
+Advances to suppliers are under `/finance/ap/advances`: `finance.ap.view` sees them, `finance.ap.payment` uses them, takes a
+use back and records money that came back, and `finance.ap.advance` (migration `000305`, administrators only) records new
+ones, as no invoice backs that money. `/accounting/advances` takes `finance.gl.view`, and `finance.gl.edit` to change.
 
 `finance.ar.view` and `finance.ar.edit` are not created by a migration; the seed
 scripts (`scripts/seed/main.go`, the staging prerequisites and the realistic
@@ -244,10 +249,10 @@ like, stands in `internal/access/duties.go` and `templates.go`; how both are use
 | --- | --- | --- |
 | Proposes and approves payments | `finance.payment.propose` | `finance.payment.approve` |
 | Approves and executes payments | `finance.payment.approve` | `finance.payment.execute` |
-| Executes payments and reconciles the bank | `finance.payment.execute`, `finance.ap.payment` | `finance.bank_feed.manage` |
-| Changes suppliers and pays them | `master.edit` | `finance.payment.approve`, `finance.payment.execute`, `finance.ap.payment` |
+| Executes payments and reconciles the bank | `finance.payment.execute`, `finance.ap.payment`, `finance.ap.advance` | `finance.bank_feed.manage` |
+| Changes suppliers and pays them | `master.edit` | `finance.payment.approve`, `finance.payment.execute`, `finance.ap.payment`, `finance.ap.advance` |
 | Changes suppliers and enters their invoices | `master.edit` | `finance.ap.create`, `finance.ap.post` |
-| Enters supplier invoices and releases their payment | `finance.ap.create`, `finance.ap.edit`, `finance.ap.post` | `finance.payment.approve`, `finance.payment.execute`, `finance.ap.payment` |
+| Enters supplier invoices and releases their payment | `finance.ap.create`, `finance.ap.edit`, `finance.ap.post` | `finance.payment.approve`, `finance.payment.execute`, `finance.ap.payment`, `finance.ap.advance` |
 | Orders goods and records their receipt | `procurement.edit` | `procurement.receive` |
 | Orders goods and posts their invoices | `procurement.edit` | `finance.ap.post` |
 | Records receipts of goods and posts their invoices | `procurement.receive` | `finance.ap.post` |
@@ -265,7 +270,7 @@ like, stands in `internal/access/duties.go` and `templates.go`; how both are use
 | Runs production and releases goods on hold | `mrp.manage` | `mrp.quality.approve`, `qms.hold.manage` |
 | Carries out and verifies corrective actions | `qms.capa.manage` | `qms.capa.verify` |
 | Does maintenance and approves its cost | `cmms.work_order.execute` | `cmms.cost.approve` |
-| Gives roles and releases money | `permissions.assign` | `finance.payment.approve`, `finance.payment.execute`, `finance.ap.payment`, `payroll.post` |
+| Gives roles and releases money | `permissions.assign` | `finance.payment.approve`, `finance.payment.execute`, `finance.ap.payment`, `finance.ap.advance`, `payroll.post` |
 
 | Role template | Left out on purpose | Rights |
 | --- | --- | --- |

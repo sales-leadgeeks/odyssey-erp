@@ -1,0 +1,46 @@
+{{ define "pages/finance/advance_new.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $side := .Data.Side }}{{ $form := .Data.Form }}{{ $row := .Data.Row }}
+{{ $party := "supplier_id" }}{{ $order := "purchase_order_id" }}{{ if eq $side "ar" }}{{ $party = "customer_id" }}{{ $order = "sales_order_id" }}{{ end }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ if eq $side "ar" }}Catat uang muka pelanggan / Record an advance of a customer{{ else }}Catat uang muka kepada pemasok / Record an advance to a supplier{{ end }}</h1>
+            <p class="page-subtitle">{{ if eq $side "ar" }}Uang yang sudah diterima, sebelum ada faktur. / Money that has been received, before there is an invoice.{{ else }}Uang yang sudah dibayar, sebelum ada faktur. Halaman ini mencatatnya dan tidak mengirim uang. / Money that has been paid, before there is an invoice. This page records it and sends no money.{{ end }}</p>
+        </div>
+        <div class="page-header__actions"><a href="{{ .Data.Path }}" class="btn btn--secondary">Batal / Cancel</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert"><span>{{ . }}</span></div>{{ end }}
+        {{ if and $row $row.Recorded }}<div class="alert alert--warning mb-6" role="status"><span>Di rekening ini sudah dicatat transaksi dengan jumlah yang sama. Periksa dahulu apakah itu uang yang sama; kalau ya, cocokkan di halaman rekeningnya. / A transaction of the same amount is recorded on this account already. See first whether it is the same money; if so, match them on the page of the account.</span></div>{{ end }}
+        <form method="post" action="{{ .Data.Path }}" class="card form-section">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">
+            {{ if $row }}<input type="hidden" name="row" value="{{ $row.ID }}">
+            <dl class="form-grid">
+                <div><dt class="form-label">Dari mutasi bank / From the statement</dt><dd data-verbatim>{{ $row.Description }}</dd></div>
+                <div><dt class="form-label">Rekening / Account</dt><dd data-verbatim>{{ $row.Bank.Name }} {{ $row.Bank.AccountNumber }}</dd></div>
+                <div><dt class="form-label">Tanggal / Day</dt><dd>{{ formatDate $row.Day }}</dd></div>
+                <div><dt class="form-label">Jumlah / Amount</dt><dd><strong>{{ formatCurrency $row.Bank.Currency $row.Amount }}</strong></dd></div>
+            </dl>{{ end }}
+            <div class="form-grid">
+                <div class="form-group"><label class="form-label" for="{{ $party }}">{{ if eq $side "ar" }}Pelanggan / Customer{{ else }}Pemasok / Supplier{{ end }}</label>
+                    <select class="form-select" id="{{ $party }}" name="{{ $party }}" required><option value="">—</option>{{ range .Data.Parties }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) ($form.Get $party) }} selected{{ end }} data-verbatim>{{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="{{ $order }}">Untuk pesanan / For an order</label>
+                    <select class="form-select" id="{{ $order }}" name="{{ $order }}" aria-describedby="order_help"><option value="" data-bilingual>Tanpa pesanan / No order</option>{{ range .Data.Orders }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) ($form.Get $order) }} selected{{ end }} data-verbatim>{{ .Party }} · {{ .Number }} · {{ formatCurrency .Currency .Left }}</option>{{ end }}</select>
+                    <p class="text-muted text-sm" id="order_help">Paling banyak sisa pesanan yang disebut di sini. / At most what is left of the order, as it is written here.</p></div>
+                {{ if not $row }}
+                <div class="form-group"><label class="form-label" for="amount">Jumlah / Amount</label><input class="form-input" id="amount" name="amount" inputmode="decimal" required value="{{ $form.Get "amount" }}"></div>
+                <div class="form-group"><label class="form-label" for="currency">Mata uang / Currency</label><input class="form-input" id="currency" name="currency" maxlength="3" value="{{ or ($form.Get "currency") .Data.Base }}" required></div>
+                <div class="form-group"><label class="form-label" for="day">Tanggal / Day</label><input class="form-input" type="date" id="day" name="day" required max="{{ .Data.Today }}" value="{{ or ($form.Get "day") .Data.Today }}"></div>
+                {{ template "partials/finance/bank_choice.html" (dict "Banks" .Data.Banks "Chosen" ($form.Get "bank_account_id")) }}
+                <div class="form-group"><label class="form-label" for="method">Cara bayar / Method</label><select class="form-select" id="method" name="method">{{ $method := $form.Get "method" }}<option data-bilingual value="TRANSFER">Transfer bank / Bank transfer</option><option data-bilingual value="CASH"{{ if eq $method "CASH" }} selected{{ end }}>Tunai / Cash</option><option data-bilingual value="CHEQUE"{{ if eq $method "CHEQUE" }} selected{{ end }}>Cek / Cheque</option></select></div>
+                {{ end }}
+                <div class="form-group"><label class="form-label" for="note">Catatan / Note</label><input class="form-input" id="note" name="note" maxlength="500" value="{{ $form.Get "note" }}"></div>
+            </div>
+            {{ if eq $side "ap" }}<p class="text-muted text-sm">Pajak yang mungkin harus dipotong saat uang muka dibayar tidak ditangani di sini; pajak dipotong ketika uang muka dipakai untuk faktur. / Tax that may have to be withheld when an advance is paid is not handled here; tax is withheld when the advance is used for an invoice.</p>{{ end }}
+            <div class="form-actions"><button type="submit" class="btn btn--primary">Catat uang muka / Record the advance</button></div>
+        </form>
+    </div>
+</div>
+{{ end }}

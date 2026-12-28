@@ -72,7 +72,7 @@ Where the books cannot tell, **money that goes out counts and money that comes i
   probable, with the words that they may be paid. For a batch, a payroll and the claims, a row for every
   one of their transfers does as well.
 - Unused money of a customer is taken off their oldest invoices, then their orders. The same holds for our
-  unused money at a supplier.
+  unused money at a supplier. An [advance](advances.md) for an order is taken off that order first.
 - Payrolls, taxes, invoices in draft and card money that are more than a month late do not count, and
   are mentioned. So are sales orders whose money should have come by now.
 

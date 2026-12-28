@@ -360,7 +360,7 @@ func (q *Queries) TreasuryAccountsPage(ctx context.Context, arg TreasuryAccounts
 }
 
 const treasuryInvoicesToPay = `-- name: TreasuryInvoicesToPay :many
-SELECT x.id, x.number, x.supplier_id, x.supplier, x.due_at, x.open::text AS open
+SELECT x.id, x.number, x.supplier_id, x.supplier, x.due_at, x.open::text AS open, COALESCE(v.open, 0)::text AS advances
 FROM (
     SELECT i.id, i.number, i.supplier_id, s.name AS supplier, i.due_at,
         i.total - COALESCE((SELECT w.due FROM ap_invoice_withholding w WHERE w.ap_invoice_id = i.id), 0)
@@ -369,7 +369,8 @@ FROM (
             - COALESCE((SELECT SUM(r.amount) FROM treasury_reserved_items r WHERE r.ap_invoice_id = i.id), 0) AS open
     FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id AND s.company_id = $1::bigint
     WHERE i.status = 'POSTED' AND i.currency = $2 AND i.due_at::date <= $3::date
-) x
+) x LEFT JOIN (SELECT k.party_id, SUM(k.open) AS open FROM payment_credits k
+    WHERE k.side = 'ap' AND k.company_id = $1::bigint AND k.currency = $2 AND k.advance_account_id IS NOT NULL AND k.open > 0 GROUP BY k.party_id) v ON v.party_id = x.supplier_id
 WHERE x.open > 0
 ORDER BY x.due_at, x.supplier, x.id
 LIMIT 501
@@ -388,10 +389,11 @@ type TreasuryInvoicesToPayRow struct {
 	Supplier   string      `json:"supplier"`
 	DueAt      pgtype.Date `json:"due_at"`
 	Open       string      `json:"open"`
+	Advances   string      `json:"advances"`
 }
 
 // What is left of the invoices of a company for the supplier, less what is in a batch already. Withheld tax does not go to
-// the supplier.
+// the supplier. Advances that the supplier has got and no invoice has used are beside it, so that nobody pays twice.
 func (q *Queries) TreasuryInvoicesToPay(ctx context.Context, arg TreasuryInvoicesToPayParams) ([]TreasuryInvoicesToPayRow, error) {
 	rows, err := q.db.Query(ctx, treasuryInvoicesToPay, arg.CompanyID, arg.Currency, arg.Until)
 	if err != nil {
@@ -408,6 +410,7 @@ func (q *Queries) TreasuryInvoicesToPay(ctx context.Context, arg TreasuryInvoice
 			&i.Supplier,
 			&i.DueAt,
 			&i.Open,
+			&i.Advances,
 		); err != nil {
 			return nil, err
 		}

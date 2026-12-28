@@ -26,6 +26,7 @@ const (
 	StatementReversal
 	StatementVoid
 	StatementRefund
+	StatementAdvance
 )
 
 // Label names the kind.
@@ -43,6 +44,8 @@ func (k StatementKind) Label() string {
 		return "Faktur dibatalkan / Invoice voided"
 	case StatementRefund:
 		return "Dana dikembalikan / Money paid back"
+	case StatementAdvance:
+		return "Uang muka / Advance"
 	}
 	return ""
 }
@@ -54,6 +57,7 @@ type StatementEntry struct {
 	Kind            StatementKind
 	Number          string
 	InvoiceID       int64
+	AdvanceID       int64 // when an advance came
 	Amount, Balance float64
 }
 
@@ -61,6 +65,7 @@ type StatementEntry struct {
 type Statement struct {
 	Currency         string
 	Opening, Closing float64
+	Advances         float64 // of the balance at the end: paid before there is an invoice, and not used yet
 	Entries          []StatementEntry
 }
 
@@ -91,7 +96,22 @@ func (r *Repository) Statements(ctx context.Context, companyID, customerID int64
 		}
 		s := &statements[len(statements)-1]
 		s.Closing = row.Balance
-		s.Entries = append(s.Entries, StatementEntry{Day: row.Day.Time, Kind: StatementKind(row.Kind), Number: row.Number, InvoiceID: row.InvoiceID, Amount: row.Amount, Balance: row.Balance})
+		entry := StatementEntry{Day: row.Day.Time, Kind: StatementKind(row.Kind), Number: row.Number, InvoiceID: row.InvoiceID, Amount: row.Amount, Balance: row.Balance}
+		if entry.Kind == StatementAdvance {
+			entry.AdvanceID = row.ID
+		}
+		s.Entries = append(s.Entries, entry)
+	}
+	advances, err := sqlc.New(r.pool).ARStatementAdvances(ctx, sqlc.ARStatementAdvancesParams{ToDate: pgtype.Date{Time: to, Valid: true}, CompanyID: companyID, CustomerID: customerID})
+	if err != nil {
+		return nil, err
+	}
+	for _, advance := range advances {
+		for i := range statements {
+			if statements[i].Currency == advance.Currency {
+				statements[i].Advances = advance.Amount
+			}
+		}
 	}
 	return statements, nil
 }

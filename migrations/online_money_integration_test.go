@@ -13,7 +13,7 @@ import (
 // settled it, and stays no credit. One on account is a credit, and the schema before cannot keep it.
 func TestOnlineMoneyBeforeAndAfter000206(t *testing.T) {
 	const name = "000206_online_money"
-	tx, run := rewind(t, name)
+	tx, run := rewind(t, "000305_advances", name)
 	ctx := context.Background()
 	id := func(query string, args ...any) (n int64) {
 		t.Helper()

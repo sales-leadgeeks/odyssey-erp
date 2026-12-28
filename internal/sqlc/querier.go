@@ -18,6 +18,8 @@ type Querier interface {
 	// What happened between a company and a customer, by currency: first what was open before
 	// from_date, then each invoice, payment and credit note with the balance after it.
 	ARStatement(ctx context.Context, arg ARStatementParams) ([]ARStatementRow, error)
+	// What of the balance at the end of a day are advances that no invoice has used yet, by currency.
+	ARStatementAdvances(ctx context.Context, arg ARStatementAdvancesParams) ([]ARStatementAdvancesRow, error)
 	// Whom a statement can be about, with or without anything on it.
 	ARStatementCustomers(ctx context.Context, companyID int64) ([]ARStatementCustomersRow, error)
 	AcceptOrderDifferences(ctx context.Context, arg AcceptOrderDifferencesParams) (int64, error)
@@ -72,6 +74,8 @@ type Querier interface {
 	// A lot keeps its earlier expiry date: whoever typed another one can correct it on the page of lots.
 	AddToLot(ctx context.Context, arg AddToLotParams) (int64, error)
 	AddToPart(ctx context.Context, arg AddToPartParams) (int64, error)
+	// Whether a company revalues advances at the end of a month. Without a choice they keep their rate.
+	AdvancesRevalued(ctx context.Context, companyID int64) (bool, error)
 	AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error)
 	AggregateBalances(ctx context.Context, arg AggregateBalancesParams) ([]AggregateBalancesRow, error)
 	// START, which counts for the STOP that was said to the same company. No proof comes to life by it.
@@ -1456,6 +1460,7 @@ type Querier interface {
 	SerialsFound(ctx context.Context, arg SerialsFoundParams) error
 	SerialsLeft(ctx context.Context, arg SerialsLeftParams) error
 	SerialsNamedFor(ctx context.Context, txID pgtype.Int8) (int64, error)
+	SetAdvancesRevalued(ctx context.Context, arg SetAdvancesRevaluedParams) error
 	SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentDocumentVersionParams) (int64, error)
 	SetInspectionRule(ctx context.Context, arg SetInspectionRuleParams) error
 	// No row when the invoice is settled or void, when a payment batch has it, when an earlier release recorded its tax, or
@@ -1613,7 +1618,7 @@ type Querier interface {
 	TreasuryBatchPeople(ctx context.Context, arg TreasuryBatchPeopleParams) (TreasuryBatchPeopleRow, error)
 	TreasuryBatchesPage(ctx context.Context, arg TreasuryBatchesPageParams) ([]TreasuryBatchesPageRow, error)
 	// What is left of the invoices of a company for the supplier, less what is in a batch already. Withheld tax does not go to
-	// the supplier.
+	// the supplier. Advances that the supplier has got and no invoice has used are beside it, so that nobody pays twice.
 	TreasuryInvoicesToPay(ctx context.Context, arg TreasuryInvoicesToPayParams) ([]TreasuryInvoicesToPayRow, error)
 	// The bank accounts to which a company may pay in a currency today.
 	TreasuryPayableAccounts(ctx context.Context, arg TreasuryPayableAccountsParams) ([]TreasuryPayableAccountsRow, error)
@@ -1627,10 +1632,11 @@ type Querier interface {
 	UnitsForImport(ctx context.Context, codes []string) ([]UnitsForImportRow, error)
 	// The orders that have come keep theirs, so that none comes twice.
 	UnmapRecord(ctx context.Context, arg UnmapRecordParams) (UnmapRecordRow, error)
-	// What customers had paid at the end of a day that settled no invoice then.
-	UnusedCustomerMoney(ctx context.Context, arg UnusedCustomerMoneyParams) (float64, error)
-	// What suppliers had got at the end of a day that settled no invoice then.
-	UnusedSupplierMoney(ctx context.Context, arg UnusedSupplierMoneyParams) (float64, error)
+	// What customers had paid at the end of a day that settled no invoice then, and apart from it advances, which are not in
+	// the account of receivables.
+	UnusedCustomerMoney(ctx context.Context, arg UnusedCustomerMoneyParams) (UnusedCustomerMoneyRow, error)
+	// What suppliers had got at the end of a day that settled no invoice then, and apart from it advances.
+	UnusedSupplierMoney(ctx context.Context, arg UnusedSupplierMoneyParams) (UnusedSupplierMoneyRow, error)
 	// Legacy non-terminal state update. Terminal transitions must use
 	// ResolveAPException so immutable resolution evidence cannot be bypassed.
 	UpdateAPExceptionStatus(ctx context.Context, arg UpdateAPExceptionStatusParams) error

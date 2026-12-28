@@ -130,7 +130,8 @@ func (q *Queries) OpenReceivables(ctx context.Context, arg OpenReceivablesParams
 }
 
 const unusedCustomerMoney = `-- name: UnusedCustomerMoney :one
-SELECT COALESCE(SUM(ROUND(u.amount * u.rate, 2)), 0)::float8 AS amount FROM unused_money($1::date) u
+SELECT COALESCE(SUM(ROUND(u.amount * u.rate, 2)) FILTER (WHERE u.advance_account_id IS NULL), 0)::float8 AS amount,
+    COALESCE(SUM(ROUND(u.amount * u.rate, 2)) FILTER (WHERE u.advance_account_id IS NOT NULL), 0)::float8 AS advances FROM unused_money($1::date) u
 WHERE u.side = 'ar' AND u.company_id = $2::bigint AND ($3::bigint IS NULL OR u.party_id = $3::bigint)
 `
 
@@ -140,16 +141,23 @@ type UnusedCustomerMoneyParams struct {
 	CustomerID pgtype.Int8 `json:"customer_id"`
 }
 
-// What customers had paid at the end of a day that settled no invoice then.
-func (q *Queries) UnusedCustomerMoney(ctx context.Context, arg UnusedCustomerMoneyParams) (float64, error) {
+type UnusedCustomerMoneyRow struct {
+	Amount   float64 `json:"amount"`
+	Advances float64 `json:"advances"`
+}
+
+// What customers had paid at the end of a day that settled no invoice then, and apart from it advances, which are not in
+// the account of receivables.
+func (q *Queries) UnusedCustomerMoney(ctx context.Context, arg UnusedCustomerMoneyParams) (UnusedCustomerMoneyRow, error) {
 	row := q.db.QueryRow(ctx, unusedCustomerMoney, arg.AsOf, arg.CompanyID, arg.CustomerID)
-	var amount float64
-	err := row.Scan(&amount)
-	return amount, err
+	var i UnusedCustomerMoneyRow
+	err := row.Scan(&i.Amount, &i.Advances)
+	return i, err
 }
 
 const unusedSupplierMoney = `-- name: UnusedSupplierMoney :one
-SELECT COALESCE(SUM(ROUND(u.amount * u.rate, 2)), 0)::float8 AS amount FROM unused_money($1::date) u
+SELECT COALESCE(SUM(ROUND(u.amount * u.rate, 2)) FILTER (WHERE u.advance_account_id IS NULL), 0)::float8 AS amount,
+    COALESCE(SUM(ROUND(u.amount * u.rate, 2)) FILTER (WHERE u.advance_account_id IS NOT NULL), 0)::float8 AS advances FROM unused_money($1::date) u
 WHERE u.side = 'ap' AND u.company_id = $2::bigint
 `
 
@@ -158,10 +166,15 @@ type UnusedSupplierMoneyParams struct {
 	CompanyID int64       `json:"company_id"`
 }
 
-// What suppliers had got at the end of a day that settled no invoice then.
-func (q *Queries) UnusedSupplierMoney(ctx context.Context, arg UnusedSupplierMoneyParams) (float64, error) {
+type UnusedSupplierMoneyRow struct {
+	Amount   float64 `json:"amount"`
+	Advances float64 `json:"advances"`
+}
+
+// What suppliers had got at the end of a day that settled no invoice then, and apart from it advances.
+func (q *Queries) UnusedSupplierMoney(ctx context.Context, arg UnusedSupplierMoneyParams) (UnusedSupplierMoneyRow, error) {
 	row := q.db.QueryRow(ctx, unusedSupplierMoney, arg.AsOf, arg.CompanyID)
-	var amount float64
-	err := row.Scan(&amount)
-	return amount, err
+	var i UnusedSupplierMoneyRow
+	err := row.Scan(&i.Amount, &i.Advances)
+	return i, err
 }

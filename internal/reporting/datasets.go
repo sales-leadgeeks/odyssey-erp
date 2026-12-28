@@ -257,6 +257,26 @@ var Datasets = []Dataset{
 		SQL: payablesSQL,
 	},
 	{
+		Key: "customer-advances", Name: "Uang muka pelanggan / Advances of customers", Group: groupFinance, Opens: []string{shared.PermFinanceARView}, Covers: AtTheEnd, Link: "/finance/ar/advances",
+		About: "Uang yang dibayar pelanggan sebelum ada faktur dan belum dipakai pada akhir hari itu. Tidak termasuk dalam piutang. / Money that customers paid before there was an invoice and that was not used at the end of the day. It is not among the receivables.",
+		Columns: []Column{
+			customerCode, customer, document, {Key: "paid_on", Name: "Tanggal / Date", Kind: Date}, {Key: "order", Name: "Pesanan / Order", Kind: Text}, {Key: "account", Name: "Akun / Account", Kind: Text},
+			money("open", "Sisa / Open", "currency"), currency, money("open_base", "Sisa, dikonversi / Open, converted", ""),
+		},
+		Start: []string{"customer", "document", "paid_on", "order", "open"}, Over: "today",
+		SQL: customerAdvancesSQL,
+	},
+	{
+		Key: "supplier-advances", Name: "Uang muka kepada pemasok / Advances to suppliers", Group: groupFinance, Opens: []string{shared.PermFinanceAPView}, Covers: AtTheEnd, Link: "/finance/ap/advances",
+		About: "Uang yang dibayar kepada pemasok sebelum ada tagihan dan belum dipakai pada akhir hari itu. Tidak termasuk dalam utang. / Money that suppliers got before there was an invoice and that was not used at the end of the day. It is not among the payables.",
+		Columns: []Column{
+			supplierCode, supplier, document, {Key: "paid_on", Name: "Tanggal / Date", Kind: Date}, {Key: "order", Name: "Pesanan / Order", Kind: Text}, {Key: "account", Name: "Akun / Account", Kind: Text},
+			money("open", "Sisa / Open", "currency"), currency, money("open_base", "Sisa, dikonversi / Open, converted", ""),
+		},
+		Start: []string{"supplier", "document", "paid_on", "order", "open"}, Over: "today",
+		SQL: supplierAdvancesSQL,
+	},
+	{
 		Key: "ledger", Name: "Buku besar per akun dan bulan / Ledger by account and month", Group: groupFinance, Opens: []string{shared.PermFinanceGLView}, Link: "/accounting/trial-balance",
 		About: "Mutasi jurnal yang diposting, per akun, bulan, departemen dan pusat biaya. Kolom laba menjumlahkan pendapatan dikurangi beban. / Movements of posted journals by account, month, department and cost centre. The column of the result adds up revenue less expense.",
 		Columns: []Column{

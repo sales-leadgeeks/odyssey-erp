@@ -59,6 +59,15 @@ func (h *Hooks) PostRevaluationTx(ctx context.Context, tx pgx.Tx, p revaluation.
 	}
 	var lines, back []journals.PostingLineInput
 	places := map[int64]int{}
+	for _, advance := range p.Advances { // on the accounts that have them
+		if place, known := places[advance.Account]; known {
+			sum := lines[place].DebitDecimal.Sub(lines[place].CreditDecimal).Add(advance.Difference)
+			lines[place], back[place] = debitOf(advance.Account, sum), debitOf(advance.Account, fx.Decimal{}.Sub(sum))
+			continue
+		}
+		places[advance.Account] = len(lines)
+		lines, back = append(lines, debitOf(advance.Account, advance.Difference)), append(back, debitOf(advance.Account, fx.Decimal{}.Sub(advance.Difference)))
+	}
 	for _, part := range []struct {
 		module, key string
 		debit       fx.Decimal

@@ -482,7 +482,7 @@ func (h *Handler) customerPayments(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT p.number,p.amount,p.paid_at::text,p.method FROM ar_payments p JOIN ar_invoices i ON i.id=p.ar_invoice_id JOIN customers c ON c.id=i.customer_id WHERE i.customer_id=$1 AND c.company_id=$2 ORDER BY p.paid_at DESC LIMIT 100`, customerID, cid)
+	rows, err := h.pool.Query(r.Context(), `SELECT p.number,p.amount,p.paid_at::text,p.method FROM ar_payments p LEFT JOIN ar_invoices i ON i.id=p.ar_invoice_id JOIN customers c ON c.id=COALESCE(p.customer_id,i.customer_id) WHERE c.id=$1 AND c.company_id=$2 AND p.opening_id IS NULL ORDER BY p.paid_at DESC LIMIT 100`, customerID, cid)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return

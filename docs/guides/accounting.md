@@ -34,6 +34,7 @@ part of `v0.10-core`.
   invoices are open again, and the journal, exchange differences and tax withheld are taken
   back on that day, which needs an open accounting period and tax period. A payment that a
   provider settled goes back through the provider. Not part of `v0.10-core`.
+- Money that comes or goes before there is an invoice is an [advance](advances.md), on an account of its own.
 - Money that settles no invoice is on `/finance/ar/credits` and `/finance/ap/credits` (from the
   list of payments). It comes from a payment of more than its invoice, or from a credit or debit
   note for an invoice that was paid already: the note takes money of the latest payment off the

@@ -619,7 +619,13 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		arHandler.OfferReversals()
 		apHandler.OfferReversals()
-		creditsHandler = credits.NewHandler(logger, credits.NewService(dbpool, integrationHooks, rates), templates, rbacMiddleware)
+		creditsService := credits.NewService(dbpool, integrationHooks, rates)
+		creditsService.KeepBack(taxService)
+		creditsService.TakeFrom(bankingService)
+		creditsHandler = credits.NewHandler(logger, creditsService, templates, rbacMiddleware)
+		arHandler.ShowAdvances(creditsHandler.ForInvoice(credits.Receivable))
+		apHandler.ShowAdvances(creditsHandler.ForInvoice(credits.Payable))
+		bankingHandler.OfferAdvances(creditsHandler.Records)
 		arService.KeepCredits(credits.Mover{Side: credits.Receivable, Ledger: integrationHooks}.Free)
 		apService.KeepCredits(credits.Mover{Side: credits.Payable, Tax: taxService, Ledger: integrationHooks}.FreeTaxed)
 		apHandler.OfferMatching()
@@ -694,6 +700,10 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		salesService.ByLists()
 	}
 	salesHandler := sales.NewHandler(logger, salesService, templates, csrfManager, sessionManager, rbacMiddleware, jobClient.AsynqClient())
+	if creditsHandler != nil {
+		salesHandler.ShowAdvances(creditsHandler.ForOrder(credits.Receivable))
+		procurementHandler.ShowAdvances(creditsHandler.ForOrder(credits.Payable))
+	}
 	crmService := crm.NewService(crm.NewRepository(dbpool), salesService.Customers, salesService.Quotations, crm.NewNotificationAdapter(notificationDispatcher))
 	crmHandler := crm.NewHandler(logger, crmService, templates, csrfManager, rbacMiddleware)
 	crmHandler.SetForms(salesshared.Forms{Choices: choices.NewService(dbpool), Lists: hasPriceLists})

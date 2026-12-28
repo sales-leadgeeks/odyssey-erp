@@ -1,0 +1,79 @@
+# Uang muka / Advances
+
+Money that a customer pays before there is an invoice, or that we pay a supplier before theirs, is an advance. It is on an
+account of its own, a liability for customers and an asset for suppliers, and never a receivable or payable below zero. Later
+invoices use it, in part or whole; what is left is paid back or stays. Not part of `v0.10-core`.
+
+- Pages: `/finance/ar/advances` (**Piutang > Uang muka pelanggan**) and `/finance/ap/advances` (**Utang > Uang muka kepada
+  pemasok**).
+- First choose the accounts `ar.advance` and `ap.advance` under [Account mappings](../reference/account-mapping.md). Without
+  them no advance can be recorded. They cannot be the accounts of receivables or payables. An advance keeps the account that it
+  was recorded on when the mapping changes later.
+- Money that is paid **beyond** an invoice, and money that a note frees of an ordinary payment, is
+  [unused money](accounting.md) as before, within receivables and payables.
+
+## Recording
+
+Who, how much, the day, and maybe a bank account and an order. The order has to be confirmed (or approved, for a purchase),
+of the same party and currency, and takes at most what is left of it without an invoice, less the advances that it has
+already. Nothing is sent to anybody and no money moves: the page records what has happened.
+
+**From a statement.** A row of a [bank account](banking.md) that waits has a button for it. The day, the amount and the account
+come from the row, and the row is matched at once. Taking the match back leaves the advance.
+
+**From the old books.** The [opening balances](starting-a-company.md#opening-balances) have a part for the advances of each side.
+
+## Using
+
+The page of an invoice names the advances of its customer or supplier, those for its order first; also while it is a draft,
+but a draft uses none. Nothing is used by itself: somebody chooses the advance and the amount after posting. An advance for
+another order needs a reason, which is kept in the audit.
+
+- Taking a use back: on the page of the advance, with a reason. The invoice is open again and the money is an advance as before.
+  An invoice that used one can be voided only after that.
+- A credit or debit note on a settled invoice gives the money back to the advance.
+- Paid back: record it on the page of the advance; that can be taken back as well.
+- Reversing the advance opens every invoice that used it again. Not possible for one from the opening balances, or while money of
+  it was paid back.
+- Everything counts on the day when somebody does it. A closed month refuses it.
+- Two people who use the same advance at once: the second is told that less is left.
+
+**Withholding tax (PPh) on invoices of suppliers.** If tax has to be withheld from the invoice, it is withheld with the use, on
+that day, as with a payment. The amount beside the invoice is what is left after it. Tax that may be due already when the
+advance is paid is **not** handled: ask your accountant, and record it by hand.
+
+VAT on advances is not handled yet.
+
+## Journals
+
+| What | Debit | Credit |
+| --- | --- | --- |
+| A customer pays | bank | `ar.advance` |
+| Used for their invoice | `ar.advance` | `ar.payment.ar` |
+| Paid back to them | `ar.advance` | bank |
+| We pay a supplier | `ap.advance` | bank |
+| Used for their invoice | `ap.payment.ap` | `ap.advance`, and withheld tax |
+| Paid back by them | bank | `ap.advance` |
+
+The list of advances compares their sum with the ledger at the end of any day.
+
+## Foreign currency
+
+An advance keeps the rate of its day. When an invoice at another rate uses it, the difference goes to `ar.advance.difference` or
+`ap.advance.difference`, or without them to the realized exchange accounts. Money that is paid back is booked at the rate of its
+day, and the difference is an exchange difference. Goods that were received already are not valued again.
+
+`/accounting/advances` has the choice whether advances are revalued at the end of a month like open receivables and payables. By
+default they are not. **This is a choice for the company's accountant.** What we know about it, from memory and to be confirmed by
+them: IAS 21 and PSAK 221 tell money that will be received or paid from other items; an advance for goods or services is mostly not
+such money and keeps its rate (IFRIC 22, ISAK 122), and one that is to be paid back is. The program does what is chosen and does not
+judge it.
+
+## Elsewhere
+
+- [Ageing](accounting.md): a line of its own below the total, which stays that of the control account. The reports have advances of
+  customers and to suppliers as sources of their own.
+- Statement of a customer: an advance lowers the balance like a payment, and the end says how much of it is not used yet.
+- Credit limit: what is not used of an advance lowers what a customer owes.
+- [Cash forecast](cash-forecast.md): what is not used is taken off the order that it is for, and otherwise off the oldest invoices.
+- [Payment batches](supplier-payment-batches.md) do not pay advances. The choice of invoices marks suppliers who have one.

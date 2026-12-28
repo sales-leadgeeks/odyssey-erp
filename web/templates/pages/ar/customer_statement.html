@@ -34,10 +34,10 @@
                 <tbody>
                     <tr><td>{{ $.Data.From.Format "2006-01-02" }}</td><td colspan="3">Saldo awal / Opening balance</td><td class="numeric-right">{{ formatDecimal .Opening }}</td></tr>
                     {{ range .Entries }}
-                    <tr><td>{{ .Day.Format "2006-01-02" }}</td><td>{{ .Kind.Label }}</td><td><a href="/finance/ar/invoices/{{ .InvoiceID }}">{{ .Number }}</a></td><td class="numeric-right">{{ formatDecimal .Amount }}</td><td class="numeric-right">{{ formatDecimal .Balance }}</td></tr>
+                    <tr><td>{{ .Day.Format "2006-01-02" }}</td><td>{{ .Kind.Label }}</td><td>{{ if .InvoiceID }}<a href="/finance/ar/invoices/{{ .InvoiceID }}">{{ .Number }}</a>{{ else if .AdvanceID }}<a href="/finance/ar/advances/{{ .AdvanceID }}">{{ .Number }}</a>{{ else }}{{ .Number }}{{ end }}</td><td class="numeric-right">{{ formatDecimal .Amount }}</td><td class="numeric-right">{{ formatDecimal .Balance }}</td></tr>
                     {{ end }}
                 </tbody>
-                <tfoot><tr class="table-summary"><td>{{ $.Data.To.Format "2006-01-02" }}</td><th scope="row" colspan="3">Saldo akhir / Closing balance</th><td class="numeric-right font-bold">{{ formatDecimal .Closing }}</td></tr></tfoot>
+                <tfoot><tr class="table-summary"><td>{{ $.Data.To.Format "2006-01-02" }}</td><th scope="row" colspan="3">Saldo akhir / Closing balance</th><td class="numeric-right font-bold">{{ formatDecimal .Closing }}</td></tr>{{ if .Advances }}<tr><td></td><th scope="row" colspan="3">Di antaranya uang muka yang belum dipakai / Of which advances not used yet</th><td class="numeric-right">-{{ formatDecimal .Advances }}</td></tr>{{ end }}</tfoot>
             </table>
         </section>
         {{ else }}

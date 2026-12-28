@@ -50,17 +50,20 @@ func init() {
 // Kind is what is valued.
 type Kind string
 
-// Invoices, unused money of payments, and bank accounts that share an account of the ledger.
+// Invoices, unused money of payments, advances if the company revalues them, and bank accounts that share an account of the
+// ledger.
 const (
 	ARInvoice Kind = "AR_INVOICE"
 	APInvoice Kind = "AP_INVOICE"
 	ARCredit  Kind = "AR_CREDIT"
 	APCredit  Kind = "AP_CREDIT"
 	Bank      Kind = "BANK"
+	ARAdvance Kind = "AR_ADVANCE"
+	APAdvance Kind = "AP_ADVANCE"
 )
 
 // Owed reports what the company owes, and loses on when its currency goes up.
-func (k Kind) Owed() bool { return k == APInvoice || k == ARCredit }
+func (k Kind) Owed() bool { return k == APInvoice || k == ARCredit || k == ARAdvance }
 
 // Line is a document that was open at the end of the month.
 type Line struct {
@@ -77,7 +80,7 @@ type Line struct {
 	Value      fx.Decimal // at that rate
 	Unrated    bool       // nobody knows what it was worth, see Reason
 	Reason     string     // RATE: an earlier release did not record its rate. SHARED, BY_HAND, OPENING: of a bank account, see Open
-	Account    int64      // of the ledger, for a bank account
+	Account    int64      // of the ledger, for a bank account or an advance
 }
 
 // Difference is what the company gains, or loses below zero.
@@ -131,11 +134,12 @@ type Posting struct {
 	Day                                                 time.Time // the last of the month
 	Receivables, CustomerMoney, Payables, SupplierMoney fx.Decimal
 	Gain, Loss                                          fx.Decimal
-	Banks                                               []BankDifference // which stay, and have their own gain and loss
+	Banks                                               []AccountDifference // which stay, and have their own gain and loss
+	Advances                                            []AccountDifference // each on the account that has it
 }
 
-// BankDifference is what an account of the ledger with money in the bank gains, or loses below zero.
-type BankDifference struct {
+// AccountDifference is what an account of the ledger with money in the bank or advances gains, or loses below zero.
+type AccountDifference struct {
 	Account    int64
 	Difference fx.Decimal
 }
@@ -144,13 +148,17 @@ func (v Valuation) posting() Posting {
 	var p Posting
 	for _, l := range v.Lines {
 		if l.Kind == Bank {
-			p.Banks = append(p.Banks, BankDifference{l.Account, l.Difference()})
+			p.Banks = append(p.Banks, AccountDifference{l.Account, l.Difference()})
 			continue
 		}
 		if l.Difference().Cmp(fx.Decimal{}) > 0 {
 			p.Gain = p.Gain.Add(l.Difference())
 		} else {
 			p.Loss = p.Loss.Sub(l.Difference())
+		}
+		if l.Kind == ARAdvance || l.Kind == APAdvance {
+			p.Advances = append(p.Advances, AccountDifference{l.Account, l.Difference()})
+			continue
 		}
 		account := map[Kind]*fx.Decimal{ARInvoice: &p.Receivables, ARCredit: &p.CustomerMoney, APInvoice: &p.Payables, APCredit: &p.SupplierMoney}[l.Kind]
 		*account = account.Add(l.Difference())
@@ -193,7 +201,14 @@ func BankJournal(run int64) uuid.UUID {
 // rounded by itself, so that it can differ by cents from what is open at the rate of the invoice.
 // As in the ageing (sql/queries/aging.sql), PAID counts as settled: invoices of earlier releases may be paid
 // without a row that says with what.
+//
+// Advances keep the rate at which they came unless the company has chosen to revalue them.
 func Open(ctx context.Context, db DBTX, companyID int64, day time.Time) ([]Line, error) {
+	return open(ctx, db, companyID, day, nil)
+}
+
+// open is Open with advances or without them, or with nil as the company has chosen.
+func open(ctx context.Context, db DBTX, companyID int64, day time.Time, advances *bool) ([]Line, error) {
 	var run int64
 	if err := db.QueryRow(ctx, `SELECT COALESCE(MAX(id),0) FROM fx_revaluation_runs WHERE company_id=$1 AND as_of=$2::date AND undone_at IS NULL`, companyID, day).Scan(&run); err != nil {
 		return nil, err
@@ -215,12 +230,13 @@ CROSS JOIN LATERAL (SELECT CASE WHEN i.status='PAID' THEN 0 ELSE i.total-COALESC
 	UNION ALL SELECT a.amount,ROUND(a.amount*COALESCE(i.base_amount,ROUND(i.total*COALESCE(NULLIF(i.fx_rate,0),1),2))/NULLIF(i.total,0),2)+a.rounding,COALESCE(n.posted_at,a.created_at)::date FROM ap_debit_note_allocations a JOIN ap_debit_notes n ON n.id=a.ap_debit_note_id WHERE a.ap_invoice_id=i.id) x) o
 WHERE co.id=$1 AND (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$2::date)) AND i.posted_at::date<=$2::date AND i.currency<>COALESCE(co.base_currency,'IDR') AND (o.open<>0 OR ROUND(o.carried,2)<>0)
 UNION ALL
-SELECT CASE u.side WHEN 'ar' THEN 'AR_CREDIT' ELSE 'AP_CREDIT' END,u.payment_id,
+SELECT UPPER(u.side)||CASE WHEN u.advance_account_id IS NULL THEN '_CREDIT' ELSE '_ADVANCE' END,u.payment_id,
 	COALESCE(CASE u.side WHEN 'ar' THEN (SELECT p.number FROM ar_payments p WHERE p.id=u.payment_id) ELSE (SELECT p.number FROM ap_payments p WHERE p.id=u.payment_id) END,''),
 	COALESCE(CASE u.side WHEN 'ar' THEN (SELECT c.name FROM customers c WHERE c.id=u.party_id) ELSE (SELECT s.name FROM suppliers s WHERE s.id=u.party_id) END,''),
 	u.currency,u.amount::text,ROUND(u.amount*u.rate,2)::text,
-	CASE WHEN EXISTS (SELECT 1 FROM ar_payments p WHERE u.side='ar' AND p.id=u.payment_id AND (COALESCE(p.fx_rate,0)=0 OR p.fx_rate=1 AND p.fx_rate_source='INTERNAL')) OR EXISTS (SELECT 1 FROM ap_payments p WHERE u.side='ap' AND p.id=u.payment_id AND (COALESCE(p.fx_rate,0)=0 OR p.fx_rate=1 AND p.fx_rate_source='INTERNAL')) THEN 'RATE' ELSE '' END,0
+	CASE WHEN EXISTS (SELECT 1 FROM ar_payments p WHERE u.side='ar' AND p.id=u.payment_id AND (COALESCE(p.fx_rate,0)=0 OR p.fx_rate=1 AND p.fx_rate_source='INTERNAL')) OR EXISTS (SELECT 1 FROM ap_payments p WHERE u.side='ap' AND p.id=u.payment_id AND (COALESCE(p.fx_rate,0)=0 OR p.fx_rate=1 AND p.fx_rate_source='INTERNAL')) THEN 'RATE' ELSE '' END,COALESCE(u.advance_account_id,0)
 FROM unused_money($2::date) u JOIN companies co ON co.id=u.company_id WHERE co.id=$1 AND u.currency<>COALESCE(co.base_currency,'IDR') AND u.amount<>0
+	AND (u.advance_account_id IS NULL OR COALESCE($4::boolean,(SELECT s.revalued FROM company_advance_settings s WHERE s.company_id=$1),FALSE))
 UNION ALL
 -- Bank accounts by their account in the ledger: what is on them, without rows of statements that nobody has booked yet,
 -- against what the ledger has. Nobody can tell them apart if money in another currency goes through that account as well;
@@ -234,7 +250,7 @@ CROSS JOIN LATERAL (SELECT b.initial+COALESCE(SUM(t.amount),0) AS amount,COALESC
 CROSS JOIN LATERAL (SELECT COALESCE(SUM(l.debit-l.credit),0) AS carried FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE l.account_id=b.ledger AND l.dim_company_id=$1 AND e.status='POSTED' AND e.date<=$2::date
 	AND NOT (e.source_module='FX.REVALUATION.BANK' AND e.source_id=$3)) g -- what the run of this month has posted is its result
 WHERE b.currency IS NOT NULL AND (m.amount<>0 OR g.carried<>0)
-ORDER BY kind,currency,party,number`, companyID, day, BankJournal(run))
+ORDER BY kind,currency,party,number`, companyID, day, BankJournal(run), advances)
 	if err != nil {
 		return nil, err
 	}
@@ -254,8 +270,8 @@ ORDER BY kind,currency,party,number`, companyID, day, BankJournal(run))
 
 // ratesOf returns the rate of each currency in which a company had something open. It is asked for before a transaction:
 // it reads on a connection of its own.
-func (s *Service) ratesOf(ctx context.Context, companyID int64, day time.Time) (map[string]fx.FXQuote, error) {
-	lines, err := Open(ctx, s.pool, companyID, day)
+func (s *Service) ratesOf(ctx context.Context, companyID int64, day time.Time, advances *bool) (map[string]fx.FXQuote, error) {
+	lines, err := open(ctx, s.pool, companyID, day, advances)
 	if err != nil {
 		return nil, err
 	}
@@ -276,8 +292,8 @@ func (s *Service) ratesOf(ctx context.Context, companyID int64, day time.Time) (
 }
 
 // value gives what is open its rate of the day.
-func value(ctx context.Context, db DBTX, companyID int64, day time.Time, quotes map[string]fx.FXQuote) (Valuation, error) {
-	lines, err := Open(ctx, db, companyID, day)
+func value(ctx context.Context, db DBTX, companyID int64, day time.Time, quotes map[string]fx.FXQuote, advances *bool) (Valuation, error) {
+	lines, err := open(ctx, db, companyID, day, advances)
 	if err != nil {
 		return Valuation{}, err
 	}
@@ -298,13 +314,13 @@ func value(ctx context.Context, db DBTX, companyID int64, day time.Time, quotes 
 	return valuation, nil
 }
 
-// today values a month as Post would.
-func (s *Service) today(ctx context.Context, companyID int64, day time.Time) (Valuation, error) {
-	quotes, err := s.ratesOf(ctx, companyID, day)
+// today values a month as Post would, or with the choice about advances that a run was made with.
+func (s *Service) today(ctx context.Context, companyID int64, day time.Time, advances *bool) (Valuation, error) {
+	quotes, err := s.ratesOf(ctx, companyID, day, advances)
 	if err != nil {
 		return Valuation{}, err
 	}
-	return value(ctx, s.pool, companyID, day, quotes)
+	return value(ctx, s.pool, companyID, day, quotes, advances)
 }
 
 // Month is one that is over.
@@ -349,7 +365,7 @@ func (s *Service) Preview(ctx context.Context, companyID, periodID int64) (Month
 	if err != nil {
 		return m, Valuation{}, err
 	}
-	valuation, err := s.today(ctx, companyID, m.End)
+	valuation, err := s.today(ctx, companyID, m.End, nil)
 	return m, valuation, err
 }
 
@@ -359,7 +375,7 @@ func (s *Service) Post(ctx context.Context, companyID, actorID, periodID int64) 
 	if err != nil {
 		return 0, err
 	}
-	quotes, err := s.ratesOf(ctx, companyID, over.End)
+	quotes, err := s.ratesOf(ctx, companyID, over.End, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -379,14 +395,14 @@ func (s *Service) Post(ctx context.Context, companyID, actorID, periodID int64) 
 		if !m.Open {
 			return ErrMonths
 		}
-		valuation, err := value(ctx, tx, companyID, m.End, quotes)
+		valuation, err := value(ctx, tx, companyID, m.End, quotes, nil)
 		if err != nil {
 			return err
 		}
 		if len(valuation.Lines) == 0 {
 			return ErrNothing
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO fx_revaluation_runs(company_id,period_id,as_of,gain,loss,posted_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`,
+		err = tx.QueryRow(ctx, `INSERT INTO fx_revaluation_runs(company_id,period_id,as_of,gain,loss,posted_by,advances) VALUES($1,$2,$3,$4,$5,$6,COALESCE((SELECT s.revalued FROM company_advance_settings s WHERE s.company_id=$1),FALSE)) RETURNING id`,
 			companyID, periodID, m.End, valuation.Gain.String(), valuation.Loss.String(), actorID).Scan(&id)
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -427,17 +443,18 @@ type Run struct {
 	Reason     string
 	Valuation  Valuation `db:"-"`
 	Changed    bool      `db:"-"` // what was open then is another than today, or has another rate
+	advances   bool      // were revalued as well
 }
 
 // Run returns a revaluation of a company.
 func (s *Service) Run(ctx context.Context, companyID, id int64) (Run, error) {
-	rows, err := s.pool.Query(ctx, `SELECT r.id,p.code,r.as_of,r.gain::text,r.loss::text,COALESCE(c.base_currency,'IDR'),COALESCE(NULLIF(u.name,''),u.email),r.posted_at,COALESCE(NULLIF(x.name,''),x.email,''),r.undone_at,r.undone_reason
+	rows, err := s.pool.Query(ctx, `SELECT r.id,p.code,r.as_of,r.gain::text,r.loss::text,COALESCE(c.base_currency,'IDR'),COALESCE(NULLIF(u.name,''),u.email),r.posted_at,COALESCE(NULLIF(x.name,''),x.email,''),r.undone_at,r.undone_reason,r.advances
 		FROM fx_revaluation_runs r JOIN periods p ON p.id=r.period_id JOIN companies c ON c.id=r.company_id JOIN users u ON u.id=r.posted_by LEFT JOIN users x ON x.id=r.undone_by WHERE r.id=$1 AND r.company_id=$2`, id, companyID)
 	if err != nil {
 		return Run{}, err
 	}
 	run, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (r Run, err error) {
-		err = row.Scan(&r.ID, &r.Month, &r.AsOf, &r.Gain, &r.Loss, &r.Base, &r.PostedBy, &r.PostedAt, &r.UndoneBy, &r.UndoneAt, &r.Reason)
+		err = row.Scan(&r.ID, &r.Month, &r.AsOf, &r.Gain, &r.Loss, &r.Base, &r.PostedBy, &r.PostedAt, &r.UndoneBy, &r.UndoneAt, &r.Reason, &r.advances)
 		return r, err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -468,7 +485,7 @@ func (s *Service) Run(ctx context.Context, companyID, id int64) (Run, error) {
 		run.Valuation.add(line)
 	}
 	if run.UndoneAt == nil {
-		today, err := s.today(ctx, companyID, run.AsOf)
+		today, err := s.today(ctx, companyID, run.AsOf, &run.advances)
 		run.Changed = err == nil && !today.Same(run.Valuation) // without a rate nobody can say
 	}
 	return run, nil

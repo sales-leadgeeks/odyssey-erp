@@ -10,6 +10,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 )
 
 // Tax takes back what was withheld with a payment from an invoice, for num/den of it.
@@ -17,12 +18,22 @@ type Tax interface {
 	GiveBack(ctx context.Context, tx pgx.Tx, paymentID, invoiceID, correctionID int64, num, den fx.Decimal, day time.Time) (accountID int64, rupiah fx.Decimal, err error)
 }
 
+// Withholder keeps back what is due for tax when an advance to a supplier is used for an invoice.
+type Withholder interface {
+	Tax
+	Deduct(ctx context.Context, tx pgx.Tx, payment tax.SupplierPayment) (tax.Deduction, error)
+	RecordUse(ctx context.Context, tx pgx.Tx, d tax.Deduction, paymentID, allocationID, actorID int64, day time.Time) error
+}
+
 // Move is money of a payment that goes from an invoice to what is unused, or back. An invoice is carried at its own
 // rate and money at that of its payment, so the control account has to change by the difference, in the currency of the
-// company; and by the tax that is withheld no more, which the tax office is not owed any longer.
+// company; and by the tax that is withheld no more, which the tax office is not owed any longer. An advance is not in the
+// control account but on one of its own, which changes the other way round.
 type Move struct {
 	PaymentID, AllocationID int64
 	Control                 fx.Decimal // to debit receivables or payables with; below zero to credit
+	Advance                 fx.Decimal // to debit AdvanceAccountID with
+	AdvanceAccountID        int64      // of an advance
 	Tax                     fx.Decimal // to debit TaxAccountID with
 	TaxAccountID            int64
 	Day                     time.Time
@@ -40,6 +51,8 @@ type Mover struct {
 	Tax    Tax
 	Ledger MoveLedger
 	Day    time.Time // from which it counts; today without one
+
+	Withhold Withholder // for advances to suppliers
 }
 
 // sql fills in the tables of the side. {ar} is the only placeholder, so that the statements are tested for both.
@@ -189,10 +202,11 @@ func (m Mover) off(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, a
 	}
 	var texts [9]string
 	var rupiah, taxOnly bool
-	err := tx.QueryRow(ctx, m.sql(`SELECT s.amount::text,s.rate::text,COALESCE(NULLIF(p.fx_rate,0),1)::text,COALESCE((SELECT k.open FROM payment_credits k WHERE k.side='{ar}' AND k.id=p.id),0)::text,s.carried::text,s.rounding::text,s.currency='IDR',p.amount=0
+	move := Move{PaymentID: paymentID, ActorID: actorID}
+	err := tx.QueryRow(ctx, m.sql(`SELECT s.amount::text,s.rate::text,COALESCE(NULLIF(p.fx_rate,0),1)::text,COALESCE((SELECT k.open FROM payment_credits k WHERE k.side='{ar}' AND k.id=p.id),0)::text,s.carried::text,s.rounding::text,s.currency='IDR',p.amount=0,COALESCE(p.advance_account_id,0)
 		FROM {ar}_payments p CROSS JOIN LATERAL (SELECT SUM(a.amount) AS amount,SUM(ROUND(a.amount*COALESCE(NULLIF(i.fx_rate,0),1),2)) AS carried,SUM(a.rounding) AS rounding,COALESCE(NULLIF(i.fx_rate,0),1) AS rate,i.currency
 			FROM {ar}_payment_allocations a JOIN {ar}_invoices i ON i.id=a.{ar}_invoice_id WHERE a.{ar}_payment_id=p.id AND i.id=$2 GROUP BY i.id) s WHERE p.id=$1`), paymentID, invoiceID).
-		Scan(&texts[0], &texts[1], &texts[2], &texts[3], &texts[7], &texts[8], &rupiah, &taxOnly)
+		Scan(&texts[0], &texts[1], &texts[2], &texts[3], &texts[7], &texts[8], &rupiah, &taxOnly, &move.AdvanceAccountID)
 	if err != nil {
 		return err
 	}
@@ -230,7 +244,6 @@ func (m Mover) off(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, a
 	if amount.Cmp(settled) >= 0 { // the last part takes the cents that rounding has left to the others and to the invoice
 		rounding = v[7].Add(v[8]).Sub(value)
 	}
-	move := Move{PaymentID: paymentID, ActorID: actorID}
 	if move.AllocationID, move.Day, err = m.allocate(ctx, tx, paymentID, invoiceID, zero.Sub(amount), zero.Sub(money), zero.Sub(rounding)); err != nil {
 		return err
 	}
@@ -242,11 +255,7 @@ func (m Mover) off(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, a
 			return err
 		}
 	}
-	move.Control = value.Add(rounding).Sub(money)
-	if m.Side == Payable {
-		move.Control = zero.Sub(move.Control)
-	}
-	return m.post(ctx, tx, move)
+	return m.post(ctx, tx, move, value.Add(rounding), money)
 }
 
 // rated refuses money in a foreign currency whose rate an earlier release did not record, or that of its invoice: the
@@ -263,13 +272,15 @@ func (m Mover) rated(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64)
 	return nil
 }
 
-// on settles amount of an invoice with unused money. Both have to be locked.
-func (m Mover) on(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, amount, open fx.Decimal, actorID int64) error {
+// on settles an invoice with amount of unused money, and with what tax has to be withheld of an advance. Both have to be
+// locked.
+func (m Mover) on(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, amount, open, balance fx.Decimal, actorID int64) error {
 	if err := m.rated(ctx, tx, paymentID, invoiceID); err != nil {
 		return err
 	}
 	var texts [2]string
-	if err := tx.QueryRow(ctx, m.sql(`SELECT COALESCE(NULLIF(i.fx_rate,0),1)::text,COALESCE(NULLIF(p.fx_rate,0),1)::text FROM {ar}_invoices i,{ar}_payments p WHERE p.id=$1 AND i.id=$2`), paymentID, invoiceID).Scan(&texts[0], &texts[1]); err != nil {
+	move := Move{PaymentID: paymentID, ActorID: actorID}
+	if err := tx.QueryRow(ctx, m.sql(`SELECT COALESCE(NULLIF(i.fx_rate,0),1)::text,COALESCE(NULLIF(p.fx_rate,0),1)::text,COALESCE(p.advance_account_id,0) FROM {ar}_invoices i,{ar}_payments p WHERE p.id=$1 AND i.id=$2`), paymentID, invoiceID).Scan(&texts[0], &texts[1], &move.AdvanceAccountID); err != nil {
 		return err
 	}
 	rates, err := numbers(texts[:]...)
@@ -277,9 +288,27 @@ func (m Mover) on(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, am
 		return err
 	}
 	money := open.Mul(rates[1]).Round(2).Sub(open.Sub(amount).Mul(rates[1]).Round(2))
-	move := Move{PaymentID: paymentID, ActorID: actorID}
-	if move.AllocationID, move.Day, err = m.allocate(ctx, tx, paymentID, invoiceID, amount, money, zero); err != nil {
+	var kept tax.Deduction
+	settled := amount
+	if m.Withhold != nil && move.AdvanceAccountID != 0 && m.Side == Payable {
+		if kept, err = m.Withhold.Deduct(ctx, tx, tax.SupplierPayment{InvoiceID: invoiceID, PaidAt: shared.BusinessToday(), Cash: amount, Rate: rates[1]}); err != nil {
+			return err
+		}
+		settled, move.TaxAccountID, move.Tax = amount.Add(kept.Amount), kept.AccountID, zero.Sub(kept.Rupiah)
+	}
+	if settled.Cmp(balance) > 0 {
+		return ErrTooMuch
+	}
+	if move.AllocationID, move.Day, err = m.allocate(ctx, tx, paymentID, invoiceID, settled, money.Add(kept.Rupiah), zero); err != nil {
 		return err
+	}
+	if !kept.IsZero() {
+		if _, err := tx.Exec(ctx, `UPDATE ap_payment_allocations SET withheld=$2::numeric WHERE id=$1`, move.AllocationID, kept.Amount.String()); err != nil {
+			return err
+		}
+		if err := m.Withhold.RecordUse(ctx, tx, kept, paymentID, move.AllocationID, actorID, move.Day); err != nil {
+			return err
+		}
 	}
 	by := fx.ARPayment
 	if m.Side == Payable {
@@ -289,15 +318,19 @@ func (m Mover) on(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, am
 	if err != nil {
 		return err
 	}
-	move.Control = money.Sub(amount.Mul(rates[0]).Round(2)).Sub(rounding)
-	if m.Side == Payable {
-		move.Control = zero.Sub(move.Control)
-	}
-	return m.post(ctx, tx, move)
+	return m.post(ctx, tx, move, zero.Sub(settled.Mul(rates[0]).Round(2)).Sub(rounding), zero.Sub(money))
 }
 
-func (m Mover) post(ctx context.Context, tx pgx.Tx, move Move) error {
-	if move.Control.IsZero() && move.Tax.IsZero() {
+// post posts what comes to an invoice again and goes back to unused money, both below zero when that is used.
+func (m Mover) post(ctx context.Context, tx pgx.Tx, move Move, invoice, money fx.Decimal) error {
+	move.Control, move.Advance = invoice, zero.Sub(money)
+	if move.AdvanceAccountID == 0 { // both are in the control account
+		move.Control, move.Advance = invoice.Sub(money), zero
+	}
+	if m.Side == Payable {
+		move.Control, move.Advance = zero.Sub(move.Control), zero.Sub(move.Advance)
+	}
+	if move.Control.IsZero() && move.Advance.IsZero() && move.Tax.IsZero() {
 		return nil // both are worth the same
 	}
 	return m.Ledger.PostMoveTx(ctx, tx, string(m.Side), move)

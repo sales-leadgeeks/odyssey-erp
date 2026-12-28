@@ -705,6 +705,7 @@ func (r *pgRepository) ListAPPayments(ctx context.Context, companyID int64) ([]A
 			CreatedBy:    r.CreatedBy.Int64,
 			CreatedAt:    safeTime(r.CreatedAt),
 			Reversible:   r.Reversible,
+			AdvanceID:    r.AdvanceID,
 		}
 	}
 	return payments, nil
@@ -724,7 +725,8 @@ func (r *pgRepository) GetAPPaymentWithDetails(ctx context.Context, companyID, i
 	err := r.pool.QueryRow(ctx, `
 SELECT p.id, p.number, p.ap_invoice_id, p.supplier_id, COALESCE(s.name, '') AS supplier_name,
        p.amount, p.paid_at, p.method, p.note, p.created_by, p.created_at, p.updated_at,
-       p.amount>0 AND p.reverses_id IS NULL AND p.refunds_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id) AND EXISTS (SELECT 1 FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id),
+       p.amount>0 AND p.reverses_id IS NULL AND p.refunds_id IS NULL AND p.opening_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id) AND (p.advance_account_id IS NOT NULL OR EXISTS (SELECT 1 FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id)),
+       CASE WHEN p.advance_account_id IS NOT NULL THEN COALESCE(p.refunds_id,p.reverses_id,p.id) ELSE 0 END,
        COALESCE((SELECT b.name || ' ' || b.account_number FROM bank_accounts b WHERE b.id = p.bank_account_id AND b.company_id = $2), '')
 FROM ap_payments p
 LEFT JOIN suppliers s ON s.id = p.supplier_id
@@ -742,6 +744,7 @@ WHERE p.id = $1 AND COALESCE(p.company_id, s.company_id) = $2`, id, companyID).S
 		&createdAt,
 		&updatedAt,
 		&payment.Reversible,
+		&payment.AdvanceID,
 		&payment.BankAccount,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {

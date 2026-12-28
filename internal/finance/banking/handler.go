@@ -25,6 +25,7 @@ type Handler struct {
 	service   *Service
 	templates *view.Engine
 	csrf      *shared.CSRFManager
+	advances  func(r *http.Request) (customers, suppliers bool)
 }
 
 // NewHandler builds the handler.
@@ -33,6 +34,11 @@ func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, c
 }
 
 const accountsPath = "/finance/banking/accounts"
+
+// OfferAdvances lets waiting rows of statements become advances. sides says of whom the viewer may record them.
+func (h *Handler) OfferAdvances(sides func(r *http.Request) (customers, suppliers bool)) {
+	h.advances = sides
+}
 
 func accountPath(id int64) string { return accountsPath + "/" + strconv.FormatInt(id, 10) }
 
@@ -160,6 +166,9 @@ func (h *Handler) show(w http.ResponseWriter, r *http.Request) {
 	}
 	if more {
 		data["After"] = page + 1
+	}
+	if h.advances != nil {
+		data["CustomerAdvances"], data["SupplierAdvances"] = h.advances(r)
 	}
 	h.render(w, r, "pages/finance/banking/detail.html", found[0].Account.Name, http.StatusOK, data)
 }

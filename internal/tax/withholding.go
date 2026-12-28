@@ -23,6 +23,8 @@ var (
 	ErrWithholdingRule   = errors.New("tax: withholding rule does not hold on that day")
 	ErrPaysWithheld      = errors.New("tax: payment contains what has to be withheld")
 	ErrInvoiceLocked     = errors.New("tax: period of the invoice is locked")
+	// ErrTwoTypes keeps one kind of tax for all uses of an advance on an invoice.
+	ErrTwoTypes = errors.New("tax: advance was used for the invoice with another withholding type")
 )
 
 func init() {
@@ -31,6 +33,7 @@ func init() {
 		ErrWithholdingLocked: "Periode pajak pada tanggal bayar sudah dikunci; pilih tanggal lain / The tax period of the payment date is locked; choose another date",
 		ErrWithholdingRule:   "Jenis pemotongan pada faktur ini tidak berlaku pada tanggal itu; pilih lagi pada fakturnya / The withholding type of this invoice does not hold on that day; choose it again on the invoice",
 		ErrInvoiceLocked:     "Periode pajak pada tanggal faktur ini sudah dikunci, sehingga pajak tidak dapat lagi dipotong bersamanya; pilih jenis yang dipotong saat dibayar, atau batalkan faktur ini dan catat lagi / The tax period of this invoice is locked, so nothing can be withheld with it any more; choose a type that is withheld with the payment, or void the invoice and enter it again",
+		ErrTwoTypes:          "Uang muka ini sudah dipakai untuk faktur ini dengan jenis pemotongan lain; batalkan dahulu pemakaian itu / This advance was used for this invoice with another withholding type; take that use back first",
 		ErrPaysWithheld:      "Jumlah ini termasuk pajak yang harus dipotong; bayar paling banyak sisa faktur setelah potongan / This amount contains tax that has to be withheld; pay at most what is left of the invoice after it",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
@@ -167,6 +170,32 @@ func (s *Service) DeductWithInvoice(ctx context.Context, tx pgx.Tx, invoiceID in
 		err = ErrInvoiceLocked
 	}
 	return d, err
+}
+
+// RecordUse records what was withheld when an advance was used for an invoice. An advance can be used for the same invoice
+// more than once: its record stays as it was made, and the tax ledger has the rest.
+func (s *Service) RecordUse(ctx context.Context, tx pgx.Tx, d Deduction, paymentID, allocationID, actorID int64, day time.Time) error {
+	if d.IsZero() {
+		return nil
+	}
+	var other bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tax_ledger_entries l JOIN tax_withholding_records w ON w.id=l.withholding_record_id WHERE w.ap_payment_id=$1 AND w.ap_invoice_id=$2 AND w.withholding_type_id<>$3 GROUP BY w.id HAVING SUM(l.tax_amount*l.sign)<>0)`, paymentID, d.invoiceID, d.typeID).Scan(&other); err != nil {
+		return err
+	}
+	if other { // what is given back later could not say of which
+		return ErrTwoTypes
+	}
+	var record int64
+	err := tx.QueryRow(ctx, `SELECT id FROM tax_withholding_records WHERE ap_payment_id=$1 AND ap_invoice_id=$2 AND withholding_type_id=$3 AND source_event=$4`, paymentID, d.invoiceID, d.typeID, d.event).Scan(&record)
+	if errors.Is(err, pgx.ErrNoRows) {
+		_, err = RecordDeduction(ctx, tx, d, paymentID, actorID, day)
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,withholding_record_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign) VALUES($1,$2,$3,$4,$5,'AP_WITHHOLDING_AGAIN',$6,$7,$8,$9,1)`, d.companyID, d.periodID, d.article, record, d.AccountID, allocationID, day, d.base, whole(d.Rupiah))
+	return err
 }
 
 // GiveBack takes back what was withheld with a payment from an invoice, for num/den of it, on a day and in its tax

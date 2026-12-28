@@ -64,6 +64,8 @@ func TestPaymentsNameTheirBankAccount(t *testing.T) {
 				require.NoError(t, err)
 				m.exec(string(migration))
 			}
+			// 000305 changes that constraint as well, and does not go back while other suites have advances here.
+			m.exec(`ALTER TABLE fx_revaluation_lines DROP CONSTRAINT fx_revaluation_lines_kind_check, ADD CONSTRAINT fx_revaluation_lines_kind_check CHECK (kind IN ('AR_INVOICE','AP_INVOICE','AR_CREDIT','AP_CREDIT','BANK','AR_ADVANCE','AP_ADVANCE'))`)
 			require.EqualValues(t, 1, payments())
 
 			// The statement has it two days later: the page offers what was recorded, and both are the same money.

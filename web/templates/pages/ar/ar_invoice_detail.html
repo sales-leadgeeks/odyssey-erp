@@ -208,7 +208,8 @@
                 </table>
             </div>
         </section>
-        {{ template "partials/documents/files.html" . }}
+        {{ template "partials/finance/advances.html" .Data.Advances }}
+    {{ template "partials/documents/files.html" . }}
     </div>
 </div>
 {{ end }}

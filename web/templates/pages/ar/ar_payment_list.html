@@ -40,7 +40,9 @@
                         <td>{{ .Number }}</td>
                         <td>{{ if .CustomerName }}{{ .CustomerName }}{{ else }}—{{ end }}</td>
                         <td>
-                            {{ if .InvoiceNumber }}
+                            {{ if .AdvanceID }}
+                            <a href="/finance/ar/advances/{{ .AdvanceID }}" class="link">Uang muka / Advance</a>
+                            {{ else if .InvoiceNumber }}
                             <a href="/finance/ar/invoices/{{ .ARInvoiceID }}" class="link">{{ .InvoiceNumber }}</a>
                             {{ else }}—{{ end }}
                         </td>

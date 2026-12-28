@@ -32,9 +32,11 @@ var (
 	ProductionOrderNumbers = DocumentSeries{Table: "mrp_work_orders", Column: "number", Prefix: "MO"}
 	ReceivableNumbers      = DocumentSeries{Table: "ar_invoices", Column: "number", Prefix: "INV"}
 	ReceiptNumbers         = DocumentSeries{Table: "ar_payments", Column: "number", Prefix: "PAY"}
+	CustomerAdvanceNumbers = DocumentSeries{Table: "ar_payments", Column: "number", Prefix: "ADV"}
 	CreditNoteNumbers      = DocumentSeries{Table: "ar_credit_notes", Column: "number", Prefix: "CN"}
 	PayableNumbers         = DocumentSeries{Table: "ap_invoices", Column: "number", Prefix: "BILL"}
 	PaymentNumbers         = DocumentSeries{Table: "ap_payments", Column: "number", Prefix: "APPAY"}
+	SupplierAdvanceNumbers = DocumentSeries{Table: "ap_payments", Column: "number", Prefix: "APADV"}
 	DebitNoteNumbers       = DocumentSeries{Table: "ap_debit_notes", Column: "number", Prefix: "DN"}
 	PaymentBatchNumbers    = DocumentSeries{Table: "treasury_payment_batches", Column: "reference_code", Prefix: "PB"}
 	TransferOrderNumbers   = DocumentSeries{Table: "transfer_orders", Column: "transfer_number", Prefix: "TO"}

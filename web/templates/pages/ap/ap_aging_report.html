@@ -31,7 +31,7 @@
                     <tr><td>{{ .Label }}</td><td class="numeric-right">{{ formatDecimal .Amount }}</td></tr>
                     {{ end }}
                 </tbody>
-                <tfoot><tr class="table-summary"><th scope="row">Total</th><td class="numeric-right font-bold">{{ formatDecimal .Total }}</td></tr></tfoot>
+                <tfoot><tr class="table-summary"><th scope="row">Total</th><td class="numeric-right font-bold">{{ formatDecimal .Total }}</td></tr>{{ if .Advances }}<tr><th scope="row"><a href="/finance/ap/advances">Uang muka kepada pemasok, tidak termasuk dalam total / Advances to suppliers, not in the total</a></th><td class="numeric-right">{{ formatDecimal .Advances }}</td></tr>{{ end }}</tfoot>
             </table>
         </div>
         {{ end }}

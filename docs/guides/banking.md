@@ -22,6 +22,8 @@ share a ledger account need no journal between them. The date has to be in an op
 accounting period. A form counts once, however often it is sent. Nothing can be recorded in
 an account that is not active, or whose ledger account is not.
 
+A row that is money without an invoice becomes an [advance](advances.md) from here.
+
 Payments of customers and to suppliers, refunds of unused money and payment batches can name
 a bank account in their currency. Their journal then goes to the ledger account of that bank
 account in place of `ar.payment.cash` or `ap.payment.cash`, and the entry is here, to be matched

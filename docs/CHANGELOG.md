@@ -22,6 +22,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   automatic work stop, and the data stays. What is open keeps a module on, such as goods on hold (`full` and
   `v0.11-finance`, migration `000298`). Every company uses everything until then: rows that somebody put into
   `company_module_features` by hand are set to in use, as nothing has read them so far.
+- Money that a customer pays before an invoice, or that a supplier gets before theirs, can be recorded as an advance on an account
+  of its own, `/finance/ar/advances` and `/finance/ap/advances` (`full` and `v0.11-finance`, migration `000305`). First choose the
+  accounts `ar.advance` and `ap.advance`. The new right `finance.ap.advance`, to pay suppliers in advance, goes to the
+  administrator role only; give it to others yourself. Unused money of ordinary payments stays where it is. See
+  [Advances](guides/advances.md).
 - Prices by customer, group of customers, quantity, day and currency: `/sales/price-lists`. Quotations, orders and the till
   use them and say where a price comes from. Without lists nothing changes. Two new rights: `sales.price.manage` for
   administrators, and `sales.price.override` for typing another price or a discount, which every role gets that may write

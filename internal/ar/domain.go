@@ -110,7 +110,8 @@ type ARPayment struct {
 	CreatedBy      int64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
-	Reversible     bool // neither reversed nor a reversal, and it settles something
+	Reversible     bool  // neither reversed nor a reversal, and it settles something
+	AdvanceID      int64 // the advance that it is or belongs to, or zero
 	// InvoiceNumber and CustomerName are populated by listing queries that
 	// join the invoice and its customer; other reads leave them empty.
 	InvoiceNumber string
