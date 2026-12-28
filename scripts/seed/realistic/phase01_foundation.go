@@ -239,7 +239,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 				permissions: []string{
 					"qms.specification.view", "qms.specification.manage",
 					"qms.inspection.view", "qms.inspection.execute",
-					"qms.hold.view", "qms.hold.manage",
+					"qms.hold.view", "qms.hold.manage", "qms.goods.decide",
 					"qms.ncr.view", "qms.ncr.create", "qms.ncr.manage",
 					"qms.capa.view", "qms.capa.create", "qms.capa.manage", "qms.capa.verify",
 					"qms.audit.view", "qms.audit.manage",

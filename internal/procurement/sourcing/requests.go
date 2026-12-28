@@ -487,6 +487,8 @@ func (r *Request) compare(ctx context.Context, rateOf rateFinder, asked []sqlc.A
 // Orders makes orders out of an award (procurement.Service).
 type Orders interface {
 	CreateOrderTx(ctx context.Context, tx pgx.Tx, input procurement.CreatePOInput) (procurement.PurchaseOrder, error)
+	// MayOrderFrom refuses a supplier that quality has blocked.
+	MayOrderFrom(ctx context.Context, tx pgx.Tx, companyID, supplierID int64) error
 }
 
 // SetOrders lets awards make orders.
@@ -616,6 +618,9 @@ func (s *Service) AwardRequest(ctx context.Context, by Actor, id int64, was stri
 			}
 			if len(mine) == 0 {
 				continue
+			}
+			if err := s.orders.MayOrderFrom(ctx, tx, by.CompanyID, r.Suppliers[place].SupplierID); err != nil {
+				return err
 			}
 			if in.Contract {
 				err = s.contractFrom(ctx, tx, by, r, award, mine, in.Until)

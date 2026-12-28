@@ -60,7 +60,8 @@ for the whole company if they should hear of it.
 | Corrective action to verify | | `qms.capa.verify`, but not its owner |
 | Quality inspection | its inspector | `qms.inspection.execute` |
 | Complaint of a customer | whoever has it | `qms.complaint.manage` |
-| Hold; that of an inspection once it has failed, but not for who inspected | who made the production order that is on hold | `qms.hold.manage` in any case |
+| Hold; that of an inspection of a document once it has failed, but not for who inspected | who made the production order that is on hold | `qms.hold.manage` in any case |
+| Goods that failed an inspection | | `qms.goods.decide`, but not who inspected |
 | Document to review, when it is their turn | the reviewer, if one was chosen; if they may no longer review, `documents.admin` | `documents.review`, `documents.approve`, but not its author |
 | Disposal of a document, unless a legal hold keeps it; again when a hold has undone the approval | | `documents.admin`, but not who proposed it |
 | Document approved, or in need of changes, when the last reviewer has decided; without what they wrote | its author | nobody |

@@ -1211,6 +1211,7 @@ func (r *Repository) ListQualityHolds(ctx context.Context, companyID int64, modu
 			Missing:         row.Missing,
 			InspectionID:    row.InspectionID,
 			Waits:           row.Waits,
+			Decides:         row.Decides,
 			RaisedBy:        row.RaisedBy,
 			ReleasedByName:  row.ReleasedByName,
 		}

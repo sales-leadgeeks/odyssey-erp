@@ -1061,42 +1061,6 @@ func (q *Queries) GetSupplierQuality(ctx context.Context, arg GetSupplierQuality
 	return i, err
 }
 
-const getSupplierQualityBySupplier = `-- name: GetSupplierQualityBySupplier :one
-SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
-       approved_date, expiry_date, last_audit_date, next_audit_date, notes, created_by, created_at, updated_at
-FROM supplier_quality
-WHERE company_id = $1 AND supplier_id = $2
-ORDER BY created_at DESC
-LIMIT 1
-`
-
-type GetSupplierQualityBySupplierParams struct {
-	CompanyID  int64 `json:"company_id"`
-	SupplierID int64 `json:"supplier_id"`
-}
-
-func (q *Queries) GetSupplierQualityBySupplier(ctx context.Context, arg GetSupplierQualityBySupplierParams) (SupplierQuality, error) {
-	row := q.db.QueryRow(ctx, getSupplierQualityBySupplier, arg.CompanyID, arg.SupplierID)
-	var i SupplierQuality
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.SupplierID,
-		&i.Status,
-		&i.QualityRating,
-		&i.RiskLevel,
-		&i.ApprovedDate,
-		&i.ExpiryDate,
-		&i.LastAuditDate,
-		&i.NextAuditDate,
-		&i.Notes,
-		&i.CreatedBy,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const heldGoods = `-- name: HeldGoods :many
 SELECT h.id, h.reason, g.document::text AS document, (g.lot IS NULL)::boolean AS everything, COALESCE(g.lot, '')::text AS lot, COALESCE(g.qty, 0)::numeric(14,4) AS qty
 FROM held_goods($1::bigint, $2::bigint) g JOIN qms_holds h ON h.id = g.hold_id
@@ -2107,6 +2071,7 @@ SELECT h.id, h.company_id, h.reference_module, h.reference_id, h.reason, h.statu
     COALESCE(g.number, o.number, i.name, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(w.name, '')::text AS warehouse, COALESCE(l.lot_number, '')::text AS lot,
     COALESCE(TRIM_SCALE(h.qty)::text, '')::text AS qty, COALESCE(TRIM_SCALE(NULLIF(h.counted_off, 0))::text, '')::text AS missing, COALESCE((SELECT x.id FROM qms_inspections x WHERE x.hold_id = COALESCE(h.part_of, h.id) AND x.company_id = h.company_id), 0)::bigint AS inspection_id,
     EXISTS (SELECT 1 FROM qms_inspections x WHERE x.hold_id = COALESCE(h.part_of, h.id) AND x.company_id = h.company_id AND x.status IN ('PLANNED', 'IN_PROGRESS')) AS waits,
+    EXISTS (SELECT 1 FROM qms_inspections x WHERE x.hold_id = COALESCE(h.part_of, h.id) AND x.company_id = h.company_id AND x.status = 'HOLD' AND x.quantity IS NOT NULL) AS decides,
     raiser.name AS raised_by, COALESCE(releaser.name, '')::text AS released_by_name
 FROM qms_holds h JOIN users raiser ON raiser.id = h.created_by LEFT JOIN users releaser ON releaser.id = h.released_by
     LEFT JOIN products p ON p.id = h.product_id LEFT JOIN warehouses w ON w.id = h.warehouse_id LEFT JOIN inventory_lots l ON l.id = h.lot_id
@@ -2147,6 +2112,7 @@ type ListQMSHoldsRow struct {
 	Missing         string             `json:"missing"`
 	InspectionID    int64              `json:"inspection_id"`
 	Waits           bool               `json:"waits"`
+	Decides         bool               `json:"decides"`
 	RaisedBy        string             `json:"raised_by"`
 	ReleasedByName  string             `json:"released_by_name"`
 }
@@ -2185,6 +2151,7 @@ func (q *Queries) ListQMSHolds(ctx context.Context, arg ListQMSHoldsParams) ([]L
 			&i.Missing,
 			&i.InspectionID,
 			&i.Waits,
+			&i.Decides,
 			&i.RaisedBy,
 			&i.ReleasedByName,
 		); err != nil {
@@ -2338,7 +2305,7 @@ SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
 FROM supplier_quality
 WHERE company_id = $1
   AND ($2::text IS NULL OR status = $2::text)
-ORDER BY supplier_id
+ORDER BY supplier_id, created_at DESC, id DESC
 LIMIT $4 OFFSET $3
 `
 
@@ -2652,6 +2619,37 @@ func (q *Queries) ReleaseQMSHold(ctx context.Context, arg ReleaseQMSHoldParams) 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const supplierStanding = `-- name: SupplierStanding :one
+SELECT q.status, COALESCE(q.notes, '')::text AS reason, COALESCE(q.expiry_date < $1::date, FALSE)::boolean AS over, COALESCE(TO_CHAR(q.expiry_date, 'YYYY-MM-DD'), '')::text AS until
+FROM supplier_quality q WHERE q.company_id = $2 AND q.supplier_id = $3 AND company_uses($2, 'qms') ORDER BY q.created_at DESC, q.id DESC LIMIT 1
+`
+
+type SupplierStandingParams struct {
+	Today      pgtype.Date `json:"today"`
+	CompanyID  int64       `json:"company_id"`
+	SupplierID int64       `json:"supplier_id"`
+}
+
+type SupplierStandingRow struct {
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+	Over   bool   `json:"over"`
+	Until  string `json:"until"`
+}
+
+// The newest record about a supplier counts; the others are what it was before. None if the company does not use quality.
+func (q *Queries) SupplierStanding(ctx context.Context, arg SupplierStandingParams) (SupplierStandingRow, error) {
+	row := q.db.QueryRow(ctx, supplierStanding, arg.Today, arg.CompanyID, arg.SupplierID)
+	var i SupplierStandingRow
+	err := row.Scan(
+		&i.Status,
+		&i.Reason,
+		&i.Over,
+		&i.Until,
+	)
+	return i, err
 }
 
 const supplierVisibleToCompany = `-- name: SupplierVisibleToCompany :one

@@ -264,9 +264,10 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 			Cost                 float64
 			Reversed             *time.Time
 			ReversedBy, Reason   string
+			Decided              bool // by quality: it stays
 		}
 		reports, err := rowsOf[reported](ctx, h, `SELECT t.id,t.reported_at,s.name,TRIM_SCALE(t.setup_minutes+t.run_minutes)::text,TRIM_SCALE(t.good_quantity)::text,TRIM_SCALE(t.scrap_quantity)::text,t.finished,COALESCE(NULLIF(u.name,''),u.email,''),t.reported_by=$3,
-				COALESCE((SELECT c.amount FROM mrp_work_order_costs c WHERE c.report_id=t.id AND c.reverses IS NULL),0)::float8,t.reversed_at,COALESCE(NULLIF(b.name,''),b.email,''),COALESCE(t.reversed_reason,'')
+				COALESCE((SELECT c.amount FROM mrp_work_order_costs c WHERE c.report_id=t.id AND c.reverses IS NULL),0)::float8,t.reversed_at,COALESCE(NULLIF(b.name,''),b.email,''),COALESCE(t.reversed_reason,''),`+decidedAbout+`
 			FROM mrp_operation_reports t JOIN mrp_work_order_operations s ON s.id=t.operation_id JOIN users u ON u.id=t.reported_by LEFT JOIN users b ON b.id=t.reversed_by WHERE t.work_order_id=$1 AND t.company_id=$2 ORDER BY t.id DESC LIMIT 200`, id, company, user)
 		if err != nil {
 			return nil, err

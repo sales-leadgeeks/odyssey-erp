@@ -269,13 +269,10 @@ SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
 FROM supplier_quality
 WHERE id = $1 AND company_id = $2;
 
--- name: GetSupplierQualityBySupplier :one
-SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
-       approved_date, expiry_date, last_audit_date, next_audit_date, notes, created_by, created_at, updated_at
-FROM supplier_quality
-WHERE company_id = $1 AND supplier_id = $2
-ORDER BY created_at DESC
-LIMIT 1;
+-- name: SupplierStanding :one
+-- The newest record about a supplier counts; the others are what it was before. None if the company does not use quality.
+SELECT q.status, COALESCE(q.notes, '')::text AS reason, COALESCE(q.expiry_date < @today::date, FALSE)::boolean AS over, COALESCE(TO_CHAR(q.expiry_date, 'YYYY-MM-DD'), '')::text AS until
+FROM supplier_quality q WHERE q.company_id = @company_id AND q.supplier_id = @supplier_id AND company_uses(@company_id, 'qms') ORDER BY q.created_at DESC, q.id DESC LIMIT 1;
 
 -- name: ListSupplierQuality :many
 SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
@@ -283,7 +280,7 @@ SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
 FROM supplier_quality
 WHERE company_id = sqlc.arg(company_id)
   AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
-ORDER BY supplier_id
+ORDER BY supplier_id, created_at DESC, id DESC
 LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- name: UpdateSupplierQuality :execrows
@@ -513,6 +510,7 @@ SELECT h.id, h.company_id, h.reference_module, h.reference_id, h.reason, h.statu
     COALESCE(g.number, o.number, i.name, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(w.name, '')::text AS warehouse, COALESCE(l.lot_number, '')::text AS lot,
     COALESCE(TRIM_SCALE(h.qty)::text, '')::text AS qty, COALESCE(TRIM_SCALE(NULLIF(h.counted_off, 0))::text, '')::text AS missing, COALESCE((SELECT x.id FROM qms_inspections x WHERE x.hold_id = COALESCE(h.part_of, h.id) AND x.company_id = h.company_id), 0)::bigint AS inspection_id,
     EXISTS (SELECT 1 FROM qms_inspections x WHERE x.hold_id = COALESCE(h.part_of, h.id) AND x.company_id = h.company_id AND x.status IN ('PLANNED', 'IN_PROGRESS')) AS waits,
+    EXISTS (SELECT 1 FROM qms_inspections x WHERE x.hold_id = COALESCE(h.part_of, h.id) AND x.company_id = h.company_id AND x.status = 'HOLD' AND x.quantity IS NOT NULL) AS decides,
     raiser.name AS raised_by, COALESCE(releaser.name, '')::text AS released_by_name
 FROM qms_holds h JOIN users raiser ON raiser.id = h.created_by LEFT JOIN users releaser ON releaser.id = h.released_by
     LEFT JOIN products p ON p.id = h.product_id LEFT JOIN warehouses w ON w.id = h.warehouse_id LEFT JOIN inventory_lots l ON l.id = h.lot_id

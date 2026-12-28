@@ -766,6 +766,7 @@ type QualityHold struct {
 	Missing        string `json:"missing,omitempty"`       // that a count did not find
 	InspectionID   int64  `json:"inspection_id,omitempty"` // whose goods it keeps
 	Waits          bool   `json:"waits,omitempty"`         // for the results of that
+	Decides        bool   `json:"decides,omitempty"`       // somebody has to decide about these goods, see Service.Decide
 	RaisedBy       string `json:"raised_by,omitempty"`
 	ReleasedByName string `json:"released_by_name,omitempty"`
 }

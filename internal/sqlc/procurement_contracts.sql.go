@@ -1141,6 +1141,22 @@ func (q *Queries) SaveProcurementSettings(ctx context.Context, arg SaveProcureme
 	return err
 }
 
+const supplierOfOrder = `-- name: SupplierOfOrder :one
+SELECT supplier_id FROM pos WHERE id = $1 AND company_id = $2::bigint
+`
+
+type SupplierOfOrderParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) SupplierOfOrder(ctx context.Context, arg SupplierOfOrderParams) (int64, error) {
+	row := q.db.QueryRow(ctx, supplierOfOrder, arg.ID, arg.CompanyID)
+	var supplier_id int64
+	err := row.Scan(&supplier_id)
+	return supplier_id, err
+}
+
 const toldAboutContract = `-- name: ToldAboutContract :exec
 UPDATE supplier_contracts SET notice_for = effective_to WHERE id = $1 AND company_id = $2
 `

@@ -352,7 +352,7 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 	var keep int64
 	heldAreGone := false
 	if input.Qty < 0 {
-		if keep, err = s.checkHold(ctx, tx, balance, -input.Qty, input.LotNumber, input.Destination); err != nil && (!input.SkipHoldCheck || !errors.Is(err, ErrQualityHold)) {
+		if keep, err = s.checkHold(ctx, tx, balance, -input.Qty, input.LotNumber, input.Destination, input.OfHolds...); err != nil && (!input.SkipHoldCheck || !errors.Is(err, ErrQualityHold)) {
 			return StockCardEntry{}, err
 		}
 		heldAreGone = err != nil

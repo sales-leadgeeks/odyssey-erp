@@ -105,6 +105,10 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin)).Post("/{id}/withdraw", h.form("/qms/inspections/{id}", "Pemeriksaan ditarik kembali / The inspection was withdrawn", func(ctx context.Context, r *http.Request, id int64) error {
 			return h.service.WithdrawInspection(ctx, by(r), id, r.PostFormValue("reason"))
 		}))
+		r.With(h.rbac.RequireAny(shared.PermQMSGoodsDecide)).Post("/{id}/decide", h.form("/qms/inspections/{id}", "Keputusannya dijalankan / The decision was carried out", h.decide))
+		r.With(h.rbac.RequireAny(shared.PermQMSGoodsDecide)).Post("/{id}/not-found", h.form("/qms/inspections/{id}", "Barang itu tidak ditunggu lagi / Nobody waits for those goods any more", func(ctx context.Context, r *http.Request, id int64) error {
+			return h.service.ExpectNoMore(shared.OnceOnly(r, "goods that were not found"), by(r), id, r.PostFormValue("reason"))
+		}))
 	})
 
 	h.mountPlans(r)

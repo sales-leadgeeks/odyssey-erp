@@ -327,6 +327,10 @@ func TestACountDoesNotLetGoodsGo(t *testing.T) {
 		return l.text(`SELECT COALESCE(STRING_AGG(CONCAT_WS(' ',w.name,b.lot_number,TRIM_SCALE(h.qty),'missing '||TRIM_SCALE(h.counted_off)),', ' ORDER BY h.id),'none') FROM qms_holds h JOIN warehouses w ON w.id=h.warehouse_id LEFT JOIN inventory_lots b ON b.id=h.lot_id WHERE h.product_id=$1 AND h.status='ACTIVE' AND h.company_id=$2`, product, l.company)
 	}
 	home, other := l.text(`SELECT name FROM warehouses WHERE id=$1`, l.warehouse), l.text(`SELECT name FROM warehouses WHERE id=$1`, shop)
+	uses := func(c *sweepClient, inspection int64, lot, quantity, want string) {
+		t.Helper()
+		l.says(c, fmt.Sprintf("/qms/inspections/%d/decide", inspection), l.decision(inspection, lot, "USE_AS_IS", quantity), want)
+	}
 	release := func(c *sweepClient, inspection int64, want string) {
 		t.Helper()
 		l.says(c, fmt.Sprintf("/qms/holds/%d/release", l.id(`SELECT hold_id FROM qms_inspections WHERE id=$1`, inspection)), nil, want)
@@ -348,8 +352,8 @@ func TestACountDoesNotLetGoodsGo(t *testing.T) {
 	require.Equal(t, home+" 14 missing 0", held(plain))
 	adjusts(plain, l.warehouse, "-7", "", stays)
 	adjusts(plain, l.warehouse, "-6", "", posted)
-	release(alone, inspection, "Whoever inspected these goods, or withdrew the inspection, does not let them go")
-	release(colleague, inspection, "released")
+	uses(alone, inspection, "", "14", "Whoever inspected these goods, or withdrew the inspection, does not let them go")
+	uses(colleague, inspection, "", "14", "The decision was carried out")
 	adjusts(plain, l.warehouse, "-14", "", posted)
 
 	// Found by an adjustment, and in another warehouse: a part of the hold is there, and goes with it.
@@ -364,8 +368,19 @@ func TestACountDoesNotLetGoodsGo(t *testing.T) {
 	require.Equal(t, home+" 4 missing 8, "+other+" 2 missing 0", held(moved))
 	counts(moved, shop, "4")
 	part := l.id(`SELECT MAX(id) FROM qms_holds WHERE product_id=$1`, moved)
-	l.says(alone, fmt.Sprintf("/qms/holds/%d/release", part), nil, "Whoever inspected these goods, or withdrew the inspection, does not let them go")
-	l.says(colleague, fmt.Sprintf("/qms/holds/%d/release", part), nil, "released")
+	l.says(colleague, fmt.Sprintf("/qms/holds/%d/release", part), nil, "These goods failed their inspection")
+	uses(colleague, inspection, other, "4", "The decision was carried out")
+	require.Equal(t, home+" 4 missing 6, "+other+" 0 missing 0", held(moved))
+	uses(colleague, inspection, home, "4", "The decision was carried out")
+	require.Equal(t, home+" 0 missing 6, "+other+" 0 missing 0", held(moved), "those that nobody has found")
+	missing := fmt.Sprintf("/qms/inspections/%d/not-found", inspection)
+	l.says(alone, missing, url.Values{"reason": {"Hilang"}}, "Whoever inspected these goods, or withdrew the inspection, does not let them go")
+	l.says(colleague, missing, url.Values{"reason": {" "}}, "Write the reason")
+	require.Contains(t, l.shows(colleague, fmt.Sprintf("/qms/inspections/%d", inspection)), missing)
+	journals := `SELECT COUNT(*)::text FROM journal_entries WHERE company_id=$1`
+	before := l.text(journals, l.company)
+	l.says(colleague, missing, url.Values{"reason": {"Hilang"}}, "Nobody waits for those goods any more")
+	require.Equal(t, before, l.text(journals, l.company), "the count has written them off")
 	require.Equal(t, "none", held(moved))
 	require.Equal(t, "CLOSED", l.text(`SELECT status FROM qms_inspections WHERE id=$1`, inspection))
 	adjusts(moved, shop, "-4", "", posted)

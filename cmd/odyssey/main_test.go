@@ -127,6 +127,9 @@ func TestWireQualityHoldsFollowsReleaseProfile(t *testing.T) {
 			if got := []bool{procurementService.InspectionsConfigured(), mrpHandler.InspectionsConfigured()}; got[0] != tc.want || got[1] != tc.want {
 				t.Fatalf("receipts and production ask for inspections = %v, want %v", got, tc.want)
 			}
+			if got := procurementService.StandingConfigured(); got != tc.want {
+				t.Fatalf("purchasing hears of blocked suppliers = %v, want %v", got, tc.want)
+			}
 		})
 	}
 }

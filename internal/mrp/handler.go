@@ -117,6 +117,9 @@ func (h *Handler) SetHoldChecker(checker inventory.HoldChecker) {
 	}
 }
 
+// Executor carries out production. Quality asks it for what somebody has decided.
+func (h *Handler) Executor() *ProductionExecutor { return h.executor }
+
 // SetInspections stores the service that asks for inspections, and applies it to the production executor, as
 // SetHoldChecker does.
 func (h *Handler) SetInspections(quality *qms.Service) {

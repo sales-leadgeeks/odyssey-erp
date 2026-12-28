@@ -59,7 +59,7 @@ func RegisterOutboxHandlers(dispatcher OutboxRegistrar, service *Service, system
 			payload.ActorID = systemUserID
 		}
 		err := service.ReleaseQualityHold(ctx, payload.HoldID, event.CompanyID, payload.ActorID)
-		if errors.Is(err, ErrHoldNotFound) || errors.Is(err, ErrHoldOfInspection) || errors.Is(err, ErrOwnInspection) {
+		if errors.Is(err, ErrHoldNotFound) || errors.Is(err, ErrHoldOfInspection) || errors.Is(err, ErrOwnInspection) || errors.Is(err, ErrGoodsToDecide) {
 			// Unknown, foreign, already released, or not to be released by
 			// this person: retrying cannot succeed.
 			logger.Warn("quality hold release from outbox: not released", slog.Any("reason", err),

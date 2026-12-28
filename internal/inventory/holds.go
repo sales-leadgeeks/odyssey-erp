@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -37,11 +40,13 @@ type HoldChecker interface {
 }
 
 // Counted is what somebody has counted of a product in a warehouse. Found is how many more there are than the books said, by
-// lot, or "" without one. If they were Sorted, they have only changed lots: what is missing is still missing.
+// lot, or "" without one. If they were Sorted, they have only changed lots: what is missing is still missing, and Before and
+// After say how many there were and are in each.
 type Counted struct {
 	ProductID, WarehouseID, ActorID int64
 	Found                           map[string]float64
 	Sorted                          bool
+	Before, After                   map[string]float64
 }
 
 // sorted tells holds about goods that have changed lots, by how many there were and are in each. free is the stock without.
@@ -57,6 +62,8 @@ func sorted(ctx context.Context, tx pgx.Tx, holds HoldChecker, count Counted, st
 		return max(rest, 0)
 	}
 	count.Sorted, count.Found = true, map[string]float64{}
+	count.Before, count.After = maps.Clone(before), maps.Clone(after)
+	count.Before[""], count.After[""] = fromUnits(loose(before)), fromUnits(loose(after))
 	if more := loose(after) - loose(before); more > 0 {
 		count.Found[""] = fromUnits(more)
 	}
@@ -80,6 +87,23 @@ type HeldGoods struct {
 	Everything bool
 	Lot        string
 	Qty        float64
+}
+
+// GoodsBack is goods in a warehouse that go back to the supplier of a receipt.
+type GoodsBack struct {
+	CompanyID, ActorID     int64
+	ReceiptID              int64
+	WarehouseID, ProductID int64
+	Lot                    string
+	Qty                    fx.Decimal
+	Reason                 string
+}
+
+// SentBack is the document of such goods, and the movements that took them out, which the caller records in the audit trail
+// after the commit.
+type SentBack struct {
+	ReturnID  int64
+	Movements []AdjustmentInput
 }
 
 // Arrival is goods that a receipt or a production order has just brought into a warehouse. Quality may ask for an
@@ -129,8 +153,8 @@ func (s *Service) HoldCheckerConfigured() bool {
 
 // checkHold is called with the balance locked, of which qty is about to leave, from a lot if somebody named one. keep is
 // how much of the stock without a lot is on hold, in ten-thousandths: a movement takes that last. It is known as well when
-// the answer is a *QualityHoldError, for a stock take, which goes on.
-func (s *Service) checkHold(ctx context.Context, tx TxRepository, balance Balance, qty float64, lot string, destination int64) (keep int64, err error) {
+// the answer is a *QualityHoldError, for a stock take, which goes on. The holds without are not asked.
+func (s *Service) checkHold(ctx context.Context, tx TxRepository, balance Balance, qty float64, lot string, destination int64, without ...int64) (keep int64, err error) {
 	if s.holds == nil {
 		return 0, nil
 	}
@@ -138,6 +162,7 @@ func (s *Service) checkHold(ctx context.Context, tx TxRepository, balance Balanc
 	if err != nil {
 		return 0, fmt.Errorf("inventory: check quality hold: %w", err)
 	}
+	holds = slices.DeleteFunc(holds, func(h HeldGoods) bool { return slices.Contains(without, h.HoldID) })
 	if len(holds) == 0 {
 		return 0, nil
 	}
