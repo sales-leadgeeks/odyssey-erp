@@ -16,6 +16,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
@@ -988,6 +989,27 @@ func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, companyID, id, acto
 	if ret.Status != GoodsReturnStatusDraft {
 		return GoodsReturnGRN{}, ErrInvalidState
 	}
+	if s.inventory == nil {
+		return GoodsReturnGRN{}, errors.New("inventory integration not configured")
+	}
+	var adjustments []inventory.AdjustmentInput
+	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		var err error
+		adjustments, err = s.leave(ctx, tx, ret, lines, actorID)
+		return err
+	})
+	if err != nil {
+		return GoodsReturnGRN{}, err
+	}
+	for _, adjustment := range adjustments {
+		s.inventory.RecordAdjustmentAudit(ctx, adjustment)
+	}
+	s.recordAudit(ctx, "GOODS_RETURN_CONFIRM", id, map[string]any{"number": ret.Number})
+	return s.getGoodsReturnGRN(ctx, companyID, id)
+}
+
+// leave confirms a return: its goods leave the stock, at the cost at which they came. It returns the movements.
+func (s *Service) leave(ctx context.Context, tx TxRepository, ret GoodsReturnGRN, lines []GoodsReturnGRNLine, actorID int64) ([]inventory.AdjustmentInput, error) {
 	adjustments := make([]inventory.AdjustmentInput, 0, len(lines))
 	valued := false
 	for _, line := range lines {
@@ -1007,35 +1029,82 @@ func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, companyID, id, acto
 			RefID:       refID.String(),
 		})
 	}
+	if err := tx.ConfirmGoodsReturnGRN(ctx, ret.CompanyID, ret.ID, actorID); err != nil {
+		return nil, err
+	}
+	if valued {
+		values, err := tx.ReturnValues(ctx, ret.ID)
+		if err != nil {
+			return nil, err
+		}
+		for i, line := range lines {
+			if value, ok := values[line.ID]; ok {
+				adjustments[i].ReceiptValue = &value
+			}
+		}
+	}
+	_, err := s.inventory.PostAdjustmentsTx(ctx, tx.PGXTx(), adjustments)
+	return adjustments, err
+}
+
+// SendBackTx makes a return of goods of a receipt and confirms it, as part of the transaction of whoever decides that they go
+// back. Its credit is made on its page, as that of any other.
+func (s *Service) SendBackTx(ctx context.Context, dbtx pgx.Tx, goods inventory.GoodsBack) (sent inventory.SentBack, err error) {
 	if s.inventory == nil {
-		return GoodsReturnGRN{}, errors.New("inventory integration not configured")
+		return sent, errors.New("inventory integration not configured")
 	}
-	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if err := tx.ConfirmGoodsReturnGRN(ctx, companyID, id, actorID); err != nil {
-			return err
-		}
-		if valued {
-			values, err := tx.ReturnValues(ctx, id)
-			if err != nil {
-				return err
-			}
-			for i, line := range lines {
-				if value, ok := values[line.ID]; ok {
-					adjustments[i].ReceiptValue = &value
-				}
-			}
-		}
-		_, err := s.inventory.PostAdjustmentsTx(ctx, tx.PGXTx(), adjustments)
-		return err
-	})
+	q := sqlc.New(dbtx)
+	tx := &txRepo{queries: q, tx: dbtx}
+	receipt, err := q.GetGRN(ctx, sqlc.GetGRNParams{ID: goods.ReceiptID, CompanyID: ofCompany(goods.CompanyID)})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && receipt.WarehouseID != goods.WarehouseID {
+		return sent, ErrNotFound
+	}
 	if err != nil {
-		return GoodsReturnGRN{}, err
+		return sent, err
 	}
-	for _, adjustment := range adjustments {
-		s.inventory.RecordAdjustmentAudit(ctx, adjustment)
+	lines, err := q.LinesToReturn(ctx, sqlc.LinesToReturnParams{ReceiptID: goods.ReceiptID, CompanyID: goods.CompanyID})
+	if err != nil {
+		return sent, err
 	}
-	s.recordAudit(ctx, "GOODS_RETURN_CONFIRM", id, map[string]any{"number": ret.Number})
-	return s.getGoodsReturnGRN(ctx, companyID, id)
+	number, err := shared.NextDocumentNumber(ctx, dbtx, shared.GoodsReturnNumbers, goods.CompanyID, time.Now())
+	if err != nil {
+		return sent, err
+	}
+	if sent.ReturnID, err = tx.CreateGoodsReturnGRN(ctx, GoodsReturnGRN{Number: number, CompanyID: goods.CompanyID, SupplierID: receipt.SupplierID, GRNID: goods.ReceiptID, WarehouseID: goods.WarehouseID, ReturnDate: shared.BusinessToday(), Status: GoodsReturnStatusDraft, Reason: goods.Reason, CreatedBy: goods.ActorID}); err != nil {
+		return sent, err
+	}
+	rest := goods.Qty
+	for i, line := range lines {
+		left, err := fx.ParseDecimal(line.QuantityLeft)
+		if err != nil {
+			return sent, err
+		}
+		if line.ProductID != goods.ProductID || line.LotNumber != goods.Lot || left.Cmp(fx.Decimal{}) <= 0 || rest.IsZero() {
+			continue
+		}
+		if left.Cmp(rest) > 0 {
+			left = rest
+		}
+		cost, err := fx.ParseDecimal(line.UnitCost)
+		if err != nil {
+			return sent, err
+		}
+		if err := tx.InsertGoodsReturnGRNLine(ctx, GoodsReturnGRNLine{GoodsReturnGRNID: sent.ReturnID, GRNLineID: line.ID, ProductID: line.ProductID, QuantityReturned: left.Float64(), UnitCost: cost.Float64(), LineOrder: i}); err != nil {
+			return sent, err
+		}
+		rest = rest.Sub(left)
+	}
+	if !rest.IsZero() {
+		return sent, ErrReturnsTooMuch
+	}
+	ret, back, err := (&Repository{queries: q}).GetGoodsReturnGRN(ctx, goods.CompanyID, sent.ReturnID)
+	if err != nil {
+		return sent, err
+	}
+	if sent.Movements, err = s.leave(ctx, tx, ret, back, goods.ActorID); err != nil {
+		return sent, err
+	}
+	return sent, shared.RecordAudit(ctx, dbtx, shared.AuditLog{CompanyID: goods.CompanyID, ActorID: goods.ActorID, Action: "GOODS_RETURN_CONFIRM", Entity: "procurement", EntityID: strconv.FormatInt(sent.ReturnID, 10), Meta: map[string]any{"number": number, "grn_id": goods.ReceiptID}})
 }
 
 // CancelGoodsReturnGRN cancels a draft goods return.

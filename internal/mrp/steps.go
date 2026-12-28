@@ -737,7 +737,7 @@ func (h *Handler) releaseQualityHold(ctx context.Context, q *request) (int64, an
 	}
 	// Quality answers later; whoever asks hears at once that it will not.
 	if h.quality != nil {
-		if err := h.quality.MayRelease(ctx, q.id, q.company, q.user); errors.Is(err, qms.ErrHoldOfInspection) || errors.Is(err, qms.ErrOwnInspection) {
+		if err := h.quality.MayRelease(ctx, q.id, q.company, q.user); errors.Is(err, qms.ErrHoldOfInspection) || errors.Is(err, qms.ErrOwnInspection) || errors.Is(err, qms.ErrGoodsToDecide) {
 			return 0, nil, fmt.Errorf("%w: %w", ErrInvalidState, err)
 		} else if err != nil {
 			return 0, nil, err

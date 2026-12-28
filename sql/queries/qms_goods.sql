@@ -147,7 +147,7 @@ UPDATE qms_holds SET reason = @reason WHERE COALESCE(part_of, id) = @id::bigint 
 
 -- name: InspectionOfHold :one
 -- The inspection that a hold is there for, and whether somebody has made it, or withdrawn it when nothing was there.
-SELECT i.id, i.status, (EXISTS (SELECT 1 FROM qms_inspection_results r WHERE r.inspection_id = i.id AND r.company_id = i.company_id AND r.created_by = @user_id) OR i.status = 'CANCELLED' AND i.updated_by = @user_id)::boolean AS inspected_it
+SELECT i.id, i.status, (EXISTS (SELECT 1 FROM qms_inspection_results r WHERE r.inspection_id = i.id AND r.company_id = i.company_id AND r.created_by = @user_id) OR i.status = 'CANCELLED' AND i.updated_by = @user_id)::boolean AS inspected_it, (i.quantity IS NOT NULL)::boolean AS has_goods
 FROM qms_inspections i WHERE i.hold_id = (SELECT COALESCE(h.part_of, h.id) FROM qms_holds h WHERE h.id = @hold_id::bigint AND h.company_id = @company_id) AND i.company_id = @company_id;
 
 -- name: CloseFailedInspection :exec
@@ -165,8 +165,8 @@ WHERE i.company_id = @company_id AND i.operation_id = @operation_id::bigint AND 
 UPDATE qms_inspections SET quantity = NULLIF(@quantity::text, '')::numeric, sample = NULLIF(@sample::text, '')::numeric, updated_by = @actor_id, updated_at = NOW() WHERE id = @id AND company_id = @company_id;
 
 -- name: StepToInspect :one
--- The good pieces of a step that no inspection has let pass.
-SELECT TRIM_SCALE(GREATEST(o.good_quantity - COALESCE((SELECT SUM(i.quantity) FROM qms_inspections i WHERE i.company_id = o.company_id AND i.operation_id = o.id AND i.status IN ('PASSED', 'CLOSED')), 0), 0))::text AS quantity
+-- The good pieces of a step that no inspection has let pass, nor a decision after one that failed.
+SELECT TRIM_SCALE(GREATEST(o.good_quantity - COALESCE((SELECT SUM(i.quantity - COALESCE((SELECT SUM(d.quantity) FROM qms_goods_decisions d WHERE d.company_id = i.company_id AND d.inspection_id = i.id AND d.report_id IS NOT NULL), 0)) FROM qms_inspections i WHERE i.company_id = o.company_id AND i.operation_id = o.id AND i.status IN ('PASSED', 'CLOSED')), 0), 0))::text AS quantity
 FROM mrp_work_order_operations o WHERE o.id = @id AND o.company_id = @company_id;
 
 -- name: StepNotReported :one

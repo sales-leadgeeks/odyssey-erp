@@ -51,6 +51,7 @@ type Querier interface {
 	AddDataImport(ctx context.Context, arg AddDataImportParams) (int64, error)
 	AddForecastAdjustment(ctx context.Context, arg AddForecastAdjustmentParams) (int64, error)
 	AddForecastScenario(ctx context.Context, arg AddForecastScenarioParams) (int64, error)
+	AddGoodsDecision(ctx context.Context, arg AddGoodsDecisionParams) error
 	AddInspectionPlan(ctx context.Context, arg AddInspectionPlanParams) (int64, error)
 	AddJournalRepeat(ctx context.Context, arg AddJournalRepeatParams) (int64, error)
 	// Of an objective that is still followed. A row for none is no objective of the company.
@@ -198,6 +199,7 @@ type Querier interface {
 	ClaimReportRun(ctx context.Context, arg ClaimReportRunParams) (ClaimReportRunRow, error)
 	ClearReportRecipients(ctx context.Context, arg ClearReportRecipientsParams) error
 	Clearings(ctx context.Context, companyID int64) ([]ClearingsRow, error)
+	CloseDecidedInspection(ctx context.Context, arg CloseDecidedInspectionParams) (int64, error)
 	// With the release of its hold somebody has decided that the goods may go.
 	CloseFailedInspection(ctx context.Context, arg CloseFailedInspectionParams) error
 	// What could not be sent for so long goes another way: a connection that is off, or a provider that wants to be left alone.
@@ -452,6 +454,7 @@ type Querier interface {
 	EnsureForecastScenario(ctx context.Context, id int64) error
 	// Nobody said which lot the goods came from, so all of them are an estimate until they are counted.
 	EstimateLots(ctx context.Context, arg EstimateLotsParams) error
+	ExpectNoMore(ctx context.Context, arg ExpectNoMoreParams) error
 	FailForecastRun(ctx context.Context, arg FailForecastRunParams) (int64, error)
 	FetchesBankFeeds(ctx context.Context, companyID int64) (bool, error)
 	FilledInBy(ctx context.Context, arg FilledInByParams) ([]int64, error)
@@ -687,11 +690,15 @@ type Querier interface {
 	GiveUpCommand(ctx context.Context, arg GiveUpCommandParams) (GiveUpCommandRow, error)
 	// Those that a run which is given up has not come to, or was in the middle of.
 	GiveUpReportDeliveries(ctx context.Context, arg GiveUpReportDeliveriesParams) (int64, error)
+	GoodsDecisions(ctx context.Context, arg GoodsDecisionsParams) ([]GoodsDecisionsRow, error)
 	// In the base unit, with the price that the customer pays for each after the discount of the line, in whole cents, and what they weigh together,
 	// or nothing if the product has no weight.
 	GoodsOfDeliveries(ctx context.Context, arg GoodsOfDeliveriesParams) ([]GoodsOfDeliveriesRow, error)
 	// What an inspection is about, by names for people.
 	GoodsOfInspection(ctx context.Context, arg GoodsOfInspectionParams) (GoodsOfInspectionRow, error)
+	// What of a failed inspection waits for a decision, where it is: each part of its hold, or the pieces of a step. missing is
+	// what a count did not find; the hold itself remembers it.
+	GoodsToDecide(ctx context.Context, arg GoodsToDecideParams) ([]GoodsToDecideRow, error)
 	GrantAllPermissionsToRole(ctx context.Context, roleID int64) error
 	// Single-company, company-wide (no branch) assignment starting now; idempotent
 	// on the company scope key.
@@ -704,6 +711,8 @@ type Querier interface {
 	// What active holds keep of a product in a warehouse, the oldest first, without what they keep at the destination as well.
 	// Goods of an inspection, of which there are so many, stay in any case: what is decided about them happens where they are.
 	HeldGoods(ctx context.Context, arg HeldGoodsParams) ([]HeldGoodsRow, error)
+	// So many of what a hold keeps may go. The rest stays.
+	HoldLess(ctx context.Context, arg HoldLessParams) (int64, error)
 	// Goods come back to the lots that they left from. Until they are there nobody names others, and nobody else brings the
 	// same goods back.
 	HoldMovements(ctx context.Context, arg HoldMovementsParams) error
@@ -1135,6 +1144,7 @@ type Querier interface {
 	LockEmployeesForImport(ctx context.Context, arg LockEmployeesForImportParams) error
 	// Whether somebody is refreshing it already. A run that has said nothing for five minutes was broken off.
 	LockForecastScenario(ctx context.Context, arg LockForecastScenarioParams) (bool, error)
+	LockHoldOfInspection(ctx context.Context, arg LockHoldOfInspectionParams) error
 	// A count changes the holds on a quantity of a product in all warehouses of the company, and every count takes them in the
 	// same order: two at the same time would wait for each other otherwise.
 	LockHoldsOfProduct(ctx context.Context, arg LockHoldsOfProductParams) error
@@ -1284,6 +1294,7 @@ type Querier interface {
 	MovePOStatus(ctx context.Context, arg MovePOStatusParams) (int64, error)
 	MovePRStatus(ctx context.Context, arg MovePRStatusParams) (int64, error)
 	MoveQuotationRequest(ctx context.Context, arg MoveQuotationRequestParams) error
+	MovementByCode(ctx context.Context, arg MovementByCodeParams) (int64, error)
 	// Asked after the lock: what waited for it sees what was committed meanwhile.
 	MovementCameBack(ctx context.Context, arg MovementCameBackParams) (bool, error)
 	// The unit cost at which a movement of the company of a warehouse booked a product.
@@ -1298,6 +1309,7 @@ type Querier interface {
 	NewsOfBooking(ctx context.Context, arg NewsOfBookingParams) ([]NewsOfBookingRow, error)
 	NewsOfLoad(ctx context.Context, arg NewsOfLoadParams) ([]NewsOfLoadRow, error)
 	NextBooking(ctx context.Context) (int64, error)
+	NextGoodsDecision(ctx context.Context) (int64, error)
 	// NextQMSDocumentSequence takes the next number of a QMS series (doc_type
 	// NCR, CAPA, AUD or CMPL; period is the year): the first call of a period
 	// stores start, later calls increment under the row lock.
@@ -1354,6 +1366,9 @@ type Querier interface {
 	// went back to the supplier can come again.
 	OrderIsStillToCome(ctx context.Context, arg OrderIsStillToComeParams) ([]OrderIsStillToComeRow, error)
 	OrderLines(ctx context.Context, poID int64) ([]OrderLinesRow, error)
+	// Decisions about goods that failed an inspection.
+	// The production order that the pieces of an inspection are on, for update: whatever changes one takes it first.
+	OrderOfInspection(ctx context.Context, arg OrderOfInspectionParams) (int64, error)
 	// The hold on an order that is there for more than an inspection of a step that nobody has made yet.
 	OrderStopped(ctx context.Context, arg OrderStoppedParams) (OrderStoppedRow, error)
 	// The lines of an order, with how many of each product all of them order.
@@ -1394,6 +1409,8 @@ type Querier interface {
 	// until all of them have arrived in the other warehouse or come back; then only what was lost still is. The company is that of the
 	// warehouse, because movements of an earlier release may not have one.
 	PiecesAway(ctx context.Context, arg PiecesAwayParams) (pgtype.Numeric, error)
+	// The serial numbers of a product in a warehouse, of one lot or without one.
+	PiecesOfGoods(ctx context.Context, arg PiecesOfGoodsParams) ([]PiecesOfGoodsRow, error)
 	PiecesOfMovements(ctx context.Context, arg PiecesOfMovementsParams) ([]PiecesOfMovementsRow, error)
 	PlaceDashboardWidget(ctx context.Context, arg PlaceDashboardWidgetParams) (int64, error)
 	PlanCriteria(ctx context.Context, arg PlanCriteriaParams) ([]PlanCriteriaRow, error)
@@ -1440,6 +1457,9 @@ type Querier interface {
 	RbacListScopedRoleAssignments(ctx context.Context, arg RbacListScopedRoleAssignmentsParams) ([]RbacUserRoleAssignment, error)
 	// The last reading of each version, and how many pages of its text there are.
 	ReadingsOfDocument(ctx context.Context, arg ReadingsOfDocumentParams) ([]ReadingsOfDocumentRow, error)
+	// The receipts by which goods of an inspection can go back from a warehouse: that which it is about, or the latest that
+	// brought such goods there.
+	ReceiptsOfGoods(ctx context.Context, arg ReceiptsOfGoodsParams) ([]ReceiptsOfGoodsRow, error)
 	// A piece that left can come back, to the company that had it.
 	ReceiveSerial(ctx context.Context, arg ReceiveSerialParams) (int64, error)
 	// What the account has in all, with entries that belong to no order.
@@ -1621,7 +1641,7 @@ type Querier interface {
 	// A step of an order that a plan asks an inspection for, and that is not reported as finished with as many good pieces as the
 	// order will have made: nobody would have been asked to inspect the others.
 	StepNotReported(ctx context.Context, arg StepNotReportedParams) (StepNotReportedRow, error)
-	// The good pieces of a step that no inspection has let pass.
+	// The good pieces of a step that no inspection has let pass, nor a decision after one that failed.
 	StepToInspect(ctx context.Context, arg StepToInspectParams) (string, error)
 	// The steps of the routings that a product is made by now.
 	StepsOfProduct(ctx context.Context, arg StepsOfProductParams) ([]StepsOfProductRow, error)
@@ -1826,6 +1846,8 @@ type Querier interface {
 	WarehouseInCompany(ctx context.Context, arg WarehouseInCompanyParams) (bool, error)
 	WarehouseOfTransfer(ctx context.Context, arg WarehouseOfTransferParams) (WarehouseOfTransferRow, error)
 	WeightOfDocuments(ctx context.Context, arg WeightOfDocumentsParams) (string, error)
+	// Whether somebody has inspected goods, or withdrawn their inspection.
+	WhoeverInspected(ctx context.Context, arg WhoeverInspectedParams) (bool, error)
 	WithdrawInspection(ctx context.Context, arg WithdrawInspectionParams) (int64, error)
 	// What can be withheld from the supplier of an invoice: with its payments what holds today, and with the invoice what
 	// held on its day. What it has is there too, even when a later rule has taken its place.

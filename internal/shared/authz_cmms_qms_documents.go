@@ -39,6 +39,7 @@ const (
 	PermQMSInspectionExecute     = "qms.inspection.execute"
 	PermQMSHoldView              = "qms.hold.view"
 	PermQMSHoldManage            = "qms.hold.manage"
+	PermQMSGoodsDecide           = "qms.goods.decide"
 	PermQMSNCRView               = "qms.ncr.view"
 	PermQMSNCRCreate             = "qms.ncr.create"
 	PermQMSNCRManage             = "qms.ncr.manage"
@@ -87,6 +88,7 @@ var CMMSQMSDocumentsPermissions = []PermissionSpec{
 	{PermQMSInspectionExecute, "Record inspection results"},
 	{PermQMSHoldView, "View quality holds"},
 	{PermQMSHoldManage, "Create and release quality holds"},
+	{PermQMSGoodsDecide, "Decide what becomes of goods that failed an inspection"},
 	{PermQMSNCRView, "View non-conformance reports"},
 	{PermQMSNCRCreate, "Create non-conformance reports"},
 	{PermQMSNCRManage, "Manage NCR disposition and closure"},

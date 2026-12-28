@@ -222,7 +222,7 @@ back with another product or quantity is refused. `POST /mrp/work-orders/{id}/co
 
 Inspections, nonconformities, actions and holds that a program sends here become records of quality. The step, plan, defect
 code, disposition and measurements of an inspection are kept in its description, and an outcome of `PASSED`, `FAILED` or
-`HOLD` is recorded as its result; goods that failed are put on hold.
+`HOLD` is recorded as its result; goods that failed are put on hold, and quality [decides](qms.md#decisions-about-failed-goods) about them.
 
 `POST /mrp/work-orders/{id}/reports/{report}/take-back` takes a `reason`. `POST /mrp/subcontract-operations` takes `cost` or
 `service_order`; `…/{id}/receive` takes `inspect` or an `inspection_id`, and `…/{id}/judge` the quantities `accepted`, `back` and
@@ -284,4 +284,5 @@ Server-rendered pages over the controlled-record tables (`mrp_controlled_record_
 
 - Give signers `mrp.quality.approve` on the page of their role (`/access/roles/{id}`; see [People, roles and access reviews](access-administration.md)). Add `mrp.manage` only if that role should also operate MRP and download the CSV export. The role must also appear in the policy's `approver_roles`.
 - The JSON endpoint `POST /mrp/compliance/signatures` takes the same permission, limit and values as the form: one of its meanings, and a separate `reason`.
-- `POST /mrp/quality-holds/{id}/release` releases holds of work orders only and takes `qms.hold.manage` besides `mrp.manage`.
+- `POST /mrp/quality-holds/{id}/release` releases holds of work orders only and takes `qms.hold.manage` besides `mrp.manage`. Pieces that failed an
+  inspection are decided about on its page instead.

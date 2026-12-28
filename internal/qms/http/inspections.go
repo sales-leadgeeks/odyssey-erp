@@ -2,20 +2,24 @@ package qmshttp
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/units"
 )
 
 func (h *Handler) listInspections(w http.ResponseWriter, r *http.Request) {
@@ -44,12 +48,18 @@ func (h *Handler) inspectionPage(w http.ResponseWriter, r *http.Request, answers
 	results, err := h.service.ListInspectionResults(r.Context(), inspection.ID, company)
 	goods, err2 := h.service.GoodsOf(r.Context(), company, inspection.ID)
 	criteria, err3 := h.service.CriteriaOf(r.Context(), inspection)
-	if err := errors.Join(err, err2, err3); err != nil {
+	decided, err4 := h.service.DecisionsOf(r.Context(), by(r), inspection)
+	var further []units.Unit
+	var err5 error
+	if len(decided.Waiting) > 0 {
+		further, _, err5 = h.unitsOf(r.Context(), inspection)
+	}
+	if err := errors.Join(err, err2, err3, err4, err5); err != nil {
 		h.failed(w, r, err, nil)
 		return
 	}
 	data := map[string]any{"Inspection": inspection, "Results": results, "Goods": goods, "Criteria": criteria, "Answers": answers, "Open": inspection.Status == "PLANNED" || inspection.Status == "IN_PROGRESS",
-		"ResultRows": make([]struct{}, inspectionResultFormRows), "Holds": h.may(r, shared.PermQMSHoldView), "Executes": h.may(r, shared.PermQMSInspectionExecute, shared.PermQMSAdmin)}
+		"ResultRows": make([]struct{}, inspectionResultFormRows), "Decided": decided, "Units": further, "Decides": h.may(r, shared.PermQMSGoodsDecide), "Holds": h.may(r, shared.PermQMSHoldView), "Executes": h.may(r, shared.PermQMSInspectionExecute, shared.PermQMSAdmin)}
 	status := http.StatusOK
 	if problem != nil {
 		h.logger.WarnContext(r.Context(), "inspection", slog.Int64("inspection_id", inspection.ID), slog.Any("error", problem))
@@ -151,10 +161,53 @@ func (h *Handler) recordInspectionResults(w http.ResponseWriter, r *http.Request
 	case inspection.Quantity != "" && h.nothingThere(r, inspection):
 		h.redirectWithFlash(w, r, location, "warning", "Pemeriksaan gagal; barangnya tidak ditemukan saat dihitung, dan ditahan begitu ditemukan / Inspection failed; a count did not find its goods, which are on hold as soon as one does")
 	case inspection.Quantity != "":
-		h.redirectWithFlash(w, r, location, "warning", "Pemeriksaan gagal; barangnya ditahan sampai orang lain melepasnya / Inspection failed; its goods are on hold until somebody else lets them go")
+		h.redirectWithFlash(w, r, location, "warning", "Pemeriksaan gagal; barangnya ditahan sampai orang lain memutuskan apa jadinya / Inspection failed; its goods are on hold until somebody else decides what becomes of them")
 	default:
 		h.redirectWithFlash(w, r, location, "warning", "Pemeriksaan gagal: dibuat penahanan mutu dan laporan ketidaksesuaian / Inspection failed: a quality hold and an NCR were raised")
 	}
+}
+
+// unitsOf are the further units of the goods of an inspection that somebody can count in, and the base unit.
+func (h *Handler) unitsOf(ctx context.Context, inspection qms.Inspection) (further []units.Unit, base string, err error) {
+	name := "#" + strconv.FormatInt(inspection.ProductID, 10)
+	found, err := choices.NewService(h.pool).Find(ctx, inspection.CompanyID, []string{name})
+	for _, u := range found[name].Units {
+		if u.Active {
+			further = append(further, u.Unit)
+		}
+	}
+	return further, found[name].Unit, err
+}
+
+// decide carries out what somebody has decided about goods that failed.
+func (h *Handler) decide(ctx context.Context, r *http.Request, id int64) error {
+	in := qms.Decision{By: by(r), InspectionID: id, HoldID: parseInt64(r.PostFormValue("goods")), What: r.PostFormValue("decision"), Quantity: r.PostFormValue("quantity"), Reason: r.PostFormValue("reason"), ReceiptID: parseInt64(r.PostFormValue("receipt")), Seen: r.PostFormValue("waiting")}
+	for _, piece := range r.PostForm["serial"] {
+		in.Serials = append(in.Serials, parseInt64(piece))
+	}
+	if chosen := parseInt64(r.PostFormValue("unit")); chosen > 0 {
+		inspection, err := h.service.GetInspection(ctx, id, in.CompanyID)
+		if err != nil {
+			return err
+		}
+		further, base, err := h.unitsOf(ctx, inspection)
+		if err != nil {
+			return err
+		}
+		at := slices.IndexFunc(further, func(u units.Unit) bool { return u.ID == chosen })
+		if at < 0 {
+			return shared.NewValidationError("", "Produk ini tidak memiliki satuan itu / This product does not have that unit")
+		}
+		quantity, err := shared.ParseAmount(in.Quantity)
+		if err != nil {
+			return err
+		}
+		if quantity, err = further[at].ToBase(quantity, base); err != nil {
+			return err
+		}
+		in.Quantity = fx.Exact(quantity).String()
+	}
+	return h.service.Decide(shared.OnceOnly(r, "decision on goods"), in)
 }
 
 // nothingThere says that a failed inspection has nothing on hold now.

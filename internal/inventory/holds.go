@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -80,6 +81,23 @@ type HeldGoods struct {
 	Everything bool
 	Lot        string
 	Qty        float64
+}
+
+// GoodsBack is goods in a warehouse that go back to the supplier of a receipt.
+type GoodsBack struct {
+	CompanyID, ActorID     int64
+	ReceiptID              int64
+	WarehouseID, ProductID int64
+	Lot                    string
+	Qty                    fx.Decimal
+	Reason                 string
+}
+
+// SentBack is the document of such goods, and the movements that took them out, which the caller records in the audit trail
+// after the commit.
+type SentBack struct {
+	ReturnID  int64
+	Movements []AdjustmentInput
 }
 
 // Arrival is goods that a receipt or a production order has just brought into a warehouse. Quality may ask for an

@@ -80,7 +80,11 @@ type Service struct {
 	now  func() time.Time
 	// closeGuards run before an NCR moves to CLOSED.
 	closeGuards []NCRGuard
-	audit       AuditPort
+	// what it takes to carry out decisions, see CarryOut
+	stock      Stock
+	returns    Returns
+	production Production
+	audit      AuditPort
 }
 
 // SetAuditLogger attaches the audit sink. Without one, writes are not audited.
@@ -1060,7 +1064,8 @@ func (s *Service) ReleaseQualityHold(ctx context.Context, id, companyID, actorID
 
 // MayRelease refuses to end the hold of an inspection before anybody has made it
 // (ErrHoldOfInspection), and to whoever has made it (ErrOwnInspection), also when
-// it names a document and no goods. Any other hold can be released.
+// it names a document and no goods. Goods that have failed are decided about, see
+// Decide (ErrGoodsToDecide). Any other hold can be released.
 func (s *Service) MayRelease(ctx context.Context, holdID, companyID, actorID int64) error {
 	of, err := s.repo.queries.InspectionOfHold(ctx, sqlc.InspectionOfHoldParams{HoldID: holdID, CompanyID: companyID, UserID: actorID})
 	switch {
@@ -1070,6 +1075,8 @@ func (s *Service) MayRelease(ctx context.Context, holdID, companyID, actorID int
 		return err
 	case of.Status == "PLANNED" || of.Status == "IN_PROGRESS":
 		return ErrHoldOfInspection
+	case of.Status == InspectionStatusHold && of.HasGoods:
+		return ErrGoodsToDecide
 	case of.InspectedIt:
 		return ErrOwnInspection
 	}

@@ -389,7 +389,7 @@ func (q *Queries) InspectionHeldBy(ctx context.Context, arg InspectionHeldByPara
 }
 
 const inspectionOfHold = `-- name: InspectionOfHold :one
-SELECT i.id, i.status, (EXISTS (SELECT 1 FROM qms_inspection_results r WHERE r.inspection_id = i.id AND r.company_id = i.company_id AND r.created_by = $1) OR i.status = 'CANCELLED' AND i.updated_by = $1)::boolean AS inspected_it
+SELECT i.id, i.status, (EXISTS (SELECT 1 FROM qms_inspection_results r WHERE r.inspection_id = i.id AND r.company_id = i.company_id AND r.created_by = $1) OR i.status = 'CANCELLED' AND i.updated_by = $1)::boolean AS inspected_it, (i.quantity IS NOT NULL)::boolean AS has_goods
 FROM qms_inspections i WHERE i.hold_id = (SELECT COALESCE(h.part_of, h.id) FROM qms_holds h WHERE h.id = $2::bigint AND h.company_id = $3) AND i.company_id = $3
 `
 
@@ -403,13 +403,19 @@ type InspectionOfHoldRow struct {
 	ID          int64  `json:"id"`
 	Status      string `json:"status"`
 	InspectedIt bool   `json:"inspected_it"`
+	HasGoods    bool   `json:"has_goods"`
 }
 
 // The inspection that a hold is there for, and whether somebody has made it, or withdrawn it when nothing was there.
 func (q *Queries) InspectionOfHold(ctx context.Context, arg InspectionOfHoldParams) (InspectionOfHoldRow, error) {
 	row := q.db.QueryRow(ctx, inspectionOfHold, arg.UserID, arg.HoldID, arg.CompanyID)
 	var i InspectionOfHoldRow
-	err := row.Scan(&i.ID, &i.Status, &i.InspectedIt)
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.InspectedIt,
+		&i.HasGoods,
+	)
 	return i, err
 }
 
@@ -1044,7 +1050,7 @@ func (q *Queries) StepNotReported(ctx context.Context, arg StepNotReportedParams
 }
 
 const stepToInspect = `-- name: StepToInspect :one
-SELECT TRIM_SCALE(GREATEST(o.good_quantity - COALESCE((SELECT SUM(i.quantity) FROM qms_inspections i WHERE i.company_id = o.company_id AND i.operation_id = o.id AND i.status IN ('PASSED', 'CLOSED')), 0), 0))::text AS quantity
+SELECT TRIM_SCALE(GREATEST(o.good_quantity - COALESCE((SELECT SUM(i.quantity - COALESCE((SELECT SUM(d.quantity) FROM qms_goods_decisions d WHERE d.company_id = i.company_id AND d.inspection_id = i.id AND d.report_id IS NOT NULL), 0)) FROM qms_inspections i WHERE i.company_id = o.company_id AND i.operation_id = o.id AND i.status IN ('PASSED', 'CLOSED')), 0), 0))::text AS quantity
 FROM mrp_work_order_operations o WHERE o.id = $1 AND o.company_id = $2
 `
 
@@ -1053,7 +1059,7 @@ type StepToInspectParams struct {
 	CompanyID int64 `json:"company_id"`
 }
 
-// The good pieces of a step that no inspection has let pass.
+// The good pieces of a step that no inspection has let pass, nor a decision after one that failed.
 func (q *Queries) StepToInspect(ctx context.Context, arg StepToInspectParams) (string, error) {
 	row := q.db.QueryRow(ctx, stepToInspect, arg.ID, arg.CompanyID)
 	var quantity string

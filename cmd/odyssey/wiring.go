@@ -37,5 +37,6 @@ func wireQualityHolds(profile app.ReleaseProfile, inventoryService *inventory.Se
 	mrpHandler.SetHoldChecker(qmsService)
 	procurementService.SetInspections(qmsService)
 	mrpHandler.SetInspections(qmsService)
+	qmsService.CarryOut(inventoryService, procurementService, mrpHandler.Executor())
 	return true
 }

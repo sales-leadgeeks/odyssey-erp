@@ -98,7 +98,9 @@
                 {{ if and (eq .Status "ACTIVE") .InspectionID (pathAllowed "GET /qms/inspections/{id}") }}
                 <a href="/qms/inspections/{{ .InspectionID }}" class="btn btn--sm btn-light border shadow-sm rounded-pill px-3">Lihat pemeriksaan / See the inspection</a>
                 {{ end }}
-                {{ if and (eq .Status "ACTIVE") $manages (not .Waits) }}
+                {{ if and (eq .Status "ACTIVE") .Decides }}
+                <div class="small text-muted mt-1">Gagal diperiksa: diputuskan di halaman pemeriksaannya oleh yang punya hak qms.goods.decide / Failed its inspection: decided on the page of the inspection by whoever has the right qms.goods.decide</div>
+                {{ else if and (eq .Status "ACTIVE") $manages (not .Waits) }}
                 <form action="/qms/holds/{{ .ID }}/release" method="POST" class="d-inline">
                   <input type="hidden" name="csrf_token" value="{{ $csrf }}">
                   <button type="submit" class="btn btn--sm btn-light border shadow-sm text-danger rounded-pill px-3">

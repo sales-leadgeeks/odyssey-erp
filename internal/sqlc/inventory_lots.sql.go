@@ -760,6 +760,22 @@ func (q *Queries) MoveLineToLot(ctx context.Context, arg MoveLineToLotParams) er
 	return err
 }
 
+const movementByCode = `-- name: MovementByCode :one
+SELECT t.id FROM inventory_tx t JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id WHERE t.code = $1 AND b.company_id = $2
+`
+
+type MovementByCodeParams struct {
+	Code      string `json:"code"`
+	CompanyID int64  `json:"company_id"`
+}
+
+func (q *Queries) MovementByCode(ctx context.Context, arg MovementByCodeParams) (int64, error) {
+	row := q.db.QueryRow(ctx, movementByCode, arg.Code, arg.CompanyID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const movementCameBack = `-- name: MovementCameBack :one
 SELECT EXISTS (SELECT 1 FROM inventory_tx b JOIN inventory_tx t ON t.id = b.returns_tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches h ON h.id = w.branch_id
     WHERE t.id = $1 AND h.company_id = $2)::boolean

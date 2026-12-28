@@ -136,8 +136,8 @@ inspections; the other profiles have no page for them.
 
 An inspection with a plan shows its criteria. The inspector writes what they found, several values with semicolons between them
 if several pieces were measured, and the limits say whether it conforms. All results conform: it has passed, and the goods come
-off their hold. One does not: the goods stay on hold until somebody else lets them go, see
-[Quality hold enforcement](#quality-hold-enforcement), and nothing else is made of it by itself. Whoever has `qms.ncr.create` can
+off their hold. One does not: the goods stay on hold until somebody else decides what becomes of them, see
+[Decisions about failed goods](#decisions-about-failed-goods), and nothing else is made of it by itself. Whoever has `qms.ncr.create` can
 write a nonconformity report.
 
 A failure holds what is still there of the goods in that warehouse and is not on hold for something else. If everything has been
@@ -169,6 +169,32 @@ one transaction:
 
 Posting results again is refused; the inspection detail page shows the
 recorded results.
+
+## Decisions about failed goods
+
+Whoever has `qms.goods.decide`, and has not inspected the goods, decides on the page of the inspection, about all of them or a
+part. Only administrators have this right after an upgrade: give it to somebody before, because until then nobody else lets
+goods go that failed. Each decision takes just its quantity off the hold and carries itself out at once, or, if something is in
+the way, such as a closed month, does nothing at all. The rest stays on hold.
+
+| Decision | What happens |
+| --- | --- |
+| Use as it is | The goods are free. |
+| Scrap | They leave the stock from their lot, with the journal of a stock adjustment, dated today. At a step of production they are taken from its good pieces and counted as scrap. |
+| Send back to the supplier | A goods return against the receipt that is chosen, made and confirmed. Its page asks for the debit note, also when the supplier has sent the bill already. Offered are receipts in the same warehouse that brought these goods and can still be returned; for the inspection of a receipt, that one only. |
+| Make again | At a step only: its good pieces are fewer, the step is open once more, and what is reported then is inspected again. Not once the step after it has begun or goods were received. Goods in a warehouse cannot be made again here. |
+
+The quantity is in the base unit; a [further unit](units.md) of the product can be chosen beside it. Serial numbers of pieces that
+leave can be named, and never more than leave; without them the page of lots does it later, as for any movement. An order goes on
+when all pieces of the step are decided. With the last decision the inspection is closed. A decision neither needs a nonconformity
+report nor changes one.
+
+Goods that a count did not find are written off by the count. If nobody expects them any more, the same person says so on that
+page, with a reason: the hold stops waiting for them, and nothing is posted a second time. Otherwise they are on hold again as soon
+as a count finds them.
+
+If two people decide about the same goods at once, the second is told that they have changed. `qms_goods_decisions` keeps who
+decided what, when and why, and the page shows it.
 
 ## Quality objectives
 
@@ -218,16 +244,15 @@ received: release its hold once the goods are in quarantine.
 A stock take is never refused, because a count records what is there; it takes
 goods on hold last. When it finds fewer than are on hold for inspections, those holds are on what is left, of the oldest inspections
 first, and remember what is missing, up to all of it. As soon as a stock take or an adjustment finds more of the product, in any
-warehouse of the company, as many are on hold again, until somebody else than whoever inspected lets them go; `/qms/holds` shows
+warehouse of the company, as many are on hold again, until somebody else than whoever inspected decides about them; `/qms/holds` shows
 what is missing. When goods change lots, because a lot was counted or the lots of a movement were named, the hold of an inspection
 follows them. A hold on a whole lot or on a receipt does not: look at the holds before counting a lot. Goods that arrive are not
 asked.
 
 Whoever has `qms.hold.manage` places holds at `/qms/holds`, by the number of a
 receipt or work order, or by product, lot and warehouse; the page of lots leads
-there. Goods that wait for an inspection cannot be released there, nor by production: record its results first. Goods that failed are let
-go there as a whole, by somebody else than whoever inspected them, administrators included; that closes the inspection, and
-after it they can be used, written off or sent back like any others. A release matching no `ACTIVE` hold of the session company answers `404`.
+there. Goods that wait for an inspection cannot be released there, nor by production: record its results first. Goods that failed are not
+let go there either, but [decided about](#decisions-about-failed-goods); the page says so and leads to the inspection. A release matching no `ACTIVE` hold of the session company answers `404`.
 
 Every hold's scope is checked against its company when it is raised: a
 `PRODUCT` hold's product is its reference (a different product is
@@ -245,7 +270,7 @@ morning what is due or late: see [Notifications](notifications.md). Whoever may 
 
 - The user who detected or created an NCR cannot approve its disposition.
 - The owner of a CAPA cannot verify it.
-- Whoever recorded that an inspection failed does not release its hold, also when it names a receipt or a work order and no goods,
+- Whoever recorded that an inspection failed neither decides about its goods nor releases its hold, also when it names a receipt or a work order and no goods,
   and also when they are an administrator.
 
 A company with a single QMS user therefore cannot disposition its own NCRs
@@ -263,8 +288,7 @@ list the NCRs and CAPAs that no other user of the company can move on.
 - Severity rules for inspection NCRs are not implemented (the failure of an inspection
   that names no goods raises a `MAJOR` NCR).
 - Goods of an inspection stay in their warehouse until they are let go, also if there is a quarantine.
-- There is no decision about failed goods in parts, or one that writes them off or sends them back by itself: let them go at
-  `/qms/holds` and use the stock adjustment or the return to the supplier. Purchasing does not read the status of a supplier in
-  quality. Both are in the backlog.
+- Goods in a warehouse cannot be made again: a production order that takes them as its material is in the backlog.
+- Purchasing does not read the status of a supplier in quality.
 - Calibration management beyond raising a CMMS calibration work order from
   an audit finding, and automated regulatory reporting, are not supported.

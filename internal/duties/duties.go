@@ -155,7 +155,14 @@ var Soon = []Duty{
 		Kind: notifications.TypeQualityHold, Route: "GET /qms/holds", List: "/qms/holds", Title: "Barang ditahan / Something was put on hold",
 		Opens: []string{"qms.hold.view"}, Manages: []string{"qms.hold.manage"},
 		Query: `WITH records AS (SELECT h.company_id,NULL::bigint AS owner,` + heldBy + ` AS by,'hold:'||h.id AS key,` + heldGoods + ` AS what,` + heldReason + ` AS why,'/qms/holds?company='||h.company_id AS url,h.created_at AS since
-			FROM qms_holds h` + heldFrom + inspectedGoods + `WHERE h.status='ACTIVE' AND of.status IS DISTINCT FROM 'PLANNED' AND of.status IS DISTINCT FROM 'IN_PROGRESS'` + soonAll,
+			FROM qms_holds h` + heldFrom + inspectedGoods + `WHERE h.status='ACTIVE' AND of.status IS DISTINCT FROM 'PLANNED' AND of.status IS DISTINCT FROM 'IN_PROGRESS' AND of.goods IS NOT TRUE` + soonAll,
+	},
+	{
+		// About goods that failed somebody decides, not only that they may go.
+		Kind: notifications.TypeQualityHold, Route: "GET /qms/inspections/{id}", List: "/qms/inspections", Title: "Barang gagal diperiksa / Goods failed their inspection",
+		Opens: []string{"qms.inspection.view", "qms.admin"}, Manages: []string{"qms.goods.decide"},
+		Query: `WITH records AS (SELECT i.company_id,NULL::bigint AS owner,ARRAY(SELECT DISTINCT r.created_by FROM qms_inspection_results r WHERE r.inspection_id=i.id AND r.company_id=i.company_id) AS by,'decide:'||i.id AS key,i.name::text AS what,` + yourChoice + ` AS why,'/qms/inspections/'||i.id AS url,i.updated_at AS since
+			FROM qms_inspections i WHERE i.status='HOLD' AND i.quantity IS NOT NULL` + soonAll,
 	},
 	{
 		// Whoever makes the goods learns why they cannot go on.
@@ -239,7 +246,7 @@ var Soon = []Duty{
 const (
 	// The inspection whose goods a hold keeps. While it waits, the hold is no news: whoever inspects hears of that. When it has
 	// failed, somebody else than whoever made it lets the goods go. Its reason is ours, in both languages.
-	inspectedGoods = ` LEFT JOIN LATERAL (SELECT x.status,ARRAY(SELECT DISTINCT r.created_by FROM qms_inspection_results r WHERE r.inspection_id=x.id AND r.company_id=x.company_id) AS people
+	inspectedGoods = ` LEFT JOIN LATERAL (SELECT x.status,x.status='HOLD' AND x.quantity IS NOT NULL AS goods,ARRAY(SELECT DISTINCT r.created_by FROM qms_inspection_results r WHERE r.inspection_id=x.id AND r.company_id=x.company_id) AS people
 				FROM qms_inspections x WHERE x.hold_id=COALESCE(h.part_of,h.id) AND x.company_id=h.company_id) of ON TRUE `
 	heldBy     = `CASE WHEN of.status IS NULL THEN ARRAY[h.created_by] ELSE of.people END`
 	heldReason = `CASE WHEN of.status IS NULL THEN REPLACE(h.reason,' / ','/') ELSE h.reason END`
