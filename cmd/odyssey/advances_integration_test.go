@@ -195,8 +195,8 @@ func TestAdvancesOfBothSides(t *testing.T) {
 	for _, s := range bothSides {
 		t.Run(s.name, func(t *testing.T) {
 			list := "/finance/" + s.name + "/advances"
+			second, secondNumber := a.ordered(s) // is there before the first, so that money for nobody's order goes to it
 			first, firstNumber := a.ordered(s)
-			second, secondNumber := a.ordered(s)
 
 			// Without an account of their own there are none. The one that the company has chosen is switched off.
 			module := strings.ToUpper(s.name)
@@ -238,13 +238,13 @@ func TestAdvancesOfBothSides(t *testing.T) {
 				var said []string
 				for _, flow := range books.Flows {
 					if strings.Contains(flow.Label, firstNumber) || strings.Contains(flow.Label, secondNumber) {
-						said = append(said, fmt.Sprint(strings.Fields(flow.Label)[0], " ", flow.Amount))
+						said = append(said, fmt.Sprint(strings.Fields(flow.Label)[0], " ", strings.Trim(fmt.Sprint(flow.Amount), "{-}")))
 					}
 				}
 				return strings.Join(said, ", ")
 			}
-			require.Contains(t, flows(), "400000", "of the first order")
-			require.Contains(t, flows(), "1000000", "the second order as before")
+			require.Contains(t, flows(), firstNumber+" 400000.00", "what is left of the order that it is for")
+			require.Contains(t, flows(), secondNumber+" 1000000.00", "the other one as before")
 
 			// An invoice in draft names it and uses nothing.
 			invoice := a.bills(s, "500000", firstNumber)
@@ -509,8 +509,11 @@ func TestTaxIsWithheldWhenAnAdvanceIsUsed(t *testing.T) {
 	require.Equal(t, "AP_PAYMENT_WITHHOLDING 10000 of 500000, AP_WITHHOLDING_AGAIN 10000 of 500000", withheld())
 	require.Equal(t, "1020000", m.text(`SELECT TRIM_SCALE(open)::text FROM payment_credits WHERE side='ap' AND id=$1`, payment))
 
-	// The worker looks for tax that nobody has recorded, and finds none of an advance.
+	// The worker looks for tax that nobody has recorded, and finds none of an advance: it was withheld when that was used,
+	// and the month in which the money went may be locked by then.
+	m.exec(`UPDATE ap_payments SET paid_at=CURRENT_DATE-400 WHERE id=$1`, payment)
 	require.NoError(t, tax.NewService(tax.NewRepository(m.pool), nil).RecordAPPayment(t.Context(), m.company, payment, m.user))
+	m.exec(`UPDATE ap_payments SET paid_at=CURRENT_DATE WHERE id=$1`, payment)
 	require.Equal(t, 2, strings.Count(withheld(), " of "))
 
 	require.True(t, m.does(fmt.Sprintf("%s/invoices/%d/release", m.where(payment), first), url.Values{"note": {"x"}}))
