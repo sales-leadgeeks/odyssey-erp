@@ -821,7 +821,7 @@ func (q *Queries) OpenStepInspection(ctx context.Context, arg OpenStepInspection
 
 const orderStopped = `-- name: OrderStopped :one
 SELECT h.id, h.reason FROM qms_holds h WHERE h.company_id = $1 AND h.reference_module = 'WORK_ORDER' AND h.reference_id = $2::bigint AND h.status = 'ACTIVE'
-    AND NOT EXISTS (SELECT 1 FROM qms_inspections i WHERE i.hold_id = COALESCE(h.part_of, h.id) AND i.company_id = h.company_id AND i.status IN ('PLANNED', 'IN_PROGRESS')) ORDER BY h.id LIMIT 1
+    AND NOT EXISTS (SELECT 1 FROM qms_inspections i WHERE i.hold_id = h.id AND i.company_id = h.company_id AND i.status IN ('PLANNED', 'IN_PROGRESS')) ORDER BY h.id LIMIT 1
 `
 
 type OrderStoppedParams struct {

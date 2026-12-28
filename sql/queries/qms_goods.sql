@@ -155,7 +155,7 @@ SELECT i.id, COALESCE(i.hold_id, 0)::bigint AS hold_id FROM qms_inspections i WH
 -- name: OrderStopped :one
 -- The hold on an order that is there for more than an inspection of a step that nobody has made yet.
 SELECT h.id, h.reason FROM qms_holds h WHERE h.company_id = @company_id AND h.reference_module = 'WORK_ORDER' AND h.reference_id = @order_id::bigint AND h.status = 'ACTIVE'
-    AND NOT EXISTS (SELECT 1 FROM qms_inspections i WHERE i.hold_id = COALESCE(h.part_of, h.id) AND i.company_id = h.company_id AND i.status IN ('PLANNED', 'IN_PROGRESS')) ORDER BY h.id LIMIT 1;
+    AND NOT EXISTS (SELECT 1 FROM qms_inspections i WHERE i.hold_id = h.id AND i.company_id = h.company_id AND i.status IN ('PLANNED', 'IN_PROGRESS')) ORDER BY h.id LIMIT 1;
 
 -- name: SayWhyHeld :execrows
 -- Of the hold that waited for an inspection, with its parts. Nothing changes if somebody released it.

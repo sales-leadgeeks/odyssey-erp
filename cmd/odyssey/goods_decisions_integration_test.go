@@ -281,6 +281,27 @@ func TestPiecesOfAStepAreMadeAgain(t *testing.T) {
 	decides(third, "SCRAP", "1", did)
 	require.Equal(t, "Rakit COMPLETED 3 1, Cat IN_PROGRESS 1 0", step())
 	require.Equal(t, "ACTIVE", f.text(`SELECT h.status FROM qms_inspections i JOIN qms_holds h ON h.id=i.hold_id WHERE i.id=$1`, third))
+
+	// Finished goods of an order that are counted out of their lot stay on its hold, but nobody decides about them here. As
+	// many good pieces as were received stay on the step.
+	order, path = f.order("4")
+	f.tells(f.operator, path+"/materials/issue", f.issues(path, "8", "0.4", "P1"), "The material was issued")
+	f.reports(order, "Rakit", "5", "4", "0", true)
+	fourth := l.last()
+	f.reports(order, "Cat", "5", "4", "0", true)
+	f.tells(f.operator, path+"/complete", url.Values{"idempotency_key": {key()}, "quantity": {"3"}, "lot_number": {"T4"}}, "Saved")
+	l.judges(fourth, "11", "Inspection failed")
+	_, keeper := f.everything("keeper", f.company)
+	lot := f.id(`SELECT id FROM inventory_lots WHERE product_id=$1 AND lot_number='T4' AND warehouse_id=$2`, f.table, f.store)
+	l.says(keeper, fmt.Sprintf("/inventory/lots/%d/count", lot), url.Values{"qty": {"1"}}, "The count of the lot was saved")
+	part := `SELECT h.status||' '||TRIM_SCALE(h.qty) FROM qms_holds h WHERE h.part_of=(SELECT hold_id FROM qms_inspections WHERE id=$1)`
+	require.Equal(t, "ACTIVE 2", f.text(part, fourth))
+	require.Equal(t, 1, strings.Count(f.page(decider, fmt.Sprintf("/qms/inspections/%d", fourth)), `name="waiting"`))
+	decides(fourth, "SCRAP", "2", "There are not so many good pieces on this step any more")
+	decides(fourth, "REWORK", "1", "The step after it has been worked on")
+	decides(fourth, "SCRAP", "1", did)
+	decides(fourth, "USE_AS_IS", "3", did)
+	require.Equal(t, "RELEASED 2", f.text(part, fourth))
 }
 
 // TestAHoldFollowsGoodsIntoAnotherLot: one on a whole lot or on a receipt keeps as many in the lot that they were counted into,
