@@ -32,7 +32,7 @@ func (l *laboratory) decision(inspection int64, where, what, quantity string) ur
 	part := l.id(`SELECT h.id FROM qms_inspections i JOIN qms_holds h ON i.hold_id IN (h.id,h.part_of) JOIN warehouses w ON w.id=h.warehouse_id LEFT JOIN inventory_lots b ON b.id=h.lot_id WHERE i.id=$1 AND ($2='' OR $2 IN (w.name,b.lot_number)) ORDER BY h.id LIMIT 1`, inspection, where)
 	form.Set("goods", fmt.Sprint(part))
 	form.Set("waiting", l.text(`SELECT TRIM_SCALE(qty)::text FROM qms_holds WHERE id=$1`, part))
-	form.Set("warehouse", l.text(`SELECT warehouse_id::text FROM qms_holds WHERE id=$1`, part))
+	form.Set("warehouse_id", l.text(`SELECT warehouse_id::text FROM qms_holds WHERE id=$1`, part))
 	form.Set("lot", l.text(`SELECT COALESCE((SELECT b.lot_number FROM inventory_lots b WHERE b.id=h.lot_id),'') FROM qms_holds h WHERE h.id=$1`, part))
 	return form
 }
@@ -43,7 +43,7 @@ func (l *laboratory) offered(c *sweepClient, inspection int64) map[string]url.Va
 	for _, part := range strings.Split(l.shows(c, fmt.Sprintf("/qms/inspections/%d", inspection)), "/decide\"")[1:] {
 		part, _, _ = strings.Cut(part, "</form>")
 		form := url.Values{"reason": {"x"}}
-		for _, name := range []string{"goods", "warehouse", "lot", "waiting"} {
+		for _, name := range []string{"goods", "warehouse_id", "lot", "waiting"} {
 			form.Set(name, regexp.MustCompile(`name="` + name + `" value="([^"]*)"`).FindStringSubmatch(part)[1])
 		}
 		for _, choice := range regexp.MustCompile(`<option value="([A-Z_]+)"`).FindAllStringSubmatch(part, -1) {
@@ -445,7 +445,7 @@ func TestDecisionsLockAsEverybodyDoes(t *testing.T) {
 	l.warehouse = home
 	l.counts(product, -4) // found there
 	form := l.decision(inspection, "", "USE_AS_IS", "10")
-	require.Equal(t, fmt.Sprint(shop), form.Get("warehouse"))
+	require.Equal(t, fmt.Sprint(shop), form.Get("warehouse_id"))
 
 	tx, err := l.pool.Begin(t.Context())
 	require.NoError(t, err)

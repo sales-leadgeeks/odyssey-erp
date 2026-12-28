@@ -42,7 +42,7 @@
             <h2 class="card__title" id="{{ $id }}">Putuskan / Decide</h2>
             <p class="mt-2"><strong>{{ formatQuantity .Quantity }} <span data-verbatim>{{ $g.Unit }}</span></strong> <span>menunggu / wait</span>{{ if .Warehouse }} · <span data-verbatim>{{ .Warehouse }}</span>{{ end }}{{ if .Lot }} · <span>Lot</span> <span data-verbatim>{{ .Lot }}</span>{{ end }}</p>
             <form method="post" action="/qms/inspections/{{ $i.ID }}/decide" class="mt-4">
-                <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="once" value="{{ $.Once }}-{{ $id }}" autocomplete="off"><input type="hidden" name="goods" value="{{ .HoldID }}"><input type="hidden" name="warehouse" value="{{ .WarehouseID }}"><input type="hidden" name="lot" value="{{ .Lot }}"><input type="hidden" name="waiting" value="{{ .Quantity }}">
+                <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="once" value="{{ $.Once }}-{{ $id }}" autocomplete="off"><input type="hidden" name="goods" value="{{ .HoldID }}"><input type="hidden" name="warehouse_id" value="{{ .WarehouseID }}"><input type="hidden" name="lot" value="{{ .Lot }}"><input type="hidden" name="waiting" value="{{ .Quantity }}">
                 <div class="form-grid">
                     <label class="form-group"><span class="form-label">Keputusan / Decision</span><select class="form-select" name="decision" required><option value="">—</option>
                         <option value="USE_AS_IS" data-bilingual>Dipakai apa adanya / Use as it is</option>
