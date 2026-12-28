@@ -72,15 +72,17 @@ type OrderFact struct {
 	Price, TaxPct             fx.Decimal
 	Ordered, Received, Billed fx.Decimal
 	LineOrdered, LineBilled   fx.Decimal // of the line itself: others may have another price
-	// Of a line that is written in a further unit: the price for one of it, what the line costs, and what was billed of
-	// that. Quantities above are in the base unit.
-	Unit                                units.Unit
-	UnitPrice, LineValue, LineBilledNet fx.Decimal
+	// Of a line that is written in a further unit: the price for one of it, and what the line costs. Quantities
+	// above are in the base unit.
+	Unit                 units.Unit
+	UnitPrice, LineValue fx.Decimal
 }
 
-// part is what a quantity of the line costs that is billed now, beside what is billed of the line already.
+// part is what a quantity of the line costs that is billed now, beside what is billed of the line already. That counts at
+// the price of the order: where the supplier has charged another one, the difference is no part of the next bill.
 func (f OrderFact) part(quantity fx.Decimal) fx.Decimal {
-	return units.Part(f.LineValue, f.LineOrdered, f.LineBilled, f.LineBilledNet, quantity)
+	billed := f.LineValue.Mul(f.LineBilled).Div(f.LineOrdered).Round(2)
+	return units.Part(f.LineValue, f.LineOrdered, f.LineBilled, billed, quantity)
 }
 
 // priceFor is the price of the order for one of a unit, as an invoice in that unit has it.
@@ -295,7 +297,7 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts, freight m
 				if absolute(billed.Sub(exact)).Cmp(fx.MustDecimal("0.01")) < 0 {
 					net = billed
 				}
-				fact.LineBilled, fact.LineBilledNet = fact.LineBilled.Add(now.quantity), fact.LineBilledNet.Add(net)
+				fact.LineBilled = fact.LineBilled.Add(now.quantity)
 				facts[fact.POLineID] = fact
 			}
 			expected = expected.Add(net).Add(net.Mul(fact.TaxPct).Div(hundred).Round(2))

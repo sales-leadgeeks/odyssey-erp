@@ -5533,7 +5533,6 @@ type PoMatchingFact struct {
 	WrittenDen     pgtype.Int8    `json:"written_den"`
 	WrittenPrice   pgtype.Numeric `json:"written_price"`
 	LineValue      pgtype.Numeric `json:"line_value"`
-	LineBilledNet  pgtype.Numeric `json:"line_billed_net"`
 }
 
 type PortalAnalyticsEvent struct {

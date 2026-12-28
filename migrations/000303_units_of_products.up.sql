@@ -152,7 +152,7 @@ SELECT l.po_id, l.id AS po_line_id, l.product_id, l.price, COALESCE(l.tax_rate, 
        COALESCE(b.qty, 0)::numeric(18,4) AS billed_qty,
        l.qty AS line_ordered_qty,
        COALESCE(b.line_qty, 0)::numeric(18,4) AS line_billed_qty,
-       l.written_unit_id, l.written_unit, l.written_num, l.written_den, l.written_price, w.value AS line_value, COALESCE(b.line_net, 0)::numeric(18,2) AS line_billed_net
+       l.written_unit_id, l.written_unit, l.written_num, l.written_den, l.written_price, w.value AS line_value
 FROM po_lines l
 JOIN pos o ON o.id = l.po_id
 LEFT JOIN LATERAL (
@@ -162,14 +162,14 @@ LEFT JOIN LATERAL (
     WHERE g.po_id = l.po_id AND g.status = 'POSTED' AND gl.product_id = l.product_id
 ) r ON TRUE
 LEFT JOIN LATERAL (
-    SELECT SUM(x.qty) AS qty, SUM(x.qty) FILTER (WHERE x.po_line_id = l.id) AS line_qty, SUM(x.net) FILTER (WHERE x.po_line_id = l.id) AS line_net
+    SELECT SUM(x.qty) AS qty, SUM(x.qty) FILTER (WHERE x.po_line_id = l.id) AS line_qty
     FROM (SELECT v.id FROM ap_invoices v WHERE v.po_id = l.po_id AND v.status IN ('POSTED', 'PAID')
           UNION ALL
           SELECT v.id FROM grns g JOIN ap_invoices v ON v.grn_id = g.id WHERE g.po_id = l.po_id AND v.po_id IS NULL AND v.status IN ('POSTED', 'PAID')) i
     CROSS JOIN LATERAL (
-        SELECT al.po_line_id, al.quantity AS qty, al.subtotal AS net FROM ap_invoice_lines al WHERE al.ap_invoice_id = i.id AND al.product_id = l.product_id
+        SELECT al.po_line_id, al.quantity AS qty FROM ap_invoice_lines al WHERE al.ap_invoice_id = i.id AND al.product_id = l.product_id
         UNION ALL
-        SELECT al.po_line_id, -nl.quantity, -nl.subtotal FROM ap_debit_notes n JOIN ap_debit_note_lines nl ON nl.ap_debit_note_id = n.id LEFT JOIN ap_invoice_lines al ON al.id = nl.ap_invoice_line_id
+        SELECT al.po_line_id, -nl.quantity FROM ap_debit_notes n JOIN ap_debit_note_lines nl ON nl.ap_debit_note_id = n.id LEFT JOIN ap_invoice_lines al ON al.id = nl.ap_invoice_line_id
         WHERE n.ap_invoice_id = i.id AND n.status = 'POSTED' AND nl.product_id = l.product_id
     ) x
 ) b ON TRUE

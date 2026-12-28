@@ -256,8 +256,8 @@ func orderFacts(ctx context.Context, q *sqlc.Queries, poID int64) (map[int64]Ord
 	facts := make(map[int64]OrderFact, len(rows))
 	for _, row := range rows {
 		fact := OrderFact{POLineID: row.PoLineID, ProductID: row.ProductID, Product: row.Product, Service: row.IsService, Unit: units.Unit{ID: row.UnitID, Name: row.Unit, Num: row.Num, Den: row.Den}}
-		texts := []string{row.Price, row.TaxPct, row.Ordered, row.Received, row.Billed, row.LineOrdered, row.LineBilled, row.UnitPrice, row.LineValue, row.LineBilledNet}
-		for i, value := range []*fx.Decimal{&fact.Price, &fact.TaxPct, &fact.Ordered, &fact.Received, &fact.Billed, &fact.LineOrdered, &fact.LineBilled, &fact.UnitPrice, &fact.LineValue, &fact.LineBilledNet} {
+		texts := []string{row.Price, row.TaxPct, row.Ordered, row.Received, row.Billed, row.LineOrdered, row.LineBilled, row.UnitPrice, row.LineValue}
+		for i, value := range []*fx.Decimal{&fact.Price, &fact.TaxPct, &fact.Ordered, &fact.Received, &fact.Billed, &fact.LineOrdered, &fact.LineBilled, &fact.UnitPrice, &fact.LineValue} {
 			if *value, err = fx.ParseDecimal(texts[i]); err != nil {
 				return nil, fmt.Errorf("ap: line %d of order %d: %w", row.PoLineID, poID, err)
 			}

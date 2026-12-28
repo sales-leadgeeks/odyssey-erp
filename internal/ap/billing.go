@@ -106,7 +106,7 @@ func bill(line procurement.POLine, receiptLine *int64, facts map[int64]OrderFact
 		if of, ok := fact.Unit.FromBase(billed.Quantity); ok {
 			billed.Written = units.Written{Unit: fact.Unit, Quantity: of, Price: fact.UnitPrice.Float64()}
 		}
-		fact.LineBilled, fact.LineBilledNet = fact.LineBilled.Add(quantity), fact.LineBilledNet.Add(net)
+		fact.LineBilled = fact.LineBilled.Add(quantity)
 		facts[line.ID] = fact
 	}
 	return billed

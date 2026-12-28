@@ -99,7 +99,8 @@ type Asked struct {
 // that of the company. No currency is converted.
 //
 // For a further unit each list is looked at for its price first. Without one it is the price that the list, or the product,
-// has for so many pieces, times the factor and rounded: that is what stands on the document.
+// has for so many pieces, times the factor and rounded: that is what stands on the document. If it rounds to nothing there is
+// no price: that of the product would be another than the list says.
 func Find(ctx context.Context, db sqlc.DBTX, t Terms, asked []Asked) ([]Held, error) {
 	n := len(asked)
 	products, unitIDs, nums, dens, quantities, pieces := make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]float64, n), make([]float64, n)
@@ -120,11 +121,11 @@ func Find(ctx context.Context, db sqlc.DBTX, t Terms, asked []Asked) ([]Held, er
 			SELECT DISTINCT ON (l.place) l.source,l.place,l.name,p.id FROM lists l JOIN price_list_periods p ON p.price_list_id=l.id AND p.company_id=$1
 			WHERE p.released_at IS NOT NULL AND p.valid_from<=$4 AND (p.valid_to IS NULL OR p.valid_to>=$4) ORDER BY l.place,p.valid_from DESC,p.released_at DESC,p.id DESC
 		)
-		SELECT COALESCE(x.price,b.price,0)::float8,CASE WHEN x.price IS NOT NULL THEN x.source WHEN b.price IS NOT NULL THEN 'PRODUCT' ELSE '' END,x.id,COALESCE(x.name,'')
+		SELECT COALESCE(x.price,b.price,0)::float8,CASE WHEN x.price IS NOT NULL THEN x.source WHEN b.price IS NOT NULL THEN 'PRODUCT' ELSE '' END,CASE WHEN x.price IS NOT NULL THEN x.id END,COALESCE(x.name,'')
 		FROM UNNEST($5::bigint[],$6::float8[],$7::float8[],$8::bigint[],$9::numeric[],$10::numeric[]) WITH ORDINALITY a(product,quantity,pieces,unit,num,den,n)
 		LEFT JOIN LATERAL (SELECT CASE WHEN l.product_unit_id IS NULL THEN NULLIF(ROUND(l.price*a.num/a.den,2),0) ELSE l.price END AS price,v.source,v.id,v.name FROM valid v JOIN price_list_lines l ON l.period_id=v.id AND l.company_id=$1
 			WHERE l.product_id=a.product AND (l.product_unit_id IS NULL AND l.min_quantity<=a.pieces::numeric OR l.product_unit_id=a.unit AND l.min_quantity<=a.quantity::numeric) ORDER BY v.place,l.product_unit_id IS NULL,l.min_quantity DESC LIMIT 1) x ON TRUE
-		LEFT JOIN LATERAL (SELECT NULLIF(ROUND(p.price*a.num/a.den,2),0) AS price FROM products p JOIN companies c ON c.id=$1 WHERE p.id=a.product AND p.price>0 AND c.base_currency=UPPER($3) AND (p.company_id=$1 OR p.company_id IS NULL)) b ON TRUE
+		LEFT JOIN LATERAL (SELECT NULLIF(ROUND(p.price*a.num/a.den,2),0) AS price FROM products p JOIN companies c ON c.id=$1 WHERE p.id=a.product AND p.price>0 AND c.base_currency=UPPER($3) AND (p.company_id=$1 OR p.company_id IS NULL)) b ON x.id IS NULL
 		ORDER BY a.n`, t.CompanyID, t.CustomerID, t.Currency, t.Day.Format(time.DateOnly), products, quantities, pieces, unitIDs, nums, dens)
 	if err != nil {
 		return nil, err

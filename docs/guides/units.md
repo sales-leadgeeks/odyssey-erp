@@ -82,4 +82,8 @@ sale. There is no refund without a ticket.
 - Three-way matching compares quantities in the base unit and prices for the unit of the bill. A bill can be written in
   another unit than its order; choose it beside the quantity. A line that nobody changes keeps its amount. That of a
   part can have either of the two cents that quantity times price lies between.
+- What is billed of an order counts at its price for the next bill, whatever the supplier has charged: a difference that
+  somebody accepted stays on its own bill.
+- Drafts of bills that are written before the others are posted do not know of each other. Each can be up to a cent beside
+  its part, and together they can be that much beside the order. `/finance/ap/received` shows what is left as a difference.
 - A debit note credits its part of what the bill charged.

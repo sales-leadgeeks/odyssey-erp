@@ -33,6 +33,14 @@ func (f *httpSuite) further(c *sweepClient, product int64, name, factor, barcode
 	return unit
 }
 
+// takesBack gives the ledger what goods need that go back to a supplier.
+func (m *matchingSuite) takesBack() {
+	gain := m.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','EXPENSE') RETURNING id`, "GAIN"+m.suffix[8:])
+	for key, account := range map[string]int64{"loss": gain, "gain": gain, "inventory": m.ledger["INVENTORY"]} {
+		m.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES('INVENTORY',$1,$2) ON CONFLICT (module, key, company_id) DO UPDATE SET account_id=$2`, "inventory.adjustment."+key, account)
+	}
+}
+
 // TestBoughtByTheCarton: one product from the request to the debit note, in cartons and in pieces. What was written is what
 // people read and pay; stock has pieces, and the ledger every cent.
 func TestBoughtByTheCarton(t *testing.T) { withUnits(t, boughtByTheCarton) }
@@ -40,10 +48,7 @@ func TestBoughtByTheCarton(t *testing.T) { withUnits(t, boughtByTheCarton) }
 func boughtByTheCarton(t *testing.T, profile string) {
 	m := newMatchingSuiteFor(t, profile)
 	c := m.clerk
-	gain := m.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','EXPENSE') RETURNING id`, "GAIN"+m.suffix[8:])
-	for key, account := range map[string]int64{"loss": gain, "gain": gain, "inventory": m.ledger["INVENTORY"]} {
-		m.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES('INVENTORY',$1,$2) ON CONFLICT (module, key, company_id) DO UPDATE SET account_id=$2`, "inventory.adjustment."+key, account)
-	}
+	m.takesBack()
 	product := m.product(m.company, "TEA")
 	base := m.text(`SELECT u.code FROM units u JOIN products p ON p.unit_id=u.id WHERE p.id=$1`, product)
 	label := m.text(`SELECT sku FROM products WHERE id=$1`, product)
@@ -189,10 +194,7 @@ func TestACartonArrivesByThePiece(t *testing.T) { withUnits(t, aCartonArrivesByT
 func aCartonArrivesByThePiece(t *testing.T, profile string) {
 	m := newMatchingSuiteFor(t, profile)
 	c, product := m.clerk, m.product(m.company, "TEA")
-	loss := m.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','EXPENSE') RETURNING id`, "LOSS"+m.suffix[8:])
-	for key, account := range map[string]int64{"loss": loss, "gain": loss, "inventory": m.ledger["INVENTORY"]} {
-		m.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES('INVENTORY',$1,$2) ON CONFLICT (module, key, company_id) DO UPDATE SET account_id=$2`, "inventory.adjustment."+key, account)
-	}
+	m.takesBack()
 	label := m.text(`SELECT sku FROM products WHERE id=$1`, product)
 	carton := m.further(c, product, "CTN", "12", "")
 	vat := m.id(`INSERT INTO taxes(code,name,rate) VALUES($1,'PPN',11) RETURNING id`, "V"+m.suffix)
@@ -257,6 +259,70 @@ func aCartonArrivesByThePiece(t *testing.T, profile string) {
 	c.tell(fmt.Sprintf("/finance/ap/matching/%d", invoice), url.Values{"document_number": {fmt.Sprintf("S%d%s", invoice, m.suffix)}, "due_date": {"2027-01-31"}, "line_id": {line}, "unit:" + line: {carton}, "quantity:" + line: {"2"}, "unit_price:" + line: {"102"}, "tax_pct:" + line: {"11"}})
 	require.Equal(t, "MATCHED", m.text(`SELECT status FROM ap_matching_runs WHERE ap_invoice_id=$1 ORDER BY id DESC LIMIT 1`, invoice))
 	require.Equal(t, "2.0000 "+carton+" 204.00 22.44 226.44", m.text(`SELECT CONCAT_WS(' ',l.written_qty,l.written_unit,i.subtotal::numeric(18,2),i.tax_amount::numeric(18,2),i.total::numeric(18,2)) FROM ap_invoices i JOIN ap_invoice_lines l ON l.ap_invoice_id=i.id WHERE i.id=$1`, invoice))
+}
+
+// TestAnotherPriceStaysOnItsBill: ten cartons at 100.00 arrive as 5, 3 and 2. The first bill has another price, within what
+// the policy tolerates. The others are at the price of the order, and what goes back is credited as it was billed.
+func TestAnotherPriceStaysOnItsBill(t *testing.T) { withUnits(t, anotherPriceStaysOnItsBill) }
+
+func anotherPriceStaysOnItsBill(t *testing.T, profile string) {
+	for charged, net := range map[string]string{"110": "550.00", "90": "450.00"} {
+		t.Run(charged, func(t *testing.T) {
+			m := newMatchingSuiteFor(t, profile)
+			m.takesBack()
+			m.policy("20", "")
+			c, product := m.clerk, m.product(m.company, "TEA")
+			label, carton := m.text(`SELECT sku FROM products WHERE id=$1`, product), m.further(c, product, "CTN", "12", "")
+			line := url.Values{"product": {label}, "qty": {"10"}, "unit": {carton}, "price": {"100"}, "unit_cost": {""}, "supplier_id": {fmt.Sprint(m.supplier)}, "currency": {"IDR"},
+				"warehouse_id": {fmt.Sprint(m.warehouse)}, "expected_warehouse_id": {fmt.Sprint(m.warehouse)}, "received_at": {time.Now().Format(time.DateOnly)}}
+			code, page := c.tell("/procurement/pos", line)
+			require.Equal(t, http.StatusSeeOther, code, page)
+			po := m.id(`SELECT MAX(id) FROM pos WHERE company_id=$1`, m.company)
+			m.exec(`UPDATE pos SET status='APPROVED', approved_at=NOW() WHERE id=$1`, po)
+			line.Set("po_id", fmt.Sprint(po))
+			var receipts []int64
+			for _, quantity := range []string{"5", "3", "2"} {
+				line.Set("qty", quantity)
+				code, page = c.tell("/procurement/grns", line)
+				require.Equal(t, http.StatusSeeOther, code, page)
+				receipts = append(receipts, m.id(`SELECT MAX(id) FROM grns WHERE company_id=$1`, m.company))
+				c.tell(fmt.Sprintf("/procurement/grns/%d/post", receipts[len(receipts)-1]), nil)
+			}
+			worth := func(invoice int64) string {
+				return m.text(`SELECT CONCAT_WS(' ',i.status,l.written_qty,l.written_price,l.subtotal::numeric(18,2),(SELECT r.status FROM ap_matching_runs r WHERE r.ap_invoice_id=i.id ORDER BY r.id DESC LIMIT 1)) FROM ap_invoices i JOIN ap_invoice_lines l ON l.ap_invoice_id=i.id WHERE i.id=$1`, invoice)
+			}
+
+			first := m.draft("grn", receipts[0])
+			id := m.text(`SELECT id::text FROM ap_invoice_lines WHERE ap_invoice_id=$1`, first)
+			c.tell(fmt.Sprintf("/finance/ap/matching/%d", first), url.Values{"document_number": {"S" + m.suffix}, "due_date": {"2027-01-31"}, "line_id": {id}, "quantity:" + id: {"5"}, "unit_price:" + id: {charged}, "tax_pct:" + id: {"0"}})
+			m.post(m.boss, first)
+			require.Equal(t, fmt.Sprintf("POSTED 5.0000 %s.0000 %s WITHIN_TOLERANCE", charged, net), worth(first))
+
+			// What goes back of a bill is credited at its price, and the next bill is about the order all the same.
+			back := func(receipt int64) string {
+				from := m.text(`SELECT id::text FROM grn_lines WHERE grn_id=$1`, receipt)
+				c.tell(fmt.Sprintf("/procurement/grns/%d/return", receipt), url.Values{"quantity_" + from: {"1"}, "unit_" + from: {carton}, "reason": {"wet"}})
+				id := m.id(`SELECT MAX(id) FROM goods_return_grns WHERE company_id=$1`, m.company)
+				c.tell(fmt.Sprintf("/procurement/returns/%d/confirm", id), nil)
+				_, page := c.tell(fmt.Sprintf("/finance/ap/debit-notes/from-return/%d", id), url.Values{"reason": {"wet"}})
+				note := m.id(`SELECT COALESCE(MAX(id),0) FROM ap_debit_notes WHERE goods_return_grn_id=$1`, id)
+				require.NotZero(t, note, page)
+				m.postNote(note)
+				return m.text(`SELECT status||' '||total::numeric(18,2) FROM ap_debit_notes WHERE id=$1`, note)
+			}
+			bill := func(receipt int64) string {
+				invoice := m.draft("grn", receipt)
+				id := m.text(`SELECT id::text FROM ap_invoice_lines WHERE ap_invoice_id=$1`, invoice)
+				c.tell(fmt.Sprintf("/finance/ap/matching/%d", invoice), url.Values{"document_number": {fmt.Sprintf("S%d%s", invoice, m.suffix)}, "due_date": {"2027-01-31"}, "line_id": {id}, "quantity:" + id: {m.text(`SELECT TRIM_SCALE(written_qty)::text FROM ap_invoice_lines WHERE id=$1`, id)}, "unit_price:" + id: {"100"}, "tax_pct:" + id: {"0"}})
+				m.post(m.boss, invoice)
+				return worth(invoice)
+			}
+			require.Equal(t, "POSTED 3.0000 100.0000 300.00 MATCHED", bill(receipts[1]))
+			require.Equal(t, "POSTED 100.00", back(receipts[1]))
+			require.Equal(t, "POSTED "+charged+".00", back(receipts[0]))
+			require.Equal(t, "POSTED 2.0000 100.0000 200.00 MATCHED", bill(receipts[2]))
+		})
+	}
 }
 
 // TestAskedForByTheCarton: suppliers answer with a price for a carton, the order has it, and the contract is about pieces. In
@@ -656,12 +722,18 @@ func theTillSellsCartons(t *testing.T, profile string) {
 	for _, price := range [][3]string{{"", "0", "90"}, {"", "6", "85"}, {name, "0", "240"}} {
 		p.tell(draft+"/prices", url.Values{"product": {sku}, "unit": {price[0]}, "min_quantity": {price[1]}, "price": {price[2]}}, "The price was saved")
 	}
+	p.tell(draft+"/prices", url.Values{"product": {f.text(`SELECT sku FROM products WHERE id=$1`, f.b)}, "min_quantity": {"0"}, "price": {"4"}}, "The price was saved")
 	p.tell(draft+"/prices", url.Values{"product": {sku}, "unit": {"BARREL"}, "min_quantity": {"0"}, "price": {"1"}}, "not BARREL")
 	require.Contains(t, p.manager.send(t, draft+"/file", "p.csv", "SKU,Unit,From quantity,Price\n"+sku+",BARREL,0,1\n", nil).Body.String(), "is not sold by BARREL")
 	p.manager.send(t, draft+"/file", "p.csv", "SKU,Unit,From quantity,Price\n"+sku+","+strings.ToLower(name)+",2,230\n", nil)
 	require.Contains(t, p.manager.do(http.MethodGet, draft, nil, nil).Body.String(), name)
 	p.tell(draft+"/release", nil, "The prices are released")
 	p.tell(list+"/edit", url.Values{"name": {"Umum"}, "is_default": {"1"}}, "was saved")
+	// The list has 4.00, of which a thousandth is no cent. The product is dearer, but that is not what the list says.
+	f.exec(`UPDATE products SET price=400 WHERE id=$1`, f.b)
+	require.Empty(t, catalog(f.b))
+	f.refused(f.cashier, http.StatusBadRequest, "Give the unit a price in a price list", "/tickets", fmt.Sprintf(`{"session_id":%d,"lines":[{"product_id":%d,"quantity":1},{"product_id":%d,"unit":%q,"quantity":5000}]}`, early, f.a, f.b, tiny))
+
 	// The price is for a carton of three, so the carton stays one of three.
 	unitAt := fmt.Sprintf("/masterdata/products/%d/units/%d", f.a, f.id(`SELECT x.id FROM product_units x JOIN units u ON u.id=x.unit_id WHERE x.product_id=$1 AND u.code=$2`, f.a, name))
 	_, page := clerk.tell(unitAt, url.Values{"factor": {"30"}, "buys": {"1"}, "sells": {"1"}, "active": {"1"}, "barcode": {"8993"}})

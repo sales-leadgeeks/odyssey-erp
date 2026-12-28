@@ -173,7 +173,7 @@ func TestLeftToBill(t *testing.T) {
 func TestAPartOfACartonMayBeACentOff(t *testing.T) {
 	fact := orderFact(200, 7, "0.015", "0", "12", "12", "1")
 	fact.Unit = units.Unit{ID: 1, Name: "CTN", Num: 12, Den: 1}
-	fact.UnitPrice, fact.LineValue, fact.LineBilledNet = fx.MustDecimal("0.18"), fx.MustDecimal("0.18"), fx.MustDecimal("0.02")
+	fact.UnitPrice, fact.LineValue = fx.MustDecimal("0.18"), fx.MustDecimal("0.18")
 	order := int64(200)
 	for amount, want := range map[float64]string{0: MatchException, 0.01: MatchExact, 0.02: MatchExact, 0.03: MatchException} {
 		line := APInvoiceLine{ID: 1, POLineID: &order, ProductID: 7, Quantity: 1, UnitPrice: 0.015, Subtotal: amount}

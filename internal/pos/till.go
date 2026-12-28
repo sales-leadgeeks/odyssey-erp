@@ -319,7 +319,7 @@ func (t *Till) Sell(ctx context.Context, c Cashier, in Ticket) (Ticket, error) {
 				return err
 			case rate == nil:
 				return ErrNoTax
-			case !written[i].Base() && priceCents <= 0: // nobody has decided to give it away
+			case !written[i].Base() && held[i].Source == "": // nobody has decided to give it away
 				return ErrNoUnitPrice
 			case line.UnitPriceCents != 0 && line.UnitPriceCents != priceCents:
 				return ErrPriceChanged
