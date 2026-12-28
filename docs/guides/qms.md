@@ -261,6 +261,19 @@ must belong to one of the company's branches, and a lot needs a product and
 must be a lot of that product (and of the hold's warehouse, when one is
 set) in one of the company's warehouses.
 
+## Status of suppliers
+
+`/qms/supplier-quality` (`qms.supplier_quality.manage`) says what quality thinks of a supplier, and purchasing keeps to the newest
+record (`full` only, and unless the company has switched off quality). A new record replaces the one before, which stays as history.
+
+| Status | Purchasing |
+| --- | --- |
+| No record, `APPROVED` | is free |
+| `CONDITIONAL`, or approved until a day that is over | sees a warning with the notes on the page of the order |
+| `REJECTED`, `ON_HOLD` | is refused, with the notes as the reason, when an order is written under a contract, submitted or approved, and when a request for quotation is awarded |
+
+Both that stop orders need notes. Orders that were approved before go on, and what they bring can be received.
+
 ## Notices
 
 Assigned nonconformities, corrective actions and inspections, what waits for a decision or a verification, new holds, and every
@@ -289,6 +302,5 @@ list the NCRs and CAPAs that no other user of the company can move on.
   that names no goods raises a `MAJOR` NCR).
 - Goods of an inspection stay in their warehouse until they are let go, also if there is a quarantine.
 - Goods in a warehouse cannot be made again: a production order that takes them as its material is in the backlog.
-- Purchasing does not read the status of a supplier in quality.
 - Calibration management beyond raising a CMMS calibration work order from
   an audit finding, and automated regulatory reporting, are not supported.

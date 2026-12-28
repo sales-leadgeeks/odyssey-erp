@@ -29,6 +29,7 @@
         </div>
     </header>
     <div class="page-content">
+        {{ with .Data.Mind }}<div class="alert alert--warning mb-6" role="status">{{ . }}</div>{{ end }}
         {{ if $contracts.Differences }}
         <section class="card p-4 mb-6" aria-labelledby="differences-title">
             <h2 class="card__title" id="differences-title">Berbeda dari kontrak / Differs from a contract</h2>

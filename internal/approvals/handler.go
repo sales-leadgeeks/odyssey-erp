@@ -126,7 +126,7 @@ func (h *Handler) decisionErrorMessage(err error) string {
 	if h.logger != nil {
 		h.logger.Warn("approval decision refused", slog.Any("error", err))
 	}
-	return shared.UserSafeMessage(err)
+	return shared.UserMessage(err)
 }
 
 const genericFinalizeReason = "an unexpected error occurred"

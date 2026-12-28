@@ -121,6 +121,9 @@ INSERT INTO procurement_settings (company_id, contract_rule, weight_delivery, we
 ON CONFLICT (company_id) DO UPDATE SET contract_rule = EXCLUDED.contract_rule, weight_delivery = EXCLUDED.weight_delivery, weight_quality = EXCLUDED.weight_quality, weight_price = EXCLUDED.weight_price, weight_answers = EXCLUDED.weight_answers, weight_judgement = EXCLUDED.weight_judgement,
     updated_by = EXCLUDED.updated_by, updated_at = NOW();
 
+-- name: SupplierOfOrder :one
+SELECT supplier_id FROM pos WHERE id = @id AND company_id = @company_id::bigint;
+
 -- name: OrderToCompare :many
 -- The lines of an order, with how many of each product all of them order.
 SELECT l.id, l.product_id, p.sku, p.name, COALESCE(l.written_price, l.price)::text AS price, COALESCE(l.written_unit_id, 0)::bigint AS unit_id, COALESCE(l.written_unit, '')::text AS unit, COALESCE(l.written_num, 1)::bigint AS num, COALESCE(l.written_den, 1)::bigint AS den, (SUM(l.qty) OVER (PARTITION BY l.product_id))::text AS quantity, o.supplier_id, o.currency, o.status, o.written_by

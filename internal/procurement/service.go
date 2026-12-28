@@ -73,6 +73,7 @@ type Service struct {
 	rates          RateResolver
 	contracts      Contracts
 	inspections    Inspections
+	standing       Standing
 	onReceipt      func(ctx context.Context, companyID, receiptID, userID int64)
 }
 
@@ -268,8 +269,11 @@ func (s *Service) SubmitPurchaseOrder(ctx context.Context, companyID, poID, acto
 		// Now nobody can change it. The value was that of the order as it was read before.
 		if order, now, err := tx.ReadPO(ctx, companyID, poID); err != nil {
 			return err
-		} else if order.Currency != po.Currency || !slices.Equal(now, lines) {
+		} else if order.Currency != po.Currency || order.SupplierID != po.SupplierID || !slices.Equal(now, lines) {
 			return ErrInvalidState
+		}
+		if err := s.MayOrderFrom(ctx, tx.PGXTx(), companyID, po.SupplierID); err != nil {
+			return err
 		}
 		if err := keepsToContracts(ctx, tx.PGXTx()); err != nil {
 			return err
@@ -315,6 +319,9 @@ func (s *Service) ApprovePurchaseOrder(ctx context.Context, companyID, poID, act
 	}
 	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		if err := tx.MovePOStatus(ctx, po, POStatusApproved); err != nil {
+			return err
+		}
+		if err := s.MayOrderFrom(ctx, tx.PGXTx(), po.CompanyID, po.SupplierID); err != nil {
 			return err
 		}
 		if err := tx.SetPOApproval(ctx, po.CompanyID, poID, actorID, now); err != nil {

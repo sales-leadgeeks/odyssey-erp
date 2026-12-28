@@ -110,7 +110,7 @@ Issuing a spare part that is linked to a product and a warehouse, and taking it 
 - Under `RELEASE_PROFILE=full` an `ACTIVE` `WORK_ORDER` hold blocks MRP completion (`POST /mrp/work-orders/{id}/complete`) and operation reports (`POST /mrp/work-orders/{id}/operations/{operationID}/report`); no QMS permission is involved in the check.
 
 ### QMS → Procurement
-- No integration. Supplier quality records stay in QMS and do not publish a rating to Procurement.
+- Under `RELEASE_PROFILE=full` the newest supplier quality record decides whether a supplier can be ordered from: `REJECTED` and `ON_HOLD` refuse submitting and approving orders, orders under a contract, and awards. No QMS permission is involved in the check. Ratings are not published to Procurement.
 
 ### QMS → Documents
 - All quality records link evidence via Document Management

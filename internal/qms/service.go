@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -645,6 +646,13 @@ func (r CreateSupplierQualityRequest) Validate() error {
 	}
 	if math.IsNaN(r.QualityRating) || r.QualityRating < 0 || r.QualityRating > 100 {
 		return invalidf("Quality rating must be a number between 0 and 100.")
+	}
+	if utf8.RuneCountInString(r.Notes) > 1000 {
+		return refuse("Catatannya terlalu panjang / The notes are too long")
+	}
+	// Purchasing is refused with these words.
+	if stops := r.Status == SupplierStatusRejected || r.Status == SupplierStatusOnHold; stops && strings.TrimSpace(r.Notes) == "" {
+		return refuse("Tulis alasannya di catatan: pembelian akan melihatnya / Write the reason into the notes: purchasing will see it")
 	}
 	return nil
 }

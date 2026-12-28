@@ -269,13 +269,10 @@ SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
 FROM supplier_quality
 WHERE id = $1 AND company_id = $2;
 
--- name: GetSupplierQualityBySupplier :one
-SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
-       approved_date, expiry_date, last_audit_date, next_audit_date, notes, created_by, created_at, updated_at
-FROM supplier_quality
-WHERE company_id = $1 AND supplier_id = $2
-ORDER BY created_at DESC
-LIMIT 1;
+-- name: SupplierStanding :one
+-- The newest record about a supplier counts; the others are what it was before. None if the company does not use quality.
+SELECT q.status, COALESCE(q.notes, '')::text AS reason, COALESCE(q.expiry_date < @today::date, FALSE)::boolean AS over, COALESCE(TO_CHAR(q.expiry_date, 'YYYY-MM-DD'), '')::text AS until
+FROM supplier_quality q WHERE q.company_id = @company_id AND q.supplier_id = @supplier_id AND company_uses(@company_id, 'qms') ORDER BY q.created_at DESC, q.id DESC LIMIT 1;
 
 -- name: ListSupplierQuality :many
 SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
@@ -283,7 +280,7 @@ SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
 FROM supplier_quality
 WHERE company_id = sqlc.arg(company_id)
   AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
-ORDER BY supplier_id
+ORDER BY supplier_id, created_at DESC, id DESC
 LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- name: UpdateSupplierQuality :execrows

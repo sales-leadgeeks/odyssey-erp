@@ -465,6 +465,9 @@ func (h *Handler) showOrder(w http.ResponseWriter, r *http.Request) {
 	contracts, actor := h.aboutContracts(r.Context(), currentCompany(r), doc.ID), currentUser(r)
 	data := map[string]any{"Order": doc, "Contracts": contracts, "Accepts": h.may(r, "procurement.variance.approve"), "Mine": slices.Contains(contracts.Wrote, actor),
 		"SeesContracts": h.may(r, shared.PermProcurementContractView), "SeesRequests": h.may(r, shared.PermProcurementRFQView), "Edits": h.may(r, "procurement.edit"), "Bills": h.may(r, "finance.ap.create"), "Arrives": len(still) > 0 && !doc.Service && h.may(r, h.receives())}
+	if doc.Status == POStatusDraft || doc.Status == POStatusApproval {
+		data["Mind"] = h.mind(r.Context(), currentCompany(r), doc.SupplierID)
+	}
 	if h.advances != nil && (doc.Status == "APPROVED" || doc.Status == "CLOSED") {
 		data["Advances"] = h.advances(r, doc.ID, doc.SupplierID, doc.Status == "APPROVED")
 	}

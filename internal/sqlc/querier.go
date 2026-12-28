@@ -665,7 +665,6 @@ type Querier interface {
 	// =============================================================================
 	GetSupplier(ctx context.Context, arg GetSupplierParams) (Supplier, error)
 	GetSupplierQuality(ctx context.Context, arg GetSupplierQualityParams) (SupplierQuality, error)
-	GetSupplierQualityBySupplier(ctx context.Context, arg GetSupplierQualityBySupplierParams) (SupplierQuality, error)
 	GetTaskTemplate(ctx context.Context, arg GetTaskTemplateParams) (TaskTemplate, error)
 	// =============================================================================
 	// TAXES (id, code, name, rate) - no timestamps in schema
@@ -1686,6 +1685,9 @@ type Querier interface {
 	//   ANSWERS: requests for quotation that ended in the month and were sent to the supplier, or that it has answered; good
 	//   when it answered, be it with a no. Who had no address, or whose email never left, was not asked.
 	SupplierFacts(ctx context.Context, arg SupplierFactsParams) ([]SupplierFactsRow, error)
+	SupplierOfOrder(ctx context.Context, arg SupplierOfOrderParams) (int64, error)
+	// The newest record about a supplier counts; the others are what it was before. None if the company does not use quality.
+	SupplierStanding(ctx context.Context, arg SupplierStandingParams) (SupplierStandingRow, error)
 	// =============================================================================
 	// SUPPLIER VISIBILITY
 	// =============================================================================
