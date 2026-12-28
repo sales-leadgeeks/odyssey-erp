@@ -22,8 +22,8 @@ WITH events AS (
     SELECT i.currency::text, n.posted_at::date, 2, n.id, n.number, i.id, -n.total
     FROM ar_credit_notes n JOIN ar_invoices i ON i.id = n.ar_invoice_id WHERE n.customer_id = $1 AND i.company_id = $2 AND n.status = 'POSTED'
     UNION ALL
-    SELECT COALESCE(p.currency, i.currency)::text, p.paid_at::date, CASE WHEN p.refunds_id IS NOT NULL THEN 6 WHEN p.reverses_id IS NULL THEN 3 ELSE 4 END, p.id, p.number, i.id, -p.amount
-    FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id WHERE i.customer_id = $1 AND i.company_id = $2
+    SELECT COALESCE(p.currency, i.currency)::text, p.paid_at::date, CASE WHEN p.refunds_id IS NOT NULL THEN 6 WHEN p.reverses_id IS NOT NULL THEN 4 WHEN p.advance_account_id IS NOT NULL THEN 7 ELSE 3 END, p.id, p.number, COALESCE(i.id, 0), -p.amount
+    FROM ar_payments p LEFT JOIN ar_invoices i ON i.id = p.ar_invoice_id WHERE COALESCE(p.customer_id, i.customer_id) = $1 AND p.company_id = $2
 ), balanced AS (
     SELECT e.currency, e.day, e.kind, e.id, e.number, e.invoice_id, e.amount, SUM(e.amount) OVER (PARTITION BY e.currency ORDER BY e.day, e.kind, e.id) AS balance FROM events e WHERE e.day <= $3::date
 )
@@ -79,6 +79,44 @@ func (q *Queries) ARStatement(ctx context.Context, arg ARStatementParams) ([]ARS
 			&i.Balance,
 			&i.ID,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const aRStatementAdvances = `-- name: ARStatementAdvances :many
+SELECT u.currency::text AS currency, SUM(u.amount)::float8 AS amount FROM unused_money($1::date) u
+WHERE u.side = 'ar' AND u.company_id = $2::bigint AND u.party_id = $3::bigint AND u.advance_account_id IS NOT NULL
+GROUP BY u.currency HAVING SUM(u.amount) <> 0 ORDER BY 1
+`
+
+type ARStatementAdvancesParams struct {
+	ToDate     pgtype.Date `json:"to_date"`
+	CompanyID  int64       `json:"company_id"`
+	CustomerID int64       `json:"customer_id"`
+}
+
+type ARStatementAdvancesRow struct {
+	Currency string  `json:"currency"`
+	Amount   float64 `json:"amount"`
+}
+
+// What of the balance at the end of a day are advances that no invoice has used yet, by currency.
+func (q *Queries) ARStatementAdvances(ctx context.Context, arg ARStatementAdvancesParams) ([]ARStatementAdvancesRow, error) {
+	rows, err := q.db.Query(ctx, aRStatementAdvances, arg.ToDate, arg.CompanyID, arg.CustomerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ARStatementAdvancesRow
+	for rows.Next() {
+		var i ARStatementAdvancesRow
+		if err := rows.Scan(&i.Currency, &i.Amount); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

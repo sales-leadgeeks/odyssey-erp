@@ -214,7 +214,8 @@ const movements = `SELECT 'BANK_MOVEMENT','bank-movement:'||b.id||':'||t.id,t.de
 		WHERE b.company_id=$1 AND b.is_active AND t.status<>'MATCHED' AND t.date>$2::date AND t.date<$3::date`
 
 // receivables are open invoices, and orders that have no invoice yet, less the unused money of the customer. Orders whose
-// money should have come do not count, so they are the last to get any of that.
+// money should have come do not count, so they are the last to get any of that. An advance for an order is that of the order
+// first.
 const receivables = `WITH credit AS (SELECT party_id,currency,SUM(open) AS open FROM payment_credits WHERE side='ar' AND company_id=$1 AND open>0 GROUP BY 1,2),
 	asked AS (SELECT 'OPEN_AR' AS kind,'ar-invoice:'||i.id AS ref,i.number||' · '||c.name AS label,i.currency,i.customer_id,i.due_at::date AS due,i.id,
 			i.total-COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_invoice_id=i.id),0)-COALESCE((SELECT SUM(a.amount) FROM ar_credit_note_allocations a WHERE a.ar_invoice_id=i.id),0) AS open
@@ -222,7 +223,8 @@ const receivables = `WITH credit AS (SELECT party_id,currency,SUM(open) AS open 
 		UNION ALL SELECT 'SALES_ORDER','sales-order:'||o.id,o.doc_number||' · '||c.name,o.currency,o.customer_id,COALESCE(o.expected_delivery_date,o.order_date)+c.payment_terms_days,o.id,
 			o.total_amount-COALESCE((SELECT SUM(i.total) FROM ar_invoices i WHERE i.so_id=o.id AND i.status IN ('POSTED','PAID')),0)
 			FROM sales_orders o JOIN customers c ON c.id=o.customer_id WHERE o.company_id=$1 AND o.status IN ('CONFIRMED','PROCESSING','COMPLETED')),
-	owed AS (SELECT a.*,GREATEST(0,LEAST(a.open,SUM(a.open) OVER (PARTITION BY a.customer_id,a.currency ORDER BY a.kind,a.kind='SALES_ORDER' AND a.due<$2::date,a.due,a.id)-COALESCE(k.open,0))) AS left FROM asked a LEFT JOIN credit k ON k.party_id=a.customer_id AND k.currency=a.currency WHERE a.open>0),
+	tied AS (SELECT a.*,LEAST(a.open,COALESCE(t.open,0)) AS tied FROM asked a LEFT JOIN (SELECT order_id,currency,SUM(open) AS open FROM payment_credits WHERE side='ar' AND company_id=$1 AND open>0 AND order_id IS NOT NULL GROUP BY 1,2) t ON a.kind='SALES_ORDER' AND t.order_id=a.id AND t.currency=a.currency WHERE a.open>0),
+	owed AS (SELECT a.*,GREATEST(0,LEAST(a.open-a.tied,SUM(a.open-a.tied) OVER (PARTITION BY a.customer_id,a.currency ORDER BY a.kind,a.kind='SALES_ORDER' AND a.due<$2::date,a.due,a.id)-COALESCE(k.open,0)+SUM(a.tied) OVER (PARTITION BY a.customer_id,a.currency))) AS left FROM tied a LEFT JOIN credit k ON k.party_id=a.customer_id AND k.currency=a.currency),
 	known AS (SELECT o.*,o.due<$2::date AND o.due<$2::date-(SELECT s.forecast_overdue_days FROM finance_automation_settings s WHERE s.company_id=$1) AS too_late FROM owed o)
 	SELECT kind,ref,label,currency,"left"::text,GREATEST(due,$2::date),CASE WHEN due<$2::date THEN due END,CASE WHEN kind='SALES_ORDER' OR due<$2::date THEN 'PROBABLE' ELSE 'COMMITTED' END,
 		CASE WHEN kind='SALES_ORDER' AND due<$2::date THEN 'ORDER_LATE' WHEN too_late THEN 'TOO_LATE' WHEN "left"<open THEN 'CREDIT' ELSE '' END,1,NOT too_late AND NOT (kind='SALES_ORDER' AND due<$2::date)
@@ -232,9 +234,9 @@ const receivables = `WITH credit AS (SELECT party_id,currency,SUM(open) AS open 
 // dueDay is day d.day of the month after that of d.since; one that the month does not have is its last.
 const dueDay = `LEAST(DATE_TRUNC('month',d.since)+INTERVAL '1 month'+(d.day-1)*INTERVAL '1 day',DATE_TRUNC('month',d.since)+INTERVAL '2 months'-INTERVAL '1 day')::date`
 
-// ordered is what is not invoiced of a purchase order p, with its tax. An invoice names the order, a receipt of it, or
+// NotInvoiced is what is not invoiced of a purchase order p, with its tax. An invoice names the order, a receipt of it, or
 // lines of either; whichever of them says more is right.
-const ordered = `(SELECT ROUND(GREATEST(l.net-GREATEST(
+const NotInvoiced = `(SELECT ROUND(GREATEST(l.net-GREATEST(
 		COALESCE((SELECT SUM(i.subtotal) FROM ap_invoices i WHERE i.status IN ('POSTED','PAID') AND i.id IN (SELECT x.id FROM ap_invoices x WHERE x.po_id=p.id UNION SELECT x.id FROM ap_invoices x JOIN grns g ON g.id=x.grn_id WHERE g.po_id=p.id)),0),
 		COALESCE((SELECT SUM(a.subtotal) FROM ap_invoice_lines a JOIN ap_invoices i ON i.id=a.ap_invoice_id WHERE i.status IN ('POSTED','PAID') AND a.id IN
 			(SELECT x.id FROM ap_invoice_lines x JOIN po_lines o ON o.id=x.po_line_id WHERE o.po_id=p.id UNION SELECT x.id FROM ap_invoice_lines x JOIN grn_lines r ON r.id=x.grn_line_id JOIN grns g ON g.id=r.grn_id WHERE g.po_id=p.id)),0)),0)*l.gross/NULLIF(l.net,0),2)
@@ -249,7 +251,7 @@ const toPay = `SELECT r.id,r.batch_id,r.ap_invoice_id,r.amount-COALESCE(d.amount
 			AND NOT EXISTS (SELECT 1 FROM treasury_payment_batch_items i JOIN ap_payments p ON p.company_id=$1 AND p.number='PAY-BATCH-'||i.batch_id||'-'||i.supplier_id WHERE i.id=r.id)`
 
 // payables are open invoices of suppliers and approved orders that are not invoiced, less the unused money at the
-// supplier. An invoice in draft counts unless something is left of its order, which counts in its place. What is withheld
+// supplier, of which an advance for an order is that of the order first. An invoice in draft counts unless something is left of its order, which counts in its place. What is withheld
 // goes to the tax office a month later; what is in a batch that goes out is with the batch.
 const payables = `WITH credit AS (SELECT party_id,currency,SUM(open) AS open FROM payment_credits WHERE side='ap' AND company_id=$1 AND open>0 GROUP BY 1,2),
 	reserved AS (SELECT t.ap_invoice_id AS id,SUM(t.amount) AS amount FROM (` + toPay + `) t GROUP BY 1),
@@ -258,10 +260,11 @@ const payables = `WITH credit AS (SELECT party_id,currency,SUM(open) AS open FRO
 			i.total-COALESCE((SELECT SUM(a.amount) FROM ap_payment_allocations a WHERE a.ap_invoice_id=i.id),0)-COALESCE((SELECT SUM(a.amount) FROM ap_debit_note_allocations a WHERE a.ap_invoice_id=i.id),0)-COALESCE(h.amount,0)-COALESCE(r.amount,0) AS open
 		FROM ap_invoices i LEFT JOIN held h ON h.id=i.id LEFT JOIN reserved r ON r.id=i.id
 		WHERE i.company_id=$1 AND (i.status='POSTED' OR i.status='DRAFT' AND i.duplicate_status<>'DUPLICATE_REJECTED'
-			AND NOT EXISTS (SELECT 1 FROM pos p WHERE p.status='APPROVED' AND (p.id=i.po_id OR p.id=(SELECT g.po_id FROM grns g WHERE g.id=i.grn_id)) AND ` + ordered + `>0))),
+			AND NOT EXISTS (SELECT 1 FROM pos p WHERE p.status='APPROVED' AND (p.id=i.po_id OR p.id=(SELECT g.po_id FROM grns g WHERE g.id=i.grn_id)) AND ` + NotInvoiced + `>0))),
 	asked AS (SELECT 'POSTED_AP' AS kind,'ap-invoice:'||i.id AS ref,i.number||' · '||s.name AS label,i.currency,i.supplier_id,i.due,i.id,i.open,i.status='DRAFT' AS draft,CASE i.status WHEN 'POSTED' THEN 1 ELSE 2 END AS turn FROM bill i JOIN suppliers s ON s.id=i.supplier_id WHERE NOT i.old
-		UNION ALL SELECT 'APPROVED_PO','purchase-order:'||p.id,p.number||' · '||s.name,p.currency,p.supplier_id,COALESCE(p.expected_date,p.approved_at::date,p.created_at::date),p.id,` + ordered + `,FALSE,3 FROM pos p JOIN suppliers s ON s.id=p.supplier_id WHERE p.company_id=$1 AND p.status='APPROVED'),
-	known AS (SELECT a.*,GREATEST(0,LEAST(a.open,SUM(a.open) OVER (PARTITION BY a.supplier_id,a.currency ORDER BY a.turn,a.due,a.id)-COALESCE(k.open,0))) AS left FROM asked a LEFT JOIN credit k ON k.party_id=a.supplier_id AND k.currency=a.currency WHERE a.open>0)
+		UNION ALL SELECT 'APPROVED_PO','purchase-order:'||p.id,p.number||' · '||s.name,p.currency,p.supplier_id,COALESCE(p.expected_date,p.approved_at::date,p.created_at::date),p.id,` + NotInvoiced + `,FALSE,3 FROM pos p JOIN suppliers s ON s.id=p.supplier_id WHERE p.company_id=$1 AND p.status='APPROVED'),
+	tied AS (SELECT a.*,LEAST(a.open,COALESCE(t.open,0)) AS tied FROM asked a LEFT JOIN (SELECT order_id,currency,SUM(open) AS open FROM payment_credits WHERE side='ap' AND company_id=$1 AND open>0 AND order_id IS NOT NULL GROUP BY 1,2) t ON a.turn=3 AND t.order_id=a.id AND t.currency=a.currency WHERE a.open>0),
+	known AS (SELECT a.*,GREATEST(0,LEAST(a.open-a.tied,SUM(a.open-a.tied) OVER (PARTITION BY a.supplier_id,a.currency ORDER BY a.turn,a.due,a.id)-COALESCE(k.open,0)+SUM(a.tied) OVER (PARTITION BY a.supplier_id,a.currency))) AS left FROM tied a LEFT JOIN credit k ON k.party_id=a.supplier_id AND k.currency=a.currency)
 	SELECT kind,ref,label,currency,(-"left")::text,GREATEST(due,$2::date),CASE WHEN due<$2::date THEN due END,CASE turn WHEN 1 THEN 'COMMITTED' ELSE 'PROBABLE' END,
 		CASE WHEN draft THEN 'DRAFT' WHEN turn=3 AND due<$2::date-(SELECT s.forecast_overdue_days FROM finance_automation_settings s WHERE s.company_id=$1) THEN 'PURCHASE_LATE' WHEN "left"<open THEN 'CREDIT' ELSE '' END,1,TRUE
 	FROM known WHERE "left">0 AND due<$3::date

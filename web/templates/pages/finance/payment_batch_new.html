@@ -28,7 +28,7 @@
                 <tbody>{{ range .Data.Invoices }}<tr>
                     <td><input class="check__input" type="checkbox" name="invoice_id" value="{{ .ID }}" aria-label="{{ .Number }}"{{ if not .Accounts }} disabled{{ end }}></td>
                     <td><a href="/finance/ap/invoices/{{ .ID }}">{{ .Number }}</a></td>
-                    <td data-verbatim>{{ .Supplier }}</td>
+                    <td><span data-verbatim>{{ .Supplier }}</span>{{ if ne .Advances "0" }}<br><a class="badge badge--warning" href="/finance/ap/invoices/{{ .ID }}#advances-title"><span>Uang muka belum dipakai / Advances not used</span> {{ formatCurrency $.Data.Currency .Advances }}</a>{{ end }}</td>
                     <td><span>{{ .DueAt.Time.Format "02 Jan 2006" }}</span>{{ if .Late }} <span class="badge badge--error">Lewat / Overdue</span>{{ end }}</td>
                     <td>{{ if .Accounts }}<select class="form-select" name="account_{{ .ID }}" aria-label="Rekening untuk {{ .Number }} / Account for {{ .Number }}">{{ range .Accounts }}<option value="{{ .ID }}" data-verbatim>{{ .BankName }} {{ .AccountNumber }}</option>{{ end }}</select>{{ else }}<a href="/finance/treasury/accounts?search={{ .Supplier }}">Belum ada rekening yang disetujui / No approved account yet</a>{{ end }}</td>
                     <td class="text-right">{{ if .Accounts }}<input class="form-input" name="amount_{{ .ID }}" inputmode="decimal" size="14" value="{{ .Open }}" aria-label="Jumlah untuk {{ .Number }} / Amount for {{ .Number }}">{{ else }}{{ formatCurrency $currency .Open }}{{ end }}</td>

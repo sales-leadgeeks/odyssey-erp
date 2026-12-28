@@ -2,6 +2,7 @@ package sales
 
 import (
 	"log/slog"
+	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
@@ -83,6 +84,11 @@ func NewHandler(
 		h.customers.SetForms(forms)
 	}
 	return h
+}
+
+// ShowAdvances puts the advances for an order on its page.
+func (h *Handler) ShowAdvances(of func(r *http.Request, id, party int64, fresh bool) any) {
+	h.orders.ShowAdvances(of)
 }
 
 func (h *Handler) MountRoutes(r chi.Router) {

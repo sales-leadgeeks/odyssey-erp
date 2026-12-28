@@ -43,8 +43,8 @@ const came = `WITH base AS (SELECT base_currency AS currency FROM companies WHER
 	tax AS (SELECT account_id FROM tax_account_mappings WHERE company_id=$1 UNION SELECT account_id FROM tax_ledger_entries WHERE company_id=$1 UNION SELECT account_id FROM payroll_account_mappings WHERE company_id=$1 AND mapping_type IN ('PPH21_PAYABLE','BPJS_PAYABLE')),
 	cash AS (SELECT account_id FROM account_mappings WHERE (module,key) IN (('AR','ar.payment.cash'),('AP','ap.payment.cash')) AND (company_id=$1 OR company_id IS NULL)),
 	moved AS (
-		SELECT 'customers' AS kind,COALESCE(p.currency::text,(SELECT currency FROM base)) AS currency,p.amount FROM ar_payments p WHERE p.company_id=$1 AND p.paid_at::date BETWEEN $3::date AND $2::date
-		UNION ALL SELECT 'suppliers',COALESCE(p.currency::text,(SELECT currency FROM base)),-p.amount FROM ap_payments p WHERE p.company_id=$1 AND p.paid_at BETWEEN $3::date AND $2::date
+		SELECT 'customers' AS kind,COALESCE(p.currency::text,(SELECT currency FROM base)) AS currency,p.amount FROM ar_payments p WHERE p.company_id=$1 AND p.opening_id IS NULL AND p.paid_at::date BETWEEN $3::date AND $2::date
+		UNION ALL SELECT 'suppliers',COALESCE(p.currency::text,(SELECT currency FROM base)),-p.amount FROM ap_payments p WHERE p.company_id=$1 AND p.opening_id IS NULL AND p.paid_at BETWEEN $3::date AND $2::date
 		UNION ALL SELECT 'payroll',b.currency,-x.amount FROM payroll_payments x JOIN payroll_runs r ON r.id=x.run_id JOIN bank_accounts b ON b.id=x.bank_account_id WHERE r.company_id=$1 AND x.undone_at IS NULL AND x.paid_on BETWEEN $3::date AND $2::date
 		UNION ALL SELECT 'claims',b.currency,-x.amount FROM expense_payments x JOIN bank_accounts b ON b.id=x.bank_account_id WHERE x.company_id=$1 AND x.undone_at IS NULL AND x.paid_on BETWEEN $3::date AND $2::date
 		UNION ALL SELECT 'till',b.currency,x.received FROM pos_settlements x JOIN bank_accounts b ON b.id=x.bank_account_id WHERE x.company_id=$1 AND x.undone_at IS NULL AND x.day BETWEEN $3::date AND $2::date

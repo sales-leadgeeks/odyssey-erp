@@ -34,7 +34,7 @@ type CreditTerms struct {
 	Active   bool
 	Limit    fx.Decimal // zero is no limit
 	Currency string     // of the company, in which the limit and Invoiced are
-	Invoiced fx.Decimal // open invoices less money that settles none yet
+	Invoiced fx.Decimal // open invoices less money that settles none yet, of which advances are a part
 	Ordered  map[string]fx.Decimal
 }
 
@@ -249,7 +249,7 @@ func (r *repository) CreditTerms(ctx context.Context, companyID, customerID, exc
 		if err != nil {
 			return terms, fmt.Errorf("open invoices of the customer: %w", err)
 		}
-		if terms.Invoiced, err = fx.FromLegacyFloat(open.Total(), 2); err != nil {
+		if terms.Invoiced, err = fx.FromLegacyFloat(open.Total()-open.Advances, 2); err != nil {
 			return terms, err
 		}
 		invoicesRead = true

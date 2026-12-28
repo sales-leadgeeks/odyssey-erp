@@ -170,6 +170,7 @@ var again = []string{
 	`INSERT INTO opening_accounts(opening_id,company_id,account_id,debit,credit) SELECT $2,o.company_id,o.account_id,o.debit,o.credit FROM opening_accounts o WHERE o.company_id=$1 AND o.opening_id=$3 ORDER BY o.id`,
 	`INSERT INTO opening_banks(opening_id,company_id,bank_account_id,amount) SELECT $2,o.company_id,o.bank_account_id,o.amount FROM opening_banks o WHERE o.company_id=$1 AND o.opening_id=$3 ORDER BY o.id`,
 	`INSERT INTO opening_invoices(opening_id,company_id,side,customer_id,supplier_id,number,issued_on,due_on,currency,rate,amount,base_amount) SELECT $2,o.company_id,o.side,o.customer_id,o.supplier_id,o.number,o.issued_on,o.due_on,o.currency,o.rate,o.amount,o.base_amount FROM opening_invoices o WHERE o.company_id=$1 AND o.opening_id=$3 ORDER BY o.id`,
+	`INSERT INTO opening_advances(opening_id,company_id,side,customer_id,supplier_id,number,paid_on,currency,rate,amount,base_amount) SELECT $2,o.company_id,o.side,o.customer_id,o.supplier_id,o.number,o.paid_on,o.currency,o.rate,o.amount,o.base_amount FROM opening_advances o WHERE o.company_id=$1 AND o.opening_id=$3 ORDER BY o.id`,
 	`INSERT INTO opening_stock(opening_id,company_id,warehouse_id,product_id,lot,expiry,serials,quantity,value) SELECT $2,o.company_id,o.warehouse_id,o.product_id,o.lot,o.expiry,o.serials,o.quantity,o.value FROM opening_stock o WHERE o.company_id=$1 AND o.opening_id=$3 ORDER BY o.id`,
 	`INSERT INTO opening_assets(opening_id,company_id,category_id,number,name,acquired_on,in_service_on,cost,residual,life_months,depreciated) SELECT $2,o.company_id,o.category_id,o.number,o.name,o.acquired_on,o.in_service_on,o.cost,o.residual,o.life_months,o.depreciated FROM opening_assets o WHERE o.company_id=$1 AND o.opening_id=$3 ORDER BY o.id`,
 	`INSERT INTO opening_leave(opening_id,company_id,employee_id,leave_type_id,year,entitled,used) SELECT $2,o.company_id,o.employee_id,o.leave_type_id,o.year,o.entitled,o.used FROM opening_leave o WHERE o.company_id=$1 AND o.opening_id=$3 ORDER BY o.id`,
@@ -386,14 +387,14 @@ type Look struct {
 }
 
 // accountsOf are the accounts that the parts go to, 0 where none is chosen.
-type accountsOf struct{ clearing, receivable, payable, stock int64 }
+type accountsOf struct{ clearing, receivable, payable, stock, fromCustomers, toSuppliers int64 }
 
 func accountsFor(ctx context.Context, db querier, company int64) (a accountsOf, err error) {
 	repo := mappings.NewRepository(db)
 	for _, one := range []struct {
 		module, key string
 		into        *int64
-	}{{"OPENING", "opening.clearing", &a.clearing}, {"AR", "ar.invoice.ar", &a.receivable}, {"AP", "ap.invoice.ap", &a.payable}, {"INVENTORY", "inventory.adjustment.inventory", &a.stock}} {
+	}{{"OPENING", "opening.clearing", &a.clearing}, {"AR", "ar.invoice.ar", &a.receivable}, {"AP", "ap.invoice.ap", &a.payable}, {"AR", "ar.advance", &a.fromCustomers}, {"AP", "ap.advance", &a.toSuppliers}, {"INVENTORY", "inventory.adjustment.inventory", &a.stock}} {
 		found, err := repo.Get(ctx, company, one.module, one.key)
 		if errors.Is(err, acctshared.ErrMappingNotFound) {
 			continue
@@ -407,15 +408,17 @@ func accountsFor(ctx context.Context, db querier, company int64) (a accountsOf, 
 }
 
 // details are the amounts of the parts by account, debits less credits: $1 company, $2 opening, $3 receivables,
-// $4 payables, $5 stock. Accounts of asset categories are among those that have to agree also if there is no asset.
+// $4 payables, $5 stock, $6 advances of customers, $7 those to suppliers. Accounts of asset categories are among those that have to agree also if there is no asset.
 const details = `detail AS (
 		SELECT 'receivables' AS part,$3::bigint AS account_id,o.base_amount AS amount FROM opening_invoices o WHERE o.company_id=$1::bigint AND o.opening_id=$2::bigint AND o.side='ar'
 		UNION ALL SELECT 'payables',$4::bigint,-o.base_amount FROM opening_invoices o WHERE o.company_id=$1::bigint AND o.opening_id=$2::bigint AND o.side='ap'
+		UNION ALL SELECT 'customer_advances',$6::bigint,-o.base_amount FROM opening_advances o WHERE o.company_id=$1::bigint AND o.opening_id=$2::bigint AND o.side='ar'
+		UNION ALL SELECT 'supplier_advances',$7::bigint,o.base_amount FROM opening_advances o WHERE o.company_id=$1::bigint AND o.opening_id=$2::bigint AND o.side='ap'
 		UNION ALL SELECT 'stock',$5::bigint,o.value FROM opening_stock o WHERE o.company_id=$1::bigint AND o.opening_id=$2::bigint
 		UNION ALL SELECT 'assets',c.asset_account_id,o.cost FROM opening_assets o JOIN fixed_asset_categories c ON c.id=o.category_id AND c.company_id=o.company_id WHERE o.company_id=$1::bigint AND o.opening_id=$2::bigint
 		UNION ALL SELECT 'assets',c.accumulated_depreciation_account_id,-o.depreciated FROM opening_assets o JOIN fixed_asset_categories c ON c.id=o.category_id AND c.company_id=o.company_id WHERE o.company_id=$1::bigint AND o.opening_id=$2::bigint
 	), controls AS (
-		SELECT v.id FROM (VALUES ($3::bigint),($4::bigint),($5::bigint)) v(id) WHERE v.id<>0
+		SELECT v.id FROM (VALUES ($3::bigint),($4::bigint),($5::bigint),($6::bigint),($7::bigint)) v(id) WHERE v.id<>0
 		UNION SELECT c.asset_account_id FROM fixed_asset_categories c WHERE c.company_id=$1::bigint
 		UNION SELECT c.accumulated_depreciation_account_id FROM fixed_asset_categories c WHERE c.company_id=$1::bigint
 	), book AS (SELECT b.account_id,b.debit-b.credit AS amount FROM opening_accounts b WHERE b.company_id=$1::bigint AND b.opening_id=$2::bigint) `
@@ -493,14 +496,17 @@ func (l *Look) compare(ctx context.Context, db querier, company int64, refuse fu
 		refuse("Pilih akun saldo awal di pemetaan akun", "Choose the account for opening balances in the account mappings")
 	}
 	for _, state := range l.States {
-		if missing := map[string]int64{"receivables": a.receivable, "payables": a.payable, "stock": a.stock}; state.Rows > 0 {
+		if missing := map[string]int64{"receivables": a.receivable, "payables": a.payable, "stock": a.stock, "customer_advances": a.fromCustomers, "supplier_advances": a.toSuppliers}; state.Rows > 0 {
 			if account, goes := missing[state.Part.Key]; goes && account == 0 {
 				refuse("Pilih akun untuk "+half(state.Part.Name, 0)+" di pemetaan akun", "Choose the account for "+half(state.Part.Name, 1)+" in the account mappings")
 			}
 		}
 	}
+	if a.fromCustomers != 0 && a.fromCustomers == a.receivable || a.toSuppliers != 0 && a.toSuppliers == a.payable {
+		refuse("Uang muka perlu akun tersendiri, bukan akun piutang atau utang", "Advances need an account of their own, not that of receivables or payables")
+	}
 	var used bool
-	if err := db.QueryRow(ctx, `WITH `+details+`SELECT EXISTS (SELECT 1 FROM book WHERE account_id=$6::bigint AND amount<>0) OR EXISTS (SELECT 1 FROM controls WHERE id=$6::bigint)`, company, l.ID, a.receivable, a.payable, a.stock, a.clearing).Scan(&used); err != nil {
+	if err := db.QueryRow(ctx, `WITH `+details+`SELECT EXISTS (SELECT 1 FROM book WHERE account_id=$8::bigint AND amount<>0) OR EXISTS (SELECT 1 FROM controls WHERE id=$8::bigint)`, company, l.ID, a.receivable, a.payable, a.stock, a.fromCustomers, a.toSuppliers, a.clearing).Scan(&used); err != nil {
 		return err
 	}
 	if used {
@@ -508,7 +514,7 @@ func (l *Look) compare(ctx context.Context, db querier, company int64, refuse fu
 	}
 	rows, err := db.Query(ctx, `WITH `+details+`SELECT a.code,a.name,COALESCE(b.amount,0)::numeric(18,2)::text,COALESCE(d.amount,0)::numeric(18,2)::text,(COALESCE(b.amount,0)-COALESCE(d.amount,0))::numeric(18,2)::text
 		FROM controls c JOIN accounts a ON a.id=c.id LEFT JOIN book b ON b.account_id=c.id LEFT JOIN (SELECT x.account_id,SUM(x.amount) AS amount FROM detail x GROUP BY 1) d ON d.account_id=c.id
-		WHERE COALESCE(b.amount,0)<>0 OR COALESCE(d.amount,0)<>0 ORDER BY a.code,a.id`, company, l.ID, a.receivable, a.payable, a.stock)
+		WHERE COALESCE(b.amount,0)<>0 OR COALESCE(d.amount,0)<>0 ORDER BY a.code,a.id`, company, l.ID, a.receivable, a.payable, a.stock, a.fromCustomers, a.toSuppliers)
 	if err != nil {
 		return err
 	}

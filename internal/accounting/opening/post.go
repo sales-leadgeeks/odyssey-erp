@@ -20,7 +20,7 @@ import (
 
 // memos are the entries, in their order, with what they are called.
 var memos = []struct{ part, memo string }{
-	{"accounts", "Opening balances"}, {"receivables", "Opening balances: receivables"}, {"payables", "Opening balances: payables"}, {"stock", "Opening balances: stock"}, {"assets", "Opening balances: fixed assets"},
+	{"accounts", "Opening balances"}, {"receivables", "Opening balances: receivables"}, {"payables", "Opening balances: payables"}, {"customer_advances", "Opening balances: advances of customers"}, {"supplier_advances", "Opening balances: advances to suppliers"}, {"stock", "Opening balances: stock"}, {"assets", "Opening balances: fixed assets"},
 }
 
 func moduleOf(part string) string { return "OPENING." + strings.ToUpper(part) }
@@ -34,6 +34,13 @@ const (
 	newPayables = `INSERT INTO ap_invoices(number,supplier_document_number,supplier_id,company_id,currency,subtotal,tax_amount,total,status,issued_at,due_at,posted_at,posted_by,created_by,base_currency,original_currency_amount,base_amount,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,opening_id)
 		SELECT next_document_number('ap_invoices','number',o.company_id,'BILL',TO_CHAR(p.day,'YYMM'),5),o.number,o.supplier_id,o.company_id,o.currency,o.amount,0,o.amount,'POSTED',o.issued_on,o.due_on,$3::timestamptz,$4,p.created_by,m.base_currency,o.amount,o.base_amount,o.rate,p.day,CASE WHEN o.currency=m.base_currency THEN 'INTERNAL' ELSE 'OPENING' END,NOW(),o.opening_id
 		FROM opening_invoices o JOIN company_openings p ON p.id=o.opening_id AND p.company_id=o.company_id JOIN companies m ON m.id=o.company_id WHERE o.company_id=$1 AND o.opening_id=$2 AND o.side='ap' ORDER BY o.id`
+	// An advance came or went in the old books, so no bank account here has it. It counts from the opening day.
+	newFromCustomers = `INSERT INTO ar_payments(number,customer_id,company_id,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,advance_account_id,opening_id)
+		SELECT o.number,o.customer_id,o.company_id,o.amount,o.amount,o.base_amount,$3::timestamptz,'OPENING',TO_CHAR(o.paid_on,'YYYY-MM-DD'),$4,o.currency,m.base_currency,o.rate,p.day,CASE WHEN o.currency=m.base_currency THEN 'INTERNAL' ELSE 'OPENING' END,NOW(),$5,o.opening_id
+		FROM opening_advances o JOIN company_openings p ON p.id=o.opening_id AND p.company_id=o.company_id JOIN companies m ON m.id=o.company_id WHERE o.company_id=$1 AND o.opening_id=$2 AND o.side='ar' ORDER BY o.id`
+	newToSuppliers = `INSERT INTO ap_payments(number,supplier_id,company_id,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,advance_account_id,opening_id)
+		SELECT o.number,o.supplier_id,o.company_id,o.amount,o.amount,o.base_amount,p.day,'OPENING',TO_CHAR(o.paid_on,'YYYY-MM-DD'),$3,o.currency,m.base_currency,o.rate,p.day,CASE WHEN o.currency=m.base_currency THEN 'INTERNAL' ELSE 'OPENING' END,NOW(),$4,o.opening_id
+		FROM opening_advances o JOIN company_openings p ON p.id=o.opening_id AND p.company_id=o.company_id JOIN companies m ON m.id=o.company_id WHERE o.company_id=$1 AND o.opening_id=$2 AND o.side='ap' ORDER BY o.id`
 	// The monthly run does one month and never an earlier one. The opening month is done, so it goes on with the next.
 	newAssets = `INSERT INTO fixed_assets(company_id,category_id,number,name,acquisition_date,in_service_date,acquisition_cost,residual_value,useful_life_months,accumulated_depreciation,last_depreciated_on,status,opening_id)
 		SELECT o.company_id,o.category_id,o.number,o.name,o.acquired_on,o.in_service_on,o.cost,o.residual,o.life_months,o.depreciated,CASE WHEN o.in_service_on<=p.day THEN DATE_TRUNC('month',p.day)::date END,CASE WHEN o.depreciated>=o.cost-o.residual THEN 'FULLY_DEPRECIATED' ELSE 'ACTIVE' END,o.opening_id
@@ -74,7 +81,7 @@ func (s *Service) Post(ctx context.Context, who Who, version int) error {
 		for _, step := range []struct {
 			query string
 			args  []any
-		}{{newReceivables, []any{who.CompanyID, o.ID, at, who.UserID}}, {newPayables, []any{who.CompanyID, o.ID, at, who.UserID}}, {newAssets, []any{who.CompanyID, o.ID}}, {newBanks, []any{who.CompanyID, o.ID}}, {newLeave, []any{who.CompanyID, o.ID}}} {
+		}{{newReceivables, []any{who.CompanyID, o.ID, at, who.UserID}}, {newPayables, []any{who.CompanyID, o.ID, at, who.UserID}}, {newFromCustomers, []any{who.CompanyID, o.ID, at, who.UserID, l.accounts.fromCustomers}}, {newToSuppliers, []any{who.CompanyID, o.ID, who.UserID, l.accounts.toSuppliers}}, {newAssets, []any{who.CompanyID, o.ID}}, {newBanks, []any{who.CompanyID, o.ID}}, {newLeave, []any{who.CompanyID, o.ID}}} {
 			if _, err := tx.Exec(ctx, step.query, step.args...); err != nil {
 				return err
 			}
@@ -137,7 +144,7 @@ func (s *Service) entries(ctx context.Context, tx pgx.Tx, who Who, l Look) error
 	}
 	a := l.accounts
 	rows, err := tx.Query(ctx, `WITH `+details+`SELECT x.part,x.account_id,SUM(x.amount)::text FROM (SELECT part,account_id,amount FROM detail UNION ALL SELECT 'accounts',b.account_id,b.amount FROM book b WHERE b.account_id NOT IN (SELECT c.id FROM controls c)) x
-		GROUP BY 1,2 HAVING SUM(x.amount)<>0 ORDER BY 1,3 DESC,2`, who.CompanyID, l.ID, a.receivable, a.payable, a.stock)
+		GROUP BY 1,2 HAVING SUM(x.amount)<>0 ORDER BY 1,3 DESC,2`, who.CompanyID, l.ID, a.receivable, a.payable, a.stock, a.fromCustomers, a.toSuppliers)
 	if err != nil {
 		return err
 	}
@@ -193,21 +200,24 @@ func lineOf(account int64, amount fx.Decimal) journals.PostingLineInput {
 }
 
 // uses says what has used the records of an opening: $1 company, $2 opening. Each answers with what it is, in both
-// languages, and names the record.
+// languages, and names the record. An advance whose use was taken back is as it was, also in the ledger. Tax that was
+// withheld with it, and money that was paid back and came again, keep their records.
 const uses = `WITH o AS (SELECT * FROM company_openings WHERE company_id=$1 AND id=$2),
 	ar AS (SELECT i.* FROM ar_invoices i JOIN o ON o.id=i.opening_id WHERE i.company_id=$1),
 	ap AS (SELECT i.* FROM ap_invoices i JOIN o ON o.id=i.opening_id WHERE i.company_id=$1),
 	asset AS (SELECT f.id,f.number,f.status,f.last_depreciated_on,f.accumulated_depreciation,f.acquisition_cost,x.depreciated,x.cost,o.day FROM fixed_assets f JOIN o ON o.id=f.opening_id JOIN opening_assets x ON x.opening_id=o.id AND x.number=f.number WHERE f.company_id=$1)
 	SELECT u.what,u.name FROM (
-		SELECT 1 AS place,'Pembayaran atas faktur / A payment of invoice' AS what,i.number AS name FROM ar i WHERE i.status<>'POSTED' OR EXISTS (SELECT 1 FROM ar_payments p WHERE p.ar_invoice_id=i.id) OR EXISTS (SELECT 1 FROM ar_payment_allocations p WHERE p.ar_invoice_id=i.id)
+		SELECT 1 AS place,'Pembayaran atas faktur / A payment of invoice' AS what,i.number AS name FROM ar i WHERE i.status<>'POSTED' OR EXISTS (SELECT 1 FROM ar_payments p WHERE p.ar_invoice_id=i.id) OR EXISTS (SELECT 1 FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE a.ar_invoice_id=i.id GROUP BY p.id HAVING SUM(a.amount)<>0 OR p.opening_id IS DISTINCT FROM i.opening_id)
 		UNION ALL SELECT 1,'Nota kredit atas faktur / A credit note on invoice',i.number FROM ar i WHERE EXISTS (SELECT 1 FROM ar_credit_notes n WHERE n.ar_invoice_id=i.id)
 		UNION ALL SELECT 1,'Pembayaran online atas faktur / An online payment of invoice',i.number FROM ar i WHERE EXISTS (SELECT 1 FROM payment_intents p WHERE p.company_id=$1 AND p.source_type='ar_invoice' AND p.source_id=i.id)
-		UNION ALL SELECT 2,'Pembayaran kepada pemasok atas faktur / A payment to the supplier for invoice',i.supplier_document_number FROM ap i WHERE i.status<>'POSTED' OR EXISTS (SELECT 1 FROM ap_payments p WHERE p.ap_invoice_id=i.id) OR EXISTS (SELECT 1 FROM ap_payment_allocations p WHERE p.ap_invoice_id=i.id)
+		UNION ALL SELECT 2,'Pembayaran kepada pemasok atas faktur / A payment to the supplier for invoice',i.supplier_document_number FROM ap i WHERE i.status<>'POSTED' OR EXISTS (SELECT 1 FROM ap_payments p WHERE p.ap_invoice_id=i.id) OR EXISTS (SELECT 1 FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id WHERE a.ap_invoice_id=i.id GROUP BY p.id HAVING SUM(a.amount)<>0 OR p.opening_id IS DISTINCT FROM i.opening_id)
 		UNION ALL SELECT 2,'Nota debit atas faktur / A debit note on invoice',i.supplier_document_number FROM ap i WHERE EXISTS (SELECT 1 FROM ap_debit_notes n WHERE n.ap_invoice_id=i.id)
 		UNION ALL SELECT 2,'Batch pembayaran dengan faktur / A payment batch with invoice',i.supplier_document_number FROM ap i WHERE EXISTS (SELECT 1 FROM treasury_payment_batch_items b WHERE b.ap_invoice_id=i.id)
 		UNION ALL SELECT 2,'Pencocokan atau pajak atas faktur / A comparison or tax of invoice',i.supplier_document_number FROM ap i WHERE EXISTS (SELECT 1 FROM ap_matching_runs m WHERE m.ap_invoice_id=i.id) OR EXISTS (SELECT 1 FROM ap_exceptions e WHERE e.ap_invoice_id=i.id) OR EXISTS (SELECT 1 FROM tax_withholding_records t WHERE t.ap_invoice_id=i.id)
 		UNION ALL SELECT 1,'Berkas yang dilampirkan; lepaskan dahulu dari faktur / An attached file; first remove it from invoice',i.number FROM ar i WHERE EXISTS (SELECT 1 FROM document_links d WHERE d.company_id=$1 AND d.target_module='ar-invoice' AND d.target_id=i.id AND d.removed_at IS NULL)
 		UNION ALL SELECT 2,'Berkas yang dilampirkan; lepaskan dahulu dari faktur pemasok / An attached file; first remove it from supplier invoice',i.supplier_document_number FROM ap i WHERE EXISTS (SELECT 1 FROM document_links d WHERE d.company_id=$1 AND d.target_module='ap-invoice' AND d.target_id=i.id AND d.removed_at IS NULL)
+		UNION ALL SELECT 2,'Uang muka pelanggan yang sudah dipakai atau dikembalikan / An advance of a customer that was used or paid back',p.number FROM ar_payments p JOIN o ON o.id=p.opening_id WHERE p.company_id=$1 AND (EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id=p.id GROUP BY a.ar_invoice_id HAVING SUM(a.amount)<>0) OR EXISTS (SELECT 1 FROM ar_payments r WHERE r.refunds_id=p.id))
+		UNION ALL SELECT 2,'Uang muka kepada pemasok yang sudah dipakai atau dikembalikan / An advance to a supplier that was used or paid back',p.number FROM ap_payments p JOIN o ON o.id=p.opening_id WHERE p.company_id=$1 AND (EXISTS (SELECT 1 FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id GROUP BY a.ap_invoice_id HAVING SUM(a.amount)<>0) OR EXISTS (SELECT 1 FROM tax_withholding_records t WHERE t.ap_payment_id=p.id) OR EXISTS (SELECT 1 FROM ap_payments r WHERE r.refunds_id=p.id))
 		UNION ALL SELECT 3,'Berkas yang dilampirkan; lepaskan dahulu dari aset / An attached file; first remove it from asset',a.number FROM asset a WHERE EXISTS (SELECT 1 FROM document_links d WHERE d.company_id=$1 AND d.target_module='fixed-asset' AND d.target_id=a.id AND d.removed_at IS NULL)
 		UNION ALL SELECT 3,'Penyusutan, pelepasan atau perubahan aset / Depreciation, disposal or a change of asset',a.number FROM asset a WHERE a.status='DISPOSED' OR a.accumulated_depreciation<>a.depreciated OR a.acquisition_cost<>a.cost OR a.last_depreciated_on>a.day OR EXISTS (SELECT 1 FROM assets m WHERE m.fixed_asset_id=a.id)
 		UNION ALL SELECT 4,'Gerakan persediaan / A movement of stock',p.sku||' · '||w.name||' · '||(SELECT MIN(t.code) FROM inventory_cards c JOIN inventory_tx t ON t.id=c.tx_id WHERE c.warehouse_id=x.warehouse_id AND c.product_id=x.product_id AND t.ref_module<>'OPENING')
@@ -273,6 +283,8 @@ func (s *Service) Undo(ctx context.Context, who Who, reason string) error {
 		for _, lock := range []string{
 			`SELECT 1 FROM ar_invoices WHERE company_id=$1 AND opening_id=$2 ORDER BY id FOR UPDATE`,
 			`SELECT 1 FROM ap_invoices WHERE company_id=$1 AND opening_id=$2 ORDER BY id FOR UPDATE`,
+			`SELECT 1 FROM ar_payments WHERE company_id=$1 AND opening_id=$2 ORDER BY id FOR UPDATE`,
+			`SELECT 1 FROM ap_payments WHERE company_id=$1 AND opening_id=$2 ORDER BY id FOR UPDATE`,
 			`SELECT 1 FROM fixed_assets WHERE company_id=$1 AND opening_id=$2 ORDER BY id FOR UPDATE`,
 			`SELECT 1 FROM bank_accounts WHERE company_id=$1 AND id IN (SELECT bank_account_id FROM opening_banks WHERE company_id=$1 AND opening_id=$2) ORDER BY id FOR UPDATE`,
 			`SELECT 1 FROM hr_leave_balances b WHERE EXISTS (SELECT 1 FROM opening_leave x WHERE x.company_id=$1 AND x.opening_id=$2 AND x.employee_id=b.employee_id AND x.leave_type_id=b.leave_type_id AND x.year=b.year) ORDER BY b.employee_id,b.leave_type_id,b.year FOR UPDATE`,
@@ -296,6 +308,8 @@ func (s *Service) Undo(ctx context.Context, who Who, reason string) error {
 			}
 		}
 		for _, gone := range []string{
+			`DELETE FROM ar_payments WHERE company_id=$1 AND opening_id=$2`,
+			`DELETE FROM ap_payments WHERE company_id=$1 AND opening_id=$2`,
 			`DELETE FROM ar_invoices WHERE company_id=$1 AND opening_id=$2`,
 			`DELETE FROM ap_invoices WHERE company_id=$1 AND opening_id=$2`,
 			`DELETE FROM fixed_assets WHERE company_id=$1 AND opening_id=$2`,

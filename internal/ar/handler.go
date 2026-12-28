@@ -35,6 +35,7 @@ type Handler struct {
 	creditNotePDF CreditNotePDFRenderer
 	notifications *notifications.Dispatcher
 	online        OnlinePayments
+	advances      func(r *http.Request, id int64, draft bool) any
 	reversals     bool
 	choices       *choices.Service
 }
@@ -47,6 +48,9 @@ func (h *Handler) TakeOnlinePayments(online OnlinePayments) { h.online = online 
 
 // OfferReversals lets the list of payments lead to the page that takes one back.
 func (h *Handler) OfferReversals() { h.reversals = true }
+
+// ShowAdvances puts the advances that an invoice can use on its page.
+func (h *Handler) ShowAdvances(of func(r *http.Request, id int64, draft bool) any) { h.advances = of }
 
 func (h *Handler) SetNotificationDispatcher(dispatcher *notifications.Dispatcher) {
 	h.notifications = dispatcher
@@ -185,6 +189,9 @@ func (h *Handler) showInvoiceDetail(w http.ResponseWriter, r *http.Request) {
 
 	data := map[string]any{"Invoice": invoice, "Online": h.onlineData(r.Context(), ident.CompanyID, invoice)}
 	h.openingNote(r, ident.CompanyID, invoice, data)
+	if h.advances != nil {
+		data["Advances"] = h.advances(r, id, invoice.Status == ARStatusDraft)
+	}
 	h.render(w, r, "pages/ar/ar_invoice_detail.html", data, http.StatusOK)
 }
 

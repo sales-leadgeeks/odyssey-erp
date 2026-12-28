@@ -37,6 +37,12 @@ type Handler struct {
 	rbac             rbac.Middleware
 	enqueuer         TaskEnqueuer
 	forms            salesshared.Forms
+	advances         func(r *http.Request, id, party int64, fresh bool) any
+}
+
+// ShowAdvances puts the advances for an order on its page.
+func (h *Handler) ShowAdvances(of func(r *http.Request, id, party int64, fresh bool) any) {
+	h.advances = of
 }
 
 // SetForms offers the records of the company to the forms.
@@ -192,6 +198,9 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		}
 		data["Credit"] = credit
 		data["LetsOver"] = !order.filledInBy(ident.UserID) && h.may(r, shared.PermSalesOrderCredit)
+	}
+	if h.advances != nil && order.Status != SalesOrderStatusDraft {
+		data["Advances"] = h.advances(r, id, order.CustomerID, order.Status != SalesOrderStatusCancelled)
 	}
 	h.render(w, r, "pages/sales/order_detail.html", data, http.StatusOK)
 }

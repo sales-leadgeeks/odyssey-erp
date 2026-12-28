@@ -95,11 +95,12 @@ SELECT
     p.id, p.number, p.ap_invoice_id, p.supplier_id, COALESCE(s.name, '') AS supplier_name, p.amount, p.paid_at, p.method, p.note, 
     p.created_by, p.created_at, p.updated_at,
     (p.amount > 0 AND p.reverses_id IS NULL AND p.refunds_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id = p.id)
-        AND EXISTS (SELECT 1 FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id))::bool AS reversible
+        AND p.opening_id IS NULL AND (p.advance_account_id IS NOT NULL OR EXISTS (SELECT 1 FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id)))::bool AS reversible,
+    (CASE WHEN p.advance_account_id IS NOT NULL THEN COALESCE(p.refunds_id, p.reverses_id, p.id) ELSE 0 END)::bigint AS advance_id
 FROM ap_payments p
 LEFT JOIN suppliers s ON s.id = p.supplier_id
 LEFT JOIN ap_invoices i ON i.id = COALESCE(p.ap_invoice_id, (SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id))
-WHERE (i.company_id = @company_id::bigint OR (i.company_id IS NULL AND s.company_id = @company_id::bigint))
+WHERE (i.company_id = @company_id::bigint OR (i.company_id IS NULL AND COALESCE(p.company_id, s.company_id) = @company_id::bigint))
 ORDER BY p.paid_at DESC, p.id DESC;
 
 -- A payment belongs to the company of the invoice it settles; one on account

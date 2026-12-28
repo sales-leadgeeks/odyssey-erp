@@ -68,17 +68,12 @@ func (r *Repository) CustomerCompanyID(ctx context.Context, customerID int64) (i
 	return companyID, nil
 }
 
-// PaymentCompanyID returns the company of a payment through its own invoice
-// link (ar_payments.ar_invoice_id -> ar_invoices.customer_id ->
-// customers.company_id), or ErrNotFound when the payment does not exist.
+// PaymentCompanyID returns the company of a payment, or ErrNotFound when the
+// payment does not exist.
 func (r *Repository) PaymentCompanyID(ctx context.Context, paymentID int64) (int64, error) {
 	var companyID int64
 	err := r.pool.QueryRow(ctx, `
-		SELECT c.company_id
-		FROM ar_payments p
-		JOIN ar_invoices i ON i.id = p.ar_invoice_id
-		JOIN customers c ON c.id = i.customer_id
-		WHERE p.id = $1`, paymentID).Scan(&companyID)
+		SELECT company_id FROM ar_payments WHERE id = $1 AND company_id IS NOT NULL`, paymentID).Scan(&companyID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -610,20 +605,20 @@ func (r *Repository) OpenInvoices(ctx context.Context, companyID, first int64) (
 	return sqlc.New(r.pool).InvoicesToCollect(ctx, sqlc.InvoicesToCollectParams{CompanyID: companyID, First: first})
 }
 
-// ListARPayments returns the payments of a company, scoped through each
-// payment's own invoice link.
+// ListARPayments returns the payments of a company. An advance names no invoice.
 func (r *Repository) ListARPayments(ctx context.Context, companyID int64) ([]ARPayment, error) {
 	// Columns are qualified because the joins make bare id, number and
 	// created_at ambiguous.
 	query := `
-		SELECT p.id, p.number, p.ar_invoice_id, p.amount, p.paid_at, p.method, p.note,
+		SELECT p.id, p.number, COALESCE(p.ar_invoice_id, 0), p.amount, p.paid_at, p.method, p.note,
 			p.created_by, p.created_at, p.updated_at,
 			COALESCE(i.number, ''), COALESCE(c.name, ''),
 			p.reverses_id IS NULL AND p.refunds_id IS NULL AND NOT EXISTS (SELECT 1 FROM ar_payments r WHERE r.reverses_id = p.id)
-				AND (p.on_account OR EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id))
+				AND p.opening_id IS NULL AND (p.on_account OR p.advance_account_id IS NOT NULL OR EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id)),
+			CASE WHEN p.advance_account_id IS NOT NULL THEN COALESCE(p.refunds_id, p.reverses_id, p.id) ELSE 0 END
 		FROM ar_payments p
-		JOIN ar_invoices i ON i.id = p.ar_invoice_id
-		JOIN customers c ON c.id = i.customer_id
+		LEFT JOIN ar_invoices i ON i.id = p.ar_invoice_id
+		JOIN customers c ON c.id = COALESCE(p.customer_id, i.customer_id)
 		WHERE c.company_id = $1
 		ORDER BY p.paid_at DESC, p.id DESC`
 
@@ -641,7 +636,7 @@ func (r *Repository) ListARPayments(ctx context.Context, companyID int64) ([]ARP
 		err := rows.Scan(
 			&p.ID, &p.Number, &p.ARInvoiceID, &p.Amount, &p.PaidAt, &p.Method, &p.Note,
 			&createdBy, &p.CreatedAt, &p.UpdatedAt,
-			&p.InvoiceNumber, &p.CustomerName, &p.Reversible,
+			&p.InvoiceNumber, &p.CustomerName, &p.Reversible, &p.AdvanceID,
 		)
 		if err != nil {
 			return nil, err

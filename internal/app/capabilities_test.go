@@ -156,6 +156,7 @@ func TestReleaseProfileMiddlewareReturnsNotFoundForPreviewRoute(t *testing.T) {
 func TestBlockedPathPrefixesOnlyForCore(t *testing.T) {
 	want := []string{
 		"/accounting/account-mappings",
+		"/accounting/advances",
 		"/accounting/budgets",
 		"/accounting/exchange-rates", "/accounting/opening",
 		"/accounting/revaluations",
@@ -163,10 +164,12 @@ func TestBlockedPathPrefixesOnlyForCore(t *testing.T) {
 		"/auth/new-password",
 		"/auth/provider",
 		"/documents/control",
+		"/finance/ap/advances",
 		"/finance/ap/exceptions",
 		"/finance/ap/matching",
 		"/finance/ap/matching-policies",
 		"/finance/ap/payment-reversals", "/finance/ap/received",
+		"/finance/ar/advances",
 		"/finance/ar/payment-reversals",
 		"/finance/banking/imports",
 		"/finance/banking/pending",
@@ -221,7 +224,7 @@ func TestWorkspaceFieldsExposeBlockedPrefixesForCoreOnly(t *testing.T) {
 
 	core := encode("v0.10-core", ReleaseProfileV010Core)
 	blocked, ok := core["blockedPathPrefixes"].([]any)
-	if !ok || len(blocked) != 29 || blocked[7] != "/auth/provider" {
+	if !ok || len(blocked) != 32 || blocked[8] != "/auth/provider" {
 		t.Fatalf("v0.10-core blockedPathPrefixes = %v", core["blockedPathPrefixes"])
 	}
 	if core["releaseProfile"] != "v0.10-core" {

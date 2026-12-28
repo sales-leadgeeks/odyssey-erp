@@ -47,6 +47,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			{"1400", "Uang Muka & Pajak Dibayar Dimuka", "ASSET", "1000"},
 			{"1410", "Pajak Masukan (PPN Masukan 11%)", "ASSET", "1400"},
 			{"1420", "Uang Muka Pajak PPh 23", "ASSET", "1400"},
+			{"1430", "Uang Muka kepada Pemasok", "ASSET", "1400"},
 			{"1500", "Aset Tetap", "ASSET", "1000"},
 			{"1510", "Mesin & Peralatan Produksi SMT", "ASSET", "1500"},
 			{"1520", "Kendaraan Operasional & Angkutan", "ASSET", "1500"},
@@ -66,6 +67,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			{"2320", "Hutang BPJS Kesehatan & Ketenagakerjaan", "LIABILITY", "2300"},
 			{"2400", "Hutang Penerimaan Barang Belum Ditagih (GR/IR)", "LIABILITY", "2000"},
 			{"2410", "Hutang Biaya Pengiriman Belum Ditagih", "LIABILITY", "2000"},
+			{"2420", "Uang Muka Pelanggan", "LIABILITY", "2000"},
 
 			// EQUITY (3000 Series)
 			{"3000", "EKUITAS", "EQUITY", ""},
@@ -202,6 +204,8 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			"ar.invoice.tax":                 "2210", // PPN Keluaran 11%
 			"ar.payment.ar":                  "1200", // Piutang
 			"ar.payment.cash":                "1110", // Bank Operasional BCA
+			"ar.advance":                     "2420", // Paid before there is an invoice
+			"ap.advance":                     "1430",
 			"ar.payment.fx_gain":             "4400", // FX Gain
 			"ar.payment.fx_loss":             "5500", // FX Loss
 			"fx.realized.gain":               "4400", // Realized FX Gain

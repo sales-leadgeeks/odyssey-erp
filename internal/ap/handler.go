@@ -35,6 +35,7 @@ type Handler struct {
 	// processInline runs matching (and, on a match, posting) for a new
 	// invoice inside the create request; see SetInlineProcessor.
 	processInline func(ctx context.Context, companyID, invoiceID, createdBy int64) error
+	advances      func(r *http.Request, id int64, draft bool) any
 	reversals     bool
 	matching      bool
 	withholding   bool
@@ -49,6 +50,9 @@ func (h *Handler) OfferMatching() { h.matching = true }
 
 // OfferReversals lets a payment lead to the page that takes it back.
 func (h *Handler) OfferReversals() { h.reversals = true }
+
+// ShowAdvances puts the advances that an invoice can use on its page.
+func (h *Handler) ShowAdvances(of func(r *http.Request, id int64, draft bool) any) { h.advances = of }
 
 // exceptionWorkbenchService is deliberately narrower than ExceptionService:
 // the HTTP workbench only needs read, list, and terminal-resolution behavior.
@@ -188,6 +192,9 @@ func (h *Handler) showInvoiceDetail(w http.ResponseWriter, r *http.Request) {
 	data := map[string]any{"Invoice": invoice, "Matching": h.matching}
 	h.addWithholding(r, invoice.APInvoice, data)
 	h.openingNote(r, invoice.APInvoice, data)
+	if h.advances != nil {
+		data["Advances"] = h.advances(r, id, invoice.Status == APStatusDraft)
+	}
 	h.render(w, r, "pages/ap/ap_invoice_detail.html", data, http.StatusOK)
 }
 

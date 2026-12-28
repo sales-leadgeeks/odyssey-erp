@@ -24,10 +24,10 @@ type Conflict struct {
 var Conflicts = []Conflict{
 	{"pay-propose-approve", []string{"finance.payment.propose"}, []string{"finance.payment.approve"}, "Mengusulkan dan menyetujui pembayaran / Proposes and approves payments"},
 	{"pay-approve-execute", []string{"finance.payment.approve"}, []string{"finance.payment.execute"}, "Menyetujui dan melaksanakan pembayaran / Approves and executes payments"},
-	{"pay-reconcile", []string{"finance.payment.execute", "finance.ap.payment"}, []string{"finance.bank_feed.manage"}, "Melaksanakan pembayaran dan mencocokkan rekening bank / Executes payments and reconciles the bank"},
-	{"supplier-pay", []string{"master.edit"}, []string{"finance.payment.approve", "finance.payment.execute", "finance.ap.payment"}, "Mengubah data pemasok dan membayarnya / Changes suppliers and pays them"},
+	{"pay-reconcile", []string{"finance.payment.execute", "finance.ap.payment", "finance.ap.advance"}, []string{"finance.bank_feed.manage"}, "Melaksanakan pembayaran dan mencocokkan rekening bank / Executes payments and reconciles the bank"},
+	{"supplier-pay", []string{"master.edit"}, []string{"finance.payment.approve", "finance.payment.execute", "finance.ap.payment", "finance.ap.advance"}, "Mengubah data pemasok dan membayarnya / Changes suppliers and pays them"},
 	{"supplier-bill", []string{"master.edit"}, []string{"finance.ap.create", "finance.ap.post"}, "Mengubah data pemasok dan mencatat tagihannya / Changes suppliers and enters their invoices"},
-	{"bill-pay", []string{"finance.ap.create", "finance.ap.edit", "finance.ap.post"}, []string{"finance.payment.approve", "finance.payment.execute", "finance.ap.payment"}, "Mencatat tagihan pemasok dan menyetujui pembayarannya / Enters supplier invoices and releases their payment"},
+	{"bill-pay", []string{"finance.ap.create", "finance.ap.edit", "finance.ap.post"}, []string{"finance.payment.approve", "finance.payment.execute", "finance.ap.payment", "finance.ap.advance"}, "Mencatat tagihan pemasok dan menyetujui pembayarannya / Enters supplier invoices and releases their payment"},
 	{"order-receive", []string{"procurement.edit"}, []string{"procurement.receive"}, "Memesan barang dan mencatat penerimaannya / Orders goods and records their receipt"},
 	{"order-bill", []string{"procurement.edit"}, []string{"finance.ap.post"}, "Memesan barang dan membukukan tagihannya / Orders goods and posts their invoices"},
 	{"receive-bill", []string{"procurement.receive"}, []string{"finance.ap.post"}, "Mencatat penerimaan barang dan membukukan tagihannya / Records receipts of goods and posts their invoices"},
@@ -45,7 +45,7 @@ var Conflicts = []Conflict{
 	{"production-quality", []string{"mrp.manage"}, []string{"mrp.quality.approve", "qms.hold.manage"}, "Mengatur produksi dan melepas barang yang ditahan / Runs production and releases goods on hold"},
 	{"capa-verify", []string{"qms.capa.manage"}, []string{"qms.capa.verify"}, "Menjalankan dan memverifikasi tindakan korektif / Carries out and verifies corrective actions"},
 	{"maintenance-cost", []string{"cmms.work_order.execute"}, []string{"cmms.cost.approve"}, "Mengerjakan pemeliharaan dan menyetujui biayanya / Does maintenance and approves its cost"},
-	{"access-money", []string{"permissions.assign"}, []string{"finance.payment.approve", "finance.payment.execute", "finance.ap.payment", "payroll.post"}, "Memberi peran dan mengeluarkan uang / Gives roles and releases money"},
+	{"access-money", []string{"permissions.assign"}, []string{"finance.payment.approve", "finance.payment.execute", "finance.ap.payment", "finance.ap.advance", "payroll.post"}, "Memberi peran dan mengeluarkan uang / Gives roles and releases money"},
 }
 
 // combined are the conflicts within a set of rights.

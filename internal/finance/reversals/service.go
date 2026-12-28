@@ -29,6 +29,7 @@ var (
 	ErrTooEarly   = errors.New("reversals: day before the payment")
 	ErrByProvider = errors.New("reversals: payment was settled by a provider")
 	ErrRefunded   = errors.New("reversals: money of the payment was paid back")
+	ErrOfOpening  = errors.New("reversals: advance is of the opening balances")
 )
 
 func init() {
@@ -38,6 +39,7 @@ func init() {
 		ErrReason:     "Tulis alasannya / Give a reason",
 		ErrTooEarly:   "Tanggal pembalikan tidak boleh sebelum pembayarannya / The day of the reversal cannot be before the payment",
 		ErrRefunded:   "Sebagian dana pembayaran ini sudah dikembalikan; batalkan pengembalian itu dahulu pada halaman sisa dana / Money of this payment was paid back; take that back first on the page of unused money",
+		ErrOfOpening:  "Uang muka ini berasal dari saldo awal, tanpa pembayaran di pembukuan ini; catat pengembaliannya, atau batalkan saldo awal / This advance comes from the opening balances, without a payment in these books; record that it was paid back, or undo the opening balances",
 		ErrByProvider: "Pembayaran ini diselesaikan oleh penyedia pembayaran; dananya harus kembali melalui penyedia itu / This payment was settled by a payment provider; the money has to come back through it",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
@@ -53,21 +55,13 @@ const (
 	Payable    Side = "ap"
 )
 
-// owner is the company of an invoice i of the side.
-func (s Side) owner() string {
-	if s == Receivable {
-		return `(SELECT c.company_id FROM customers c WHERE c.id=i.customer_id)`
-	}
-	return `COALESCE(i.company_id,(SELECT v.company_id FROM suppliers v WHERE v.id=i.supplier_id))`
-}
-
 // sql fills in the tables of the side.
 func (s Side) sql(query string) string {
 	onAccount := "FALSE"
 	if s == Receivable {
 		onAccount = "p.on_account"
 	}
-	return strings.NewReplacer("{ar}", string(s), "{owner}", s.owner(), "{on_account}", onAccount).Replace(query)
+	return strings.NewReplacer("{ar}", string(s), "{on_account}", onAccount).Replace(query)
 }
 
 // Ledger takes back the journal of a payment and of its exchange differences.
@@ -119,14 +113,14 @@ type Payment struct {
 // Payment returns a payment of a company.
 func (s *Service) Payment(ctx context.Context, side Side, companyID, id int64) (Payment, error) {
 	p := Payment{ID: id}
-	party := `(SELECT c.name FROM customers c WHERE c.id=i.customer_id)`
+	party := `(SELECT c.name FROM customers c WHERE c.id=COALESCE(p.customer_id,i.customer_id))`
 	if side == Payable {
-		party = `(SELECT v.name FROM suppliers v WHERE v.id=i.supplier_id)`
+		party = `(SELECT v.name FROM suppliers v WHERE v.id=COALESCE(i.supplier_id,p.supplier_id))`
 	}
 	rows, err := s.pool.Query(ctx, side.sql(`SELECT p.number,COALESCE(p.currency,i.currency)::text,p.amount::text,p.paid_at::date,p.method,p.note,`+party+`,
-			p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR p.amount=0 OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),EXISTS (SELECT 1 FROM payment_settlement_effect_links l WHERE l.entity_type='{ar}_payment' AND l.entity_id=p.id::text),i.id,i.number,COALESCE(a.amount::text,'')
-		FROM {ar}_payments p LEFT JOIN {ar}_payment_allocations a ON a.{ar}_payment_id=p.id JOIN {ar}_invoices i ON i.id=COALESCE(a.{ar}_invoice_id,p.{ar}_invoice_id)
-		WHERE p.id=$1 AND {owner}=$2 AND (a.id IS NOT NULL OR {on_account}) ORDER BY i.id`), id, companyID)
+			p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR p.amount=0 OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),EXISTS (SELECT 1 FROM payment_settlement_effect_links l WHERE l.entity_type='{ar}_payment' AND l.entity_id=p.id::text),COALESCE(i.id,0),COALESCE(i.number,''),COALESCE(a.amount::text,'')
+		FROM {ar}_payments p LEFT JOIN {ar}_payment_allocations a ON a.{ar}_payment_id=p.id LEFT JOIN {ar}_invoices i ON i.id=COALESCE(a.{ar}_invoice_id,p.{ar}_invoice_id)
+		WHERE p.id=$1 AND p.company_id=$2 AND (a.id IS NOT NULL OR {on_account} OR p.advance_account_id IS NOT NULL) ORDER BY i.id`), id, companyID)
 	if err != nil {
 		return p, err
 	}
@@ -208,17 +202,19 @@ func (s *Service) reverse(ctx context.Context, side Side, in Input) (reversal in
 			return err
 		}
 		var number string
-		var reversed, early, provider bool
+		var reversed, early, provider, opening bool
 		var paid time.Time
-		if err := tx.QueryRow(ctx, side.sql(`SELECT p.number,p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR p.amount=0 OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),p.paid_at::date>$2::date,p.paid_at::date,
+		if err := tx.QueryRow(ctx, side.sql(`SELECT p.number,p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR p.amount=0 OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),p.paid_at::date>$2::date,p.paid_at::date,p.opening_id IS NOT NULL,
 			EXISTS (SELECT 1 FROM payment_settlement_effect_links l WHERE l.entity_type='{ar}_payment' AND l.entity_id=p.id::text) OR ('{ar}'='ar' AND p.number LIKE 'PAY-ONL-%' AND NOT EXISTS (
 				SELECT 1 FROM payment_intents o WHERE o.company_id=$3 AND starts_with(p.number,'PAY-ONL-'||o.provider_reference) AND o.status IN ('REFUNDED','CANCELLED')))
-			FROM {ar}_payments p WHERE p.id=$1`), in.PaymentID, in.Day.Format(time.DateOnly), in.CompanyID).Scan(&number, &reversed, &early, &paid, &provider); err != nil {
+			FROM {ar}_payments p WHERE p.id=$1`), in.PaymentID, in.Day.Format(time.DateOnly), in.CompanyID).Scan(&number, &reversed, &early, &paid, &opening, &provider); err != nil {
 			return err
 		}
 		switch {
 		case reversed:
 			return ErrReversed
+		case opening:
+			return ErrOfOpening
 		case provider && !in.Refunded && (side != Payable || !in.Returned):
 			return ErrByProvider
 		case early && in.Refunded:
@@ -235,8 +231,8 @@ func (s *Service) reverse(ctx context.Context, side Side, in Input) (reversal in
 		}
 		columns := `{ar}_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at`
 		header, party := columns+`,method,bank_account_id`, ""
-		if party = `,on_account`; side == Payable {
-			party = `,supplier_id`
+		if party = `,on_account,customer_id,advance_account_id,sales_order_id`; side == Payable {
+			party = `,supplier_id,company_id,advance_account_id,purchase_order_id`
 		}
 		if err := tx.QueryRow(ctx, side.sql(`INSERT INTO {ar}_payments(number,amount,original_currency_amount,base_amount,paid_at,note,created_by,reverses_id,`+header+party+`)
 			SELECT number||'-R',-amount,-original_currency_amount,-base_amount,$2::date,$3,$4,id,`+header+party+` FROM {ar}_payments WHERE id=$1 RETURNING id`), in.PaymentID, in.Day.Format(time.DateOnly), in.Reason, in.UserID).Scan(&reversal); err != nil {

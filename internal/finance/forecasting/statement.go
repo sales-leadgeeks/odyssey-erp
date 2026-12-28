@@ -105,9 +105,9 @@ const payments = `SELECT x.key,x.ref,x.label,x.currency,x.cents,x.day,COALESCE(x
 		SELECT 'payroll:'||x.id AS key,'payroll-run:'||x.run_id AS ref,p.code AS label,b.currency::text,(-x.amount*100)::bigint AS cents,x.paid_on AS day,b.id AS account FROM payroll_payments x JOIN payroll_runs r ON r.id=x.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN bank_accounts b ON b.id=x.bank_account_id WHERE r.company_id=$1 AND x.undone_at IS NULL
 		UNION ALL SELECT 'claims:'||x.id,'expense-payment:'||x.id,TO_CHAR(x.paid_on,'YYYY-MM-DD'),b.currency,(-x.amount*100)::bigint,x.paid_on,b.id FROM expense_payments x JOIN bank_accounts b ON b.id=x.bank_account_id WHERE x.company_id=$1 AND x.undone_at IS NULL
 		UNION ALL SELECT 'supplier:'||p.id,'ap-payment:'||p.id,p.number||COALESCE(' · '||s.name,''),COALESCE(p.currency::text,c.base_currency),(-p.amount*100)::bigint,p.paid_at,NULL FROM ap_payments p JOIN companies c ON c.id=p.company_id LEFT JOIN suppliers s ON s.id=p.supplier_id
-			WHERE p.company_id=$1 AND p.bank_account_id IS NULL AND p.method<>'CASH' AND p.amount>0 AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id)
+			WHERE p.company_id=$1 AND p.opening_id IS NULL AND p.bank_account_id IS NULL AND p.method<>'CASH' AND p.amount>0 AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id)
 		UNION ALL SELECT 'customer:'||p.id,'ar-payment:'||p.id,p.number,COALESCE(p.currency::text,c.base_currency),(p.amount*100)::bigint,p.paid_at::date,NULL FROM ar_payments p JOIN companies c ON c.id=p.company_id
-			WHERE p.company_id=$1 AND p.bank_account_id IS NULL AND p.method<>'CASH' AND p.amount>0 AND p.paid_at::date<=$2::date AND NOT EXISTS (SELECT 1 FROM ar_payments r WHERE r.reverses_id=p.id)) x
+			WHERE p.company_id=$1 AND p.opening_id IS NULL AND p.bank_account_id IS NULL AND p.method<>'CASH' AND p.amount>0 AND p.paid_at::date<=$2::date AND NOT EXISTS (SELECT 1 FROM ar_payments r WHERE r.reverses_id=p.id)) x
 	LEFT JOIN bank_accounts k ON k.id=x.account AND k.company_id=$1 WHERE x.day>$2::date-100 AND x.day<$3::date ORDER BY x.day,x.key`
 
 // link is what somebody said about a payment and a row of a statement: that they are the same money, or that they are not.

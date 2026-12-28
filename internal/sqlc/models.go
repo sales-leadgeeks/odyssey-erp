@@ -1100,6 +1100,9 @@ type ApPayment struct {
 	RefundsID              pgtype.Int8        `json:"refunds_id"`
 	CompanyID              pgtype.Int8        `json:"company_id"`
 	BankAccountID          pgtype.Int8        `json:"bank_account_id"`
+	AdvanceAccountID       pgtype.Int8        `json:"advance_account_id"`
+	PurchaseOrderID        pgtype.Int8        `json:"purchase_order_id"`
+	OpeningID              pgtype.Int8        `json:"opening_id"`
 }
 
 type ApPaymentAllocation struct {
@@ -1359,7 +1362,7 @@ type ArInvoiceLine struct {
 type ArPayment struct {
 	ID                     int64              `json:"id"`
 	Number                 string             `json:"number"`
-	ArInvoiceID            int64              `json:"ar_invoice_id"`
+	ArInvoiceID            pgtype.Int8        `json:"ar_invoice_id"`
 	Amount                 pgtype.Numeric     `json:"amount"`
 	PaidAt                 pgtype.Timestamptz `json:"paid_at"`
 	Method                 string             `json:"method"`
@@ -1381,6 +1384,10 @@ type ArPayment struct {
 	ProviderRefund         pgtype.Text        `json:"provider_refund"`
 	CompanyID              pgtype.Int8        `json:"company_id"`
 	BankAccountID          pgtype.Int8        `json:"bank_account_id"`
+	CustomerID             pgtype.Int8        `json:"customer_id"`
+	AdvanceAccountID       pgtype.Int8        `json:"advance_account_id"`
+	SalesOrderID           pgtype.Int8        `json:"sales_order_id"`
+	OpeningID              pgtype.Int8        `json:"opening_id"`
 }
 
 type ArPaymentAllocation struct {
@@ -1836,6 +1843,13 @@ type Company struct {
 	RefuseExpiredLots      bool               `json:"refuse_expired_lots"`
 	ExpiryNoticeDays       pgtype.Int4        `json:"expiry_notice_days"`
 	OpeningByOneSince      pgtype.Timestamptz `json:"opening_by_one_since"`
+}
+
+type CompanyAdvanceSetting struct {
+	CompanyID int64              `json:"company_id"`
+	Revalued  bool               `json:"revalued"`
+	ChangedBy int64              `json:"changed_by"`
+	ChangedAt pgtype.Timestamptz `json:"changed_at"`
 }
 
 type CompanyLogo struct {
@@ -3108,6 +3122,7 @@ type FxRevaluationRun struct {
 	UndoneBy     pgtype.Int8        `json:"undone_by"`
 	UndoneAt     pgtype.Timestamptz `json:"undone_at"`
 	UndoneReason string             `json:"undone_reason"`
+	Advances     bool               `json:"advances"`
 }
 
 type GoodsReturnGrn struct {
@@ -4774,6 +4789,21 @@ type OpeningAccount struct {
 	Credit    pgtype.Numeric `json:"credit"`
 }
 
+type OpeningAdvance struct {
+	ID         int64          `json:"id"`
+	OpeningID  int64          `json:"opening_id"`
+	CompanyID  int64          `json:"company_id"`
+	Side       string         `json:"side"`
+	CustomerID pgtype.Int8    `json:"customer_id"`
+	SupplierID pgtype.Int8    `json:"supplier_id"`
+	Number     string         `json:"number"`
+	PaidOn     pgtype.Date    `json:"paid_on"`
+	Currency   string         `json:"currency"`
+	Rate       pgtype.Numeric `json:"rate"`
+	Amount     pgtype.Numeric `json:"amount"`
+	BaseAmount pgtype.Numeric `json:"base_amount"`
+}
+
 type OpeningAsset struct {
 	ID          int64          `json:"id"`
 	OpeningID   int64          `json:"opening_id"`
@@ -4866,16 +4896,18 @@ type PasswordLink struct {
 }
 
 type PaymentCredit struct {
-	Side       string      `json:"side"`
-	ID         int64       `json:"id"`
-	Number     string      `json:"number"`
-	PartyID    int64       `json:"party_id"`
-	Party      string      `json:"party"`
-	CompanyID  int64       `json:"company_id"`
-	Currency   string      `json:"currency"`
-	PaidAt     pgtype.Date `json:"paid_at"`
-	Open       int32       `json:"open"`
-	ByProvider interface{} `json:"by_provider"`
+	Side             string      `json:"side"`
+	ID               int64       `json:"id"`
+	Number           string      `json:"number"`
+	PartyID          int64       `json:"party_id"`
+	Party            string      `json:"party"`
+	CompanyID        int64       `json:"company_id"`
+	Currency         string      `json:"currency"`
+	PaidAt           pgtype.Date `json:"paid_at"`
+	Open             int32       `json:"open"`
+	ByProvider       interface{} `json:"by_provider"`
+	AdvanceAccountID pgtype.Int8 `json:"advance_account_id"`
+	OrderID          pgtype.Int8 `json:"order_id"`
 }
 
 type PaymentDispute struct {

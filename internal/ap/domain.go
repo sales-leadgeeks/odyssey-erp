@@ -114,6 +114,7 @@ type APPayment struct {
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	Reversible     bool   // neither reversed nor a reversal, and it settles something
+	AdvanceID      int64  // the advance that it is or belongs to, or zero
 	BankAccount    string // through which it went, if it names one; only with its details
 }
 

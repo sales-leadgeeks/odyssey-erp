@@ -31,6 +31,8 @@ account that is not active any more counts as empty, and the page says so.
 | `AR` | `ar.invoice.tax` | Output tax | LIABILITY or ASSET |
 | `AR` | `ar.payment.cash` | Cash or bank received | ASSET |
 | `AR` | `ar.payment.ar` | Receivables settled | ASSET |
+| `AR` | `ar.advance` | [Advances](../guides/advances.md) of customers, an account of their own; empty = none can be recorded | LIABILITY |
+| `AR` | `ar.advance.difference` | Exchange difference when an advance of a customer is used; empty = `fx.realized.gain` and `fx.realized.loss` | REVENUE or EXPENSE |
 | `AR` | `ar.return.cogs` | Cost of goods that were sold through a delivery order or a till, and of those that come back; empty = `inventory.adjustment.loss` | EXPENSE |
 | `POS` | `pos.cash` | Till | ASSET |
 | `POS` | `pos.card` | Card money of the till on its way to the bank. Without it, the account of the till | ASSET |
@@ -54,6 +56,8 @@ account that is not active any more counts as empty, and the page says so.
 | `AP` | `ap.payment.cash` | Cash or bank paid | ASSET |
 | `AP` | `ap.payment.fee` | Bank charges | EXPENSE |
 | `AP` | `ap.payment.fx_loss` | Payment exchange difference | REVENUE or EXPENSE |
+| `AP` | `ap.advance` | [Advances](../guides/advances.md) to suppliers, an account of their own; empty = none can be recorded | ASSET |
+| `AP` | `ap.advance.difference` | Exchange difference when an advance to a supplier is used; empty = `fx.realized.gain` and `fx.realized.loss` | REVENUE or EXPENSE |
 | `AP` | `ap.debit_note.ap` | Payables on a debit note | LIABILITY |
 | `AP` | `ap.debit_note.expense` | Expense on a debit note | EXPENSE |
 | `AP` | `ap.debit_note.inventory` | Stock on a debit note | ASSET |

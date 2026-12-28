@@ -15,6 +15,8 @@ type Buckets struct {
 	NotDue, Days30, Days60, Days90, Older float64
 	// Unused is money of payments that settles no invoice. It is owed the other way.
 	Unused float64
+	// Advances is money for which there was no invoice yet. It is on an account of its own, so it is not in the total.
+	Advances float64
 }
 
 // Bucket is one of them with its name.
@@ -52,7 +54,9 @@ func receivables(ctx context.Context, db sqlc.DBTX, companyID int64, branchID, c
 	row, err := sqlc.New(db).OpenReceivables(ctx, sqlc.OpenReceivablesParams{AsOf: date(day), CompanyID: companyID, BranchID: optional(branchID), CustomerID: optional(customerID)})
 	open := Buckets{NotDue: row.NotDue, Days30: row.Days30, Days60: row.Days60, Days90: row.Days90, Older: row.Older}
 	if err == nil && branchID == nil { // money of customers has no branch
-		open.Unused, err = sqlc.New(db).UnusedCustomerMoney(ctx, sqlc.UnusedCustomerMoneyParams{AsOf: date(day), CompanyID: companyID, CustomerID: optional(customerID)})
+		var money sqlc.UnusedCustomerMoneyRow
+		money, err = sqlc.New(db).UnusedCustomerMoney(ctx, sqlc.UnusedCustomerMoneyParams{AsOf: date(day), CompanyID: companyID, CustomerID: optional(customerID)})
+		open.Unused, open.Advances = money.Amount, money.Advances
 	}
 	return open, err
 }
@@ -63,7 +67,9 @@ func Payables(ctx context.Context, db sqlc.DBTX, companyID int64, branchID *int6
 	row, err := sqlc.New(db).OpenPayables(ctx, sqlc.OpenPayablesParams{AsOf: date(day), CompanyID: companyID, BranchID: optional(branchID)})
 	open := Buckets{NotDue: row.NotDue, Days30: row.Days30, Days60: row.Days60, Days90: row.Days90, Older: row.Older}
 	if err == nil && branchID == nil {
-		open.Unused, err = sqlc.New(db).UnusedSupplierMoney(ctx, sqlc.UnusedSupplierMoneyParams{AsOf: date(day), CompanyID: companyID})
+		var money sqlc.UnusedSupplierMoneyRow
+		money, err = sqlc.New(db).UnusedSupplierMoney(ctx, sqlc.UnusedSupplierMoneyParams{AsOf: date(day), CompanyID: companyID})
+		open.Unused, open.Advances = money.Amount, money.Advances
 	}
 	return open, err
 }

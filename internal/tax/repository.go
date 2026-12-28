@@ -218,7 +218,7 @@ func scanDocument(row pgx.Row, d *Document) error {
 func (r *Repository) CaptureAPPayment(ctx context.Context, companyID, paymentID, actorID int64) ([]Withholding, error) {
 	var out []Withholding
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT COALESCE(i.company_id,s.company_id),i.id,p.id,p.paid_at,ROUND(a.amount)::bigint,ROUND(i.subtotal)::bigint,ROUND(i.total)::bigint,s.tax_id,w.id,w.article,w.code,w.rate_bps FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id JOIN ap_invoices i ON i.id=a.ap_invoice_id JOIN suppliers s ON s.id=i.supplier_id JOIN tax_withholding_types w ON w.id=i.withholding_type_id JOIN tax_rule_versions rv ON rv.id=w.rule_version_id WHERE p.id=$1 AND COALESCE(i.company_id,s.company_id)=$2 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id) AND w.recognition_event='PAYMENT' AND rv.reviewed_at IS NOT NULL FOR SHARE OF p`, paymentID, companyID)
+		rows, err := tx.Query(ctx, `SELECT COALESCE(i.company_id,s.company_id),i.id,p.id,p.paid_at,ROUND(a.amount)::bigint,ROUND(i.subtotal)::bigint,ROUND(i.total)::bigint,s.tax_id,w.id,w.article,w.code,w.rate_bps FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id JOIN ap_invoices i ON i.id=a.ap_invoice_id JOIN suppliers s ON s.id=i.supplier_id JOIN tax_withholding_types w ON w.id=i.withholding_type_id JOIN tax_rule_versions rv ON rv.id=w.rule_version_id WHERE p.id=$1 AND COALESCE(i.company_id,s.company_id)=$2 AND p.reverses_id IS NULL AND p.advance_account_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id) AND w.recognition_event='PAYMENT' AND rv.reviewed_at IS NOT NULL FOR SHARE OF p`, paymentID, companyID)
 		if err != nil {
 			return err
 		}
@@ -368,12 +368,14 @@ func (r *Repository) CancelPayment(ctx context.Context, tx pgx.Tx, paymentID int
 	if _, err = tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,withholding_record_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign)
 		SELECT l.company_id,$2,l.category,l.withholding_record_id,l.account_id,'AP_PAYMENT_WITHHOLDING_CANCEL',l.source_id,$3::date,l.taxable_base,l.tax_amount,-l.sign
 		FROM tax_ledger_entries l JOIN tax_withholding_records w ON w.id=l.withholding_record_id
-		WHERE w.ap_payment_id=$1 AND l.source_type='AP_PAYMENT_WITHHOLDING'`, paymentID, periodID, day); err != nil {
+		JOIN ap_payments p ON p.id=w.ap_payment_id
+		WHERE w.ap_payment_id=$1 AND l.source_type='AP_PAYMENT_WITHHOLDING' AND (p.advance_account_id IS NULL OR l.source_date<=$3::date)`, paymentID, periodID, day); err != nil {
 		return err
 	}
-	// What was given back since then goes on its own day, as in the ledger, if that is later.
-	rows, err := tx.Query(ctx, `SELECT l.id,GREATEST(l.source_date,$2::date) FROM tax_ledger_entries l JOIN tax_withholding_records w ON w.id=l.withholding_record_id
-		WHERE w.ap_payment_id=$1 AND l.source_type='AP_WITHHOLDING_BACK' ORDER BY l.id`, paymentID, day)
+	// What was given back since then goes on its own day, as in the ledger, if that is later; so does what was withheld when
+	// an advance was used.
+	rows, err := tx.Query(ctx, `SELECT l.id,GREATEST(l.source_date,$2::date) FROM tax_ledger_entries l JOIN tax_withholding_records w ON w.id=l.withholding_record_id JOIN ap_payments p ON p.id=w.ap_payment_id
+		WHERE w.ap_payment_id=$1 AND (l.source_type IN ('AP_WITHHOLDING_BACK','AP_WITHHOLDING_AGAIN') OR l.source_type='AP_PAYMENT_WITHHOLDING' AND p.advance_account_id IS NOT NULL AND l.source_date>$2::date) ORDER BY l.id`, paymentID, day)
 	if err != nil {
 		return err
 	}
@@ -390,7 +392,7 @@ func (r *Repository) CancelPayment(ctx context.Context, tx pgx.Tx, paymentID int
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,withholding_record_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign)
-			SELECT company_id,$2,category,withholding_record_id,account_id,'AP_WITHHOLDING_BACK_CANCEL',source_id,$3::date,taxable_base,tax_amount,-sign FROM tax_ledger_entries WHERE id=$1`, b.ID, periodID, b.Day); err != nil {
+			SELECT company_id,$2,category,withholding_record_id,account_id,source_type||'_CANCEL',source_id,$3::date,taxable_base,tax_amount,-sign FROM tax_ledger_entries WHERE id=$1`, b.ID, periodID, b.Day); err != nil {
 			return err
 		}
 	}

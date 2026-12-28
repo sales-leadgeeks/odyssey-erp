@@ -105,7 +105,7 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 			return hooks.CreateARCreditNoteJournalTx(ctx, tx, &ar.ARCreditNote{ID: note, Total: 10, PostedAt: &now}, receivable)
 		})
 		tx(func(ctx context.Context, tx pgx.Tx) error {
-			return hooks.PostRevaluationTx(ctx, tx, revaluation.Posting{CompanyID: company, RunID: 1<<40 + company, Receivables: rate("5"), Gain: rate("5"), Banks: []revaluation.BankDifference{{Account: debit, Difference: rate("5")}}, Day: now, ActorID: user})
+			return hooks.PostRevaluationTx(ctx, tx, revaluation.Posting{CompanyID: company, RunID: 1<<40 + company, Receivables: rate("5"), Gain: rate("5"), Banks: []revaluation.AccountDifference{{Account: debit, Difference: rate("5")}}, Day: now, ActorID: user})
 		})
 		tx(func(ctx context.Context, tx pgx.Tx) error {
 			return hooks.ReverseARInvoiceJournalTx(ctx, tx, receivable, user)

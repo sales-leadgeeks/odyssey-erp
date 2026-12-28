@@ -448,6 +448,11 @@ func (h *Handler) order(w http.ResponseWriter, r *http.Request) (OrderDocument, 
 	return doc, true
 }
 
+// ShowAdvances puts the advances for an order on its page.
+func (h *Handler) ShowAdvances(of func(r *http.Request, id, party int64, fresh bool) any) {
+	h.advances = of
+}
+
 func (h *Handler) showOrder(w http.ResponseWriter, r *http.Request) {
 	doc, ok := h.order(w, r)
 	if !ok {
@@ -458,8 +463,12 @@ func (h *Handler) showOrder(w http.ResponseWriter, r *http.Request) {
 		h.logger.Error("what is still to come", slog.Any("error", err))
 	}
 	contracts, actor := h.aboutContracts(r.Context(), currentCompany(r), doc.ID), currentUser(r)
-	h.render(w, r, "pages/procurement/po_detail.html", map[string]any{"Order": doc, "Contracts": contracts, "Accepts": h.may(r, "procurement.variance.approve"), "Mine": slices.Contains(contracts.Wrote, actor),
-		"SeesContracts": h.may(r, shared.PermProcurementContractView), "SeesRequests": h.may(r, shared.PermProcurementRFQView), "Edits": h.may(r, "procurement.edit"), "Bills": h.may(r, "finance.ap.create"), "Arrives": len(still) > 0 && !doc.Service && h.may(r, h.receives())}, http.StatusOK)
+	data := map[string]any{"Order": doc, "Contracts": contracts, "Accepts": h.may(r, "procurement.variance.approve"), "Mine": slices.Contains(contracts.Wrote, actor),
+		"SeesContracts": h.may(r, shared.PermProcurementContractView), "SeesRequests": h.may(r, shared.PermProcurementRFQView), "Edits": h.may(r, "procurement.edit"), "Bills": h.may(r, "finance.ap.create"), "Arrives": len(still) > 0 && !doc.Service && h.may(r, h.receives())}
+	if h.advances != nil && (doc.Status == "APPROVED" || doc.Status == "CLOSED") {
+		data["Advances"] = h.advances(r, doc.ID, doc.SupplierID, doc.Status == "APPROVED")
+	}
+	h.render(w, r, "pages/procurement/po_detail.html", data, http.StatusOK)
 }
 
 func (h *Handler) editOrder(w http.ResponseWriter, r *http.Request) {

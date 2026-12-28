@@ -19,6 +19,9 @@ const (
 	PermFinanceARCreditNotePost   = "finance.ar.credit_note.post"
 	PermFinanceARCreditNoteVoid   = "finance.ar.credit_note.void"
 
+	// PermFinanceAPAdvance pays suppliers before there is an invoice.
+	PermFinanceAPAdvance = "finance.ap.advance"
+
 	// Finance automation permissions. Payment duty separation is enforced by
 	// the workflow policy, not by assigning one mutually exclusive global role.
 	PermFinanceAutomationManage        = "finance.automation.manage"
@@ -55,6 +58,7 @@ func FinanceScopes() []string {
 		PermFinanceARCreditNoteCreate,
 		PermFinanceARCreditNotePost,
 		PermFinanceARCreditNoteVoid,
+		PermFinanceAPAdvance,
 		PermFinanceAutomationManage,
 		PermFinanceBankFeedManage,
 		PermFinanceForecastView,

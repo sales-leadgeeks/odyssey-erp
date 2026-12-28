@@ -38,6 +38,35 @@ type moneyAround struct {
 	bank     int64 // a bank account in the currency, which every second payment and refund names
 	ledgered int64 // its account in the ledger
 	named    int
+	advanced int64 // the account of advances, once there is one
+}
+
+// advances chooses an account for advances.
+func (m *moneyAround) advances() {
+	module, kind := "AR", "LIABILITY"
+	if m.side == "ap" {
+		module, kind = "AP", "ASSET"
+	}
+	m.advanced = m.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Advances',$2::account_type,$3) RETURNING id`, "A"+m.side+m.suffix[8:], kind, m.company)
+	m.exec(`INSERT INTO account_mappings(module,key,account_id,company_id) VALUES($1,$2,$3,$4)`, module, m.side+".advance", m.advanced, m.company)
+	m.t.Cleanup(func() { m.exec(`DELETE FROM account_mappings WHERE company_id=$1`, m.company) })
+}
+
+// advance records money without an invoice.
+func (m *moneyAround) advance(amount string) int64 {
+	m.t.Helper()
+	before := m.id(`SELECT COALESCE(MAX(id),0) FROM ` + m.side + `_payments`)
+	m.does("/finance/"+m.side+"/advances", url.Values{"customer_id": {fmt.Sprint(m.customer)}, "supplier_id": {fmt.Sprint(m.supplier)}, "amount": {amount}, "currency": {m.currency}, "method": {"TRANSFER"}})
+	if id := m.id(`SELECT COALESCE(MAX(id),0) FROM ` + m.side + `_payments`); id != before {
+		return id
+	}
+	return 0
+}
+
+// where is the page of the money of a payment.
+func (m *moneyAround) where(payment int64) string {
+	kind := m.text(`SELECT CASE WHEN advance_account_id IS NULL THEN 'credits' ELSE 'advances' END FROM payment_credits WHERE side=$1 AND id=$2`, m.side, payment)
+	return fmt.Sprintf("/finance/%s/%s/%d", m.side, kind, payment)
 }
 
 // banks opens a bank account.
@@ -56,7 +85,7 @@ func (m *moneyAround) rated(rate float64) {
 // does reports whether the program did it, by the page after it.
 func (m *moneyAround) does(path string, form url.Values) bool {
 	m.t.Helper()
-	if m.bank != 0 && (strings.HasSuffix(path, "/payments") || strings.HasSuffix(path, "/refund")) {
+	if m.bank != 0 && (strings.HasSuffix(path, "/payments") || strings.HasSuffix(path, "/advances") || strings.HasSuffix(path, "/refund")) {
 		if m.named++; m.named%2 == 0 {
 			form.Set("bank_account_id", fmt.Sprint(m.bank))
 		}
@@ -118,13 +147,15 @@ func (m *moneyAround) exact(step string) {
 	want := m.text(`SELECT CONCAT_WS(' | ',(SELECT ABS(o.owed-o.unused)::numeric(18,2)||CASE WHEN o.owed<o.unused THEN ' the other way' ELSE '' END FROM (SELECT
 			(SELECT COALESCE(SUM(COALESCE(i.base_amount,i.total)-COALESCE((SELECT SUM(ROUND(a.amount*COALESCE(i.fx_rate,1),2)+a.rounding) FROM `+m.side+`_payment_allocations a WHERE a.`+m.side+`_invoice_id=i.id),0)
 				-COALESCE((SELECT SUM(ROUND(a.amount*i.base_amount/i.total,2)+a.rounding) FROM `+notes+`_allocations a WHERE a.`+m.side+`_invoice_id=i.id),0)),0) FROM `+m.side+`_invoices i WHERE `+company+`=$1 AND i.status IN ('POSTED','PAID')) AS owed,
-			(SELECT COALESCE(SUM(ROUND(u.amount*u.rate,2)),0) FROM unused_money(CURRENT_DATE) u WHERE u.side=$2 AND u.company_id=$1) AS unused) o),
+			(SELECT COALESCE(SUM(ROUND(u.amount*u.rate,2)),0) FROM unused_money(CURRENT_DATE) u WHERE u.side=$2 AND u.company_id=$1 AND u.advance_account_id IS NULL) AS unused) o),
 		(SELECT COALESCE(SUM(tax_amount*sign),0)::numeric(18,2) FROM tax_ledger_entries WHERE company_id=$1 AND category='PPh23'))`, m.company, m.side)
 	require.Equal(m.t, want, got, step)
 	require.Equal(m.t, "0", m.text(`SELECT COUNT(*)::text FROM `+m.side+`_invoices i WHERE `+company+`=$1 AND i.status='PAID' AND (SELECT b.balance FROM invoice_balances b WHERE b.side=$2 AND b.id=i.id)<>0`, m.company, m.side), step+": a settled invoice is open")
 	require.Equal(m.t, "0", m.text(`SELECT COUNT(*)::text FROM `+m.side+`_invoices i WHERE `+company+`=$1 AND i.status='PAID' AND i.base_amount<>COALESCE((SELECT SUM(ROUND(a.amount*COALESCE(i.fx_rate,1),2)+a.rounding) FROM `+m.side+`_payment_allocations a WHERE a.`+m.side+`_invoice_id=i.id),0)
 		+COALESCE((SELECT SUM(ROUND(a.amount*i.base_amount/i.total,2)+a.rounding) FROM `+notes+`_allocations a WHERE a.`+m.side+`_invoice_id=i.id),0)`, m.company), step+": cents of a settled invoice stay in the ledger")
 	require.Equal(m.t, "0", m.text(`SELECT COUNT(*)::text FROM unused_money(CURRENT_DATE) u WHERE u.side=$2 AND u.company_id=$1 AND (u.amount<0 OR u.amount<>COALESCE((SELECT k.open FROM payment_credits k WHERE k.side=u.side AND k.id=u.payment_id),0))`, m.company, m.side), step+": unused money differs")
+	require.Equal(m.t, m.text(`SELECT COALESCE(SUM(ROUND(u.amount*u.rate,2)),0)::numeric(18,2)::text FROM unused_money(CURRENT_DATE) u WHERE u.side=$2 AND u.company_id=$1 AND u.advance_account_id IS NOT NULL`, m.company, m.side),
+		m.text(`SELECT (COALESCE(SUM(debit-credit),0)*$2)::numeric(18,2)::text FROM journal_lines WHERE account_id=$1`, m.advanced, map[string]int{"ar": -1, "ap": 1}[m.side]), step+": advances in the ledger")
 	if m.bank == 0 {
 		return
 	}
@@ -140,13 +171,58 @@ func newMoneyAround(t *testing.T, side, currency string) *moneyAround {
 	return &moneyAround{withheld: w, side: side, currency: currency, customer: w.id(`INSERT INTO customers(code,name,company_id,created_by) VALUES('FM-'||$1,'Pelanggan FM',$2,$3) RETURNING id`, w.suffix, w.company, w.user)}
 }
 
+// TestARefundIsTakenBackAfterAUse: the cents of what is free round another way once an invoice has used some of it, and
+// nothing stays on the account, also not when the payment is reversed afterwards.
+func TestARefundIsTakenBackAfterAUse(t *testing.T) {
+	for _, side := range []string{"ar", "ap"} {
+		for _, kind := range []string{"credits", "advances"} {
+			t.Run(side+" "+kind, func(t *testing.T) {
+				m := newMoneyAround(t, side, "USD")
+				m.advances()
+				m.rated(15873.21)
+				for _, c := range [][2]string{{"5.17", "20.90"}, {"7.69", "39.97"}} {
+					payment := int64(0)
+					if kind == "advances" {
+						payment = m.advance("100")
+					} else {
+						payment = m.paid(m.post("50", 0), "150", "50")
+					}
+					where := m.where(payment)
+					require.Contains(t, where, kind)
+					require.Equal(t, "100.00", m.open(payment))
+					require.True(t, m.does(where+"/refund", url.Values{"amount": {c[0]}, "day": {time.Now().Format(time.DateOnly)}, "note": {"x"}}))
+					invoice := m.post("50", 0)
+					require.True(t, m.does(where+"/settle", url.Values{"invoice_id": {fmt.Sprint(invoice)}, "amount": {c[1]}}))
+					m.exact("used " + c[1])
+					refund := m.id(`SELECT id FROM `+side+`_payments WHERE refunds_id=$1`, payment)
+					require.True(t, m.does(fmt.Sprintf("%s/refunds/%d/reverse", where, refund), url.Values{"note": {"x"}}))
+					m.exact("refund of " + c[0] + " taken back")
+					require.EqualValues(t, 1, m.id(`SELECT ABS(SUM(ROUND(base_amount*100)))::bigint FROM `+side+`_payments WHERE refunds_id=$1`, payment), "a cent")
+					require.True(t, m.does(fmt.Sprintf("/finance/%s/payment-reversals/%d", side, payment), url.Values{"day": {time.Now().Format(time.DateOnly)}, "reason": {"x"}}))
+					m.exact("reversed")
+				}
+			})
+		}
+	}
+}
+
 // TestMoneyMovesInAnyOrder: whatever is done with payments, notes and unused money, at whatever rates, the ledger has
 // what the documents say.
 func TestMoneyMovesInAnyOrder(t *testing.T) {
-	for _, c := range []struct{ side, currency string }{{"ar", "USD"}, {"ap", "USD"}, {"ap", "IDR"}} {
-		t.Run(c.side+" "+c.currency, func(t *testing.T) {
+	for _, c := range []struct {
+		side, currency string
+		advances       bool
+	}{{"ar", "USD", false}, {"ap", "USD", false}, {"ap", "IDR", false}, {"ar", "USD", true}, {"ap", "USD", true}, {"ap", "IDR", true}} {
+		name, actions := c.side+" "+c.currency, 12
+		if c.advances {
+			name, actions = name+" with advances", 17
+		}
+		t.Run(name, func(t *testing.T) {
 			m := newMoneyAround(t, c.side, c.currency)
 			m.banks()
+			if c.advances {
+				m.advances()
+			}
 			kinds := []int64{0}
 			if c.side == "ap" {
 				kinds = []int64{0, m.kind, m.withInvoice()}
@@ -187,7 +263,7 @@ func TestMoneyMovesInAnyOrder(t *testing.T) {
 				m.rated(15000 + float64(random.Intn(200000))/100)
 				var what string
 				var ok bool
-				action := random.Intn(12)
+				action := random.Intn(actions + 1)
 				if len(invoices) < 2 {
 					action = 0
 				} else if len(payments) == 0 {
@@ -234,23 +310,54 @@ func TestMoneyMovesInAnyOrder(t *testing.T) {
 					if random.Intn(2) == 0 {
 						part = fmt.Sprintf("%.2f", most)
 					}
-					ok = m.does(fmt.Sprintf("/finance/%s/credits/%d/settle", c.side, payment), url.Values{"invoice_id": {fmt.Sprint(invoice)}, "amount": {part}})
+					ok = m.does(m.where(payment)+"/settle", url.Values{"invoice_id": {fmt.Sprint(invoice)}, "amount": {part}})
 				case action == 9:
 					what = "refund"
 					payment := one(`SELECT id FROM payment_credits WHERE side=$1 AND company_id=$2 AND open>1 ORDER BY id`, c.side, m.company)
 					if payment == 0 {
 						continue
 					}
-					ok = m.does(fmt.Sprintf("/finance/%s/credits/%d/refund", c.side, payment), url.Values{"amount": {amount(number(`SELECT open FROM payment_credits WHERE side=$1 AND id=$2`, c.side, payment))}, "day": {time.Now().Format(time.DateOnly)}, "note": {"x"}})
-					if ok && random.Intn(2) == 0 {
-						what = "refund taken back"
-						ok = m.does(fmt.Sprintf("/finance/%s/credits/%d/refunds/%d/reverse", c.side, payment, m.id(`SELECT MAX(id) FROM `+c.side+`_payments WHERE refunds_id=$1`, payment)), url.Values{"note": {"x"}})
+					ok = m.does(m.where(payment)+"/refund", url.Values{"amount": {amount(number(`SELECT open FROM payment_credits WHERE side=$1 AND id=$2`, c.side, payment))}, "day": {time.Now().Format(time.DateOnly)}, "note": {"x"}})
+				case action == actions: // whatever has happened to its payment since then
+					what = "refund taken back"
+					refund := one(`SELECT r.id FROM `+c.side+`_payments r JOIN payment_credits k ON k.side=$1 AND k.id=r.refunds_id WHERE k.company_id=$2 AND r.amount<0 AND NOT EXISTS (SELECT 1 FROM `+c.side+`_payments b WHERE b.reverses_id=r.id) ORDER BY 1`, c.side, m.company)
+					if refund == 0 {
+						continue
 					}
+					ok = m.does(fmt.Sprintf("%s/refunds/%d/reverse", m.where(m.id(`SELECT refunds_id FROM `+c.side+`_payments WHERE id=$1`, refund)), refund), url.Values{"note": {"x"}})
 				case action == 10:
 					what = "reverse"
 					before := m.id(`SELECT COUNT(*) FROM ` + c.side + `_payments`)
-					m.does(fmt.Sprintf("/finance/%s/payment-reversals/%d", c.side, one(`SELECT p.id FROM `+c.side+`_payments p WHERE p.amount>0 AND p.id=ANY($1) AND NOT EXISTS (SELECT 1 FROM `+c.side+`_payments r WHERE p.id IN (r.reverses_id,r.refunds_id)) ORDER BY 1`, payments)), url.Values{"day": {time.Now().Format(time.DateOnly)}, "reason": {"x"}})
+					m.does(fmt.Sprintf("/finance/%s/payment-reversals/%d", c.side, one(`SELECT p.id FROM `+c.side+`_payments p WHERE p.amount>0 AND p.id=ANY($1) AND NOT EXISTS (SELECT 1 FROM `+c.side+`_payments r WHERE r.reverses_id=p.id OR r.refunds_id=p.id AND r.amount<0 AND NOT EXISTS (SELECT 1 FROM `+c.side+`_payments b WHERE b.reverses_id=r.id)) ORDER BY 1`, payments)), url.Values{"day": {time.Now().Format(time.DateOnly)}, "reason": {"x"}})
 					ok = m.id(`SELECT COUNT(*) FROM `+c.side+`_payments`) > before
+				case action == 12 || action == 13:
+					what = "advance"
+					if id := m.advance(amount(unit * 2)); id != 0 {
+						payments, ok = append(payments, id), true
+					}
+				case action == 14 || action == 15:
+					what = "use an advance"
+					payment := one(`SELECT id FROM payment_credits WHERE side=$1 AND company_id=$2 AND open>0 AND advance_account_id IS NOT NULL ORDER BY id`, c.side, m.company)
+					invoice := one(`SELECT id FROM invoice_balances WHERE side=$1 AND company_id=$2 AND balance>=1 AND status='POSTED' ORDER BY id`, c.side, m.company)
+					most := number(`SELECT LEAST((SELECT open FROM payment_credits WHERE side=$1 AND id=$2),(SELECT b.balance-COALESCE(w.due,0) FROM invoice_balances b LEFT JOIN ap_invoice_withholding w ON b.side='ap' AND w.ap_invoice_id=b.id WHERE b.side=$1 AND b.id=$3))`, c.side, payment, invoice)
+					if payment == 0 || invoice == 0 || most < 1 {
+						continue
+					}
+					part := amount(most)
+					if random.Intn(2) == 0 {
+						part = fmt.Sprintf("%.2f", most)
+					}
+					if ok = m.does(m.where(payment)+"/settle", url.Values{"invoice_id": {fmt.Sprint(invoice)}, "amount": {part}}); ok && c.side == "ap" && m.id(`SELECT COUNT(*) FROM ap_payment_allocations WHERE ap_payment_id=$1 AND ap_invoice_id=$2 AND withheld>0`, payment, invoice) > 0 {
+						done["with tax"]++
+					}
+				case action == 16:
+					what = "take a use back"
+					payment := one(`SELECT p.id FROM `+c.side+`_payments p JOIN `+c.side+`_payment_allocations a ON a.`+c.side+`_payment_id=p.id WHERE p.company_id=$1 AND p.advance_account_id IS NOT NULL AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM `+c.side+`_payments r WHERE r.reverses_id=p.id) GROUP BY p.id,a.`+c.side+`_invoice_id HAVING SUM(a.amount)>0 ORDER BY 1`, m.company)
+					if payment == 0 {
+						continue
+					}
+					invoice := one(`SELECT `+c.side+`_invoice_id FROM `+c.side+`_payment_allocations WHERE `+c.side+`_payment_id=$1 GROUP BY 1 HAVING SUM(amount)>0 ORDER BY 1`, payment)
+					ok = m.does(fmt.Sprintf("%s/invoices/%d/release", m.where(payment), invoice), url.Values{"note": {"x"}})
 				default:
 					what = "void"
 					invoice := some(invoices)
@@ -263,7 +370,13 @@ func TestMoneyMovesInAnyOrder(t *testing.T) {
 				m.exact(fmt.Sprintf("step %d: %s %v", i, what, ok))
 			}
 			t.Log(done)
-			for _, what := range []string{"invoice", "pay", "pay too much", "note", "use", "refund", "refund taken back", "reverse", "void"} {
+			whats := []string{"invoice", "pay", "pay too much", "note", "use", "refund", "refund taken back", "reverse", "void"}
+			if c.advances {
+				if whats = append(whats, "advance", "use an advance", "take a use back"); c.side == "ap" {
+					whats = append(whats, "with tax")
+				}
+			}
+			for _, what := range whats {
 				require.GreaterOrEqual(t, done[what], 2, "%s: %v", what, done)
 			}
 		})
@@ -354,5 +467,5 @@ func TestRefundsWaitForNobody(t *testing.T) {
 	m.exact("refunds")
 	m.exec(`UPDATE ar_payments SET fx_rate=NULL WHERE id=$1`, money[0])
 	require.ErrorIs(t, service.Refund(t.Context(), credits.Receivable, m.company, m.user, money[0], "1", shared.BusinessToday(), "x", 0), credits.ErrUnrated)
-	require.ErrorIs(t, service.Settle(t.Context(), credits.Receivable, m.company, m.user, money[0], m.post("10", 0), "1"), credits.ErrUnrated)
+	require.ErrorIs(t, service.Settle(t.Context(), credits.Receivable, m.company, m.user, money[0], m.post("10", 0), "1", ""), credits.ErrUnrated)
 }

@@ -34,6 +34,8 @@
                     <td>
                         {{if .APInvoiceID}}
                         <a href="/finance/ap/invoices/{{.APInvoiceID}}">Invoice #{{.APInvoiceID}}</a>
+                        {{else if .AdvanceID}}
+                        <a href="/finance/ap/advances/{{.AdvanceID}}">Uang muka / Advance</a>
                         {{else}}
                         -
                         {{end}}

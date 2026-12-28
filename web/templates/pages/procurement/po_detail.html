@@ -90,6 +90,7 @@
             <button type="submit" class="btn btn--secondary">Masukkan faktur / Enter the invoice</button>
         </form>
         {{ end }}
+        {{ template "partials/finance/advances.html" .Data.Advances }}
         {{ template "partials/documents/files.html" . }}
     </div>
 </div>

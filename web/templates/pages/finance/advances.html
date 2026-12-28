@@ -1,0 +1,35 @@
+{{ define "pages/finance/advances.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $side := .Data.Side }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ if eq $side "ar" }}Uang muka pelanggan / Advances of customers{{ else }}Uang muka kepada pemasok / Advances to suppliers{{ end }}</h1>
+            <p class="page-subtitle">{{ if eq $side "ar" }}Uang yang dibayar pelanggan sebelum ada faktur. Ada di akun tersendiri sampai dipakai untuk faktur atau dikembalikan. / Money that customers pay before there is an invoice. It is on an account of its own until invoices use it or it is paid back.{{ else }}Uang yang kita bayar sebelum ada faktur pemasok. Ada di akun tersendiri sampai dipakai untuk faktur atau dikembalikan. / Money that we pay before there is an invoice of the supplier. It is on an account of its own until invoices use it or it is paid back.{{ end }}</p>
+        </div>
+        <div class="page-header__actions">{{ if .Data.Settings }}<a href="/accounting/advances" class="btn btn--secondary">Pilihan / Choices</a>{{ end }}{{ if .Data.Records }}<a href="/finance/{{ $side }}/advances/new" class="btn btn--primary">Catat uang muka / Record an advance</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert"><span>{{ . }}</span></div>{{ end }}
+        <section class="card mb-6">
+            <div class="table-wrap"><table class="table" aria-label="Uang muka / Advances">
+                <thead><tr><th scope="col">{{ if eq $side "ar" }}Pelanggan / Customer{{ else }}Pemasok / Supplier{{ end }}</th><th scope="col">Uang muka / Advance</th><th scope="col">Tanggal / Day</th><th scope="col">Pesanan / Order</th><th scope="col" class="numeric-right">Belum dipakai / Unused</th></tr></thead>
+                <tbody>{{ range .Data.Advances }}<tr><td data-verbatim>{{ .Party }}</td><td><a href="/finance/{{ $side }}/advances/{{ .ID }}" data-verbatim>{{ .Number }}</a></td><td>{{ formatDate .PaidAt }}</td><td>{{ if .Order }}<span data-verbatim>{{ .Order }}</span>{{ else }}—{{ end }}</td><td class="numeric-right">{{ if .Left }}{{ formatCurrency .Currency .Open }}{{ else }}<span class="badge badge--muted">Habis dipakai / Used up</span>{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="5" class="table-empty">Belum ada uang muka / No advances yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section class="card" aria-labelledby="ledger">
+            <h2 class="card__title" id="ledger">Dibandingkan dengan buku besar / Compared with the ledger</h2>
+            <form method="get" class="filters-form filters-grid mt-4"><div class="form-group col"><label class="form-label" for="day">Pada akhir hari / At the end of</label><input class="form-input" type="date" id="day" name="day" value="{{ .Data.Day }}" required></div><div class="form-group col-auto"><button type="submit" class="btn btn--secondary">Tampilkan / Show</button></div></form>
+            {{ if .Data.Balances }}
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="ledger">
+                <thead><tr><th scope="col">Akun / Account</th><th scope="col" class="numeric-right">Uang muka / Advances</th><th scope="col" class="numeric-right">Buku besar / Ledger</th><th scope="col" class="numeric-right">Selisih / Difference</th></tr></thead>
+                <tbody>{{ range .Data.Balances }}<tr><td data-verbatim>{{ .Account }}</td><td class="numeric-right">{{ formatDecimal .Advances }}</td><td class="numeric-right">{{ formatDecimal .Ledger }}</td><td class="numeric-right">{{ formatDecimal .Difference }}</td></tr>{{ end }}</tbody>
+            </table></div>
+            <p class="text-muted text-sm mt-4">Dalam mata uang perusahaan, dengan kurs masing-masing uang muka. Selisih berasal dari jurnal manual pada akun itu, atau pada hari terakhir bulan yang direvaluasi. / In the currency of the company, each advance at its own rate. A difference comes from manual journals on that account, or from the last day of a month that was revalued.</p>
+            {{ else }}<div class="alert alert--warning mt-4" role="status"><span>Belum ada akun untuk uang muka, sehingga tidak ada yang dapat dicatat. Pilih di <a href="/accounting/account-mappings">Pemetaan akun</a>. / There is no account for advances yet, so none can be recorded. Choose one under <a href="/accounting/account-mappings">Account mappings</a>.</span></div>{{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

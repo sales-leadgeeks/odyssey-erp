@@ -34,6 +34,7 @@ type Handler struct {
 	choices     *choices.Service
 	documentsOf *Repository
 	details     bool
+	advances    func(r *http.Request, id, party int64, fresh bool) any
 	suppliers   func(chi.Router)
 }
 

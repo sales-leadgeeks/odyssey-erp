@@ -62,7 +62,7 @@ var lists = []list{
 			FROM sales_orders o WHERE o.company_id=$1 AND o.customer_id=$2 AND o.status<>'DRAFT' AND (o.status<>'CANCELLED' OR o.confirmed_at IS NOT NULL) ORDER BY o.id DESC LIMIT 200`},
 	{Kind: "CUSTOMER", Name: "payments", Title: "Pembayaran / Payments", Columns: []column{columnNumber, columnDate, {"Cara / Method", "text"}, columnAmount},
 		query: `SELECT p.number,(p.paid_at AT TIME ZONE 'Asia/Jakarta')::date,COALESCE(p.method,''),p.amount::float8,p.currency::text
-			FROM ar_payments p JOIN ar_invoices i ON i.id=p.ar_invoice_id JOIN customers c ON c.id=i.customer_id AND c.company_id=$1 WHERE i.customer_id=$2 ORDER BY p.id DESC LIMIT 200`},
+			FROM ar_payments p LEFT JOIN ar_invoices i ON i.id=p.ar_invoice_id JOIN customers c ON c.id=COALESCE(p.customer_id,i.customer_id) AND c.company_id=$1 WHERE c.id=$2 AND p.opening_id IS NULL ORDER BY p.id DESC LIMIT 200`},
 	{Kind: "CUSTOMER", Name: "credit-notes", Title: "Nota kredit / Credit notes", Columns: []column{columnNumber, columnDate, columnState, columnAmount},
 		query: `SELECT n.number,(COALESCE(n.posted_at,n.created_at) AT TIME ZONE 'Asia/Jakarta')::date,n.status::text,n.total::float8,n.currency::text
 			FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id AND c.company_id=$1 WHERE n.customer_id=$2 AND (n.status::text IN ('POSTED','PAID') OR n.status::text='VOID' AND n.posted_at IS NOT NULL) ORDER BY n.id DESC LIMIT 200`},
