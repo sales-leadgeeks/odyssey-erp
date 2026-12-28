@@ -19,6 +19,14 @@
                 <label class="check"><input class="check__input" type="radio" name="revalued" value="yes"{{ if .Data.Settings.Revalued }} checked{{ end }}> <span>Direvaluasi seperti piutang dan utang yang terbuka / Are revalued like open receivables and payables</span></label>
                 <p class="text-muted text-sm">Berlaku untuk revaluasi yang diposting sesudahnya. Selisih kurs saat uang muka dipakai masuk ke akun yang dipilih di Pemetaan akun, atau ke laba dan rugi kurs terealisasi. / It holds for revaluations that are posted from then on. The exchange difference when an advance is used goes to the account that is chosen under Account mappings, or to realized exchange gain and loss.</p>
             </fieldset>
+            <fieldset class="form-group"{{ if not .Data.Changes }} disabled{{ end }}>
+                <legend class="form-label">PPN atas uang muka / VAT on advances</legend>
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="customer_vat_from">Uang muka pelanggan, sejak / Advances of customers, from</label><input class="form-input" type="date" id="customer_vat_from" name="customer_vat_from" value="{{ with .Data.Settings.CustomerVAT }}{{ .Format "2006-01-02" }}{{ end }}"></div>
+                    <div class="form-group"><label class="form-label" for="supplier_vat_from">Uang muka kepada pemasok, sejak / Advances to suppliers, from</label><input class="form-input" type="date" id="supplier_vat_from" name="supplier_vat_from" value="{{ with .Data.Settings.SupplierVAT }}{{ .Format "2006-01-02" }}{{ end }}"></div>
+                </div>
+                <p class="text-muted text-sm">Kosong: tidak pernah. Sejak hari itu, siapa pun yang mencatat uang muka memilih tarif PPN-nya atau tanpa PPN; tarifnya dari pengaturan pajak. PPN-nya masuk ke masa pajak bulan itu, dan kembali ketika faktur memakai uang mukanya. Hanya untuk pembukuan dalam rupiah. / Empty: never. From that day, whoever records an advance chooses its VAT rate or no VAT; the rates are those of the tax settings. The VAT is in the tax period of that month, and goes back when an invoice uses the advance. Only for books in rupiah.</p>
+            </fieldset>
             {{ if .Data.Changes }}<div class="form-actions"><button type="submit" class="btn btn--primary">Simpan / Save</button></div>{{ end }}
         </form>
     </div>

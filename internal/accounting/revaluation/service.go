@@ -233,9 +233,9 @@ UNION ALL
 SELECT UPPER(u.side)||CASE WHEN u.advance_account_id IS NULL THEN '_CREDIT' ELSE '_ADVANCE' END,u.payment_id,
 	COALESCE(CASE u.side WHEN 'ar' THEN (SELECT p.number FROM ar_payments p WHERE p.id=u.payment_id) ELSE (SELECT p.number FROM ap_payments p WHERE p.id=u.payment_id) END,''),
 	COALESCE(CASE u.side WHEN 'ar' THEN (SELECT c.name FROM customers c WHERE c.id=u.party_id) ELSE (SELECT s.name FROM suppliers s WHERE s.id=u.party_id) END,''),
-	u.currency,u.amount::text,ROUND(u.amount*u.rate,2)::text,
+	u.currency,(u.amount-u.vat)::text,(ROUND(u.amount*u.rate,2)-u.vat_base)::text,
 	CASE WHEN EXISTS (SELECT 1 FROM ar_payments p WHERE u.side='ar' AND p.id=u.payment_id AND (COALESCE(p.fx_rate,0)=0 OR p.fx_rate=1 AND p.fx_rate_source='INTERNAL')) OR EXISTS (SELECT 1 FROM ap_payments p WHERE u.side='ap' AND p.id=u.payment_id AND (COALESCE(p.fx_rate,0)=0 OR p.fx_rate=1 AND p.fx_rate_source='INTERNAL')) THEN 'RATE' ELSE '' END,COALESCE(u.advance_account_id,0)
-FROM unused_money($2::date) u JOIN companies co ON co.id=u.company_id WHERE co.id=$1 AND u.currency<>COALESCE(co.base_currency,'IDR') AND u.amount<>0
+FROM unused_money($2::date) u JOIN companies co ON co.id=u.company_id WHERE co.id=$1 AND u.currency<>COALESCE(co.base_currency,'IDR') AND u.amount-u.vat<>0
 	AND (u.advance_account_id IS NULL OR COALESCE($4::boolean,(SELECT s.revalued FROM company_advance_settings s WHERE s.company_id=$1),FALSE))
 UNION ALL
 -- Bank accounts by their account in the ledger: what is on them, without rows of statements that nobody has booked yet,

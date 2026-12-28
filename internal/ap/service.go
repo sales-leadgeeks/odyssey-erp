@@ -66,6 +66,7 @@ type Service struct {
 	fxResolver         FXRateResolver
 	audit              AuditPort
 	free               Freer // nil: a note cannot be more than what is open on its invoice
+	planned            PlannedAdvances
 }
 
 // legacyFloat is only used to populate UI-compatible float fields after the
@@ -157,6 +158,16 @@ func (s *Service) SetIntegrationHandler(handler procurement.IntegrationHandler) 
 
 // KeepCredits lets notes be more than what is open on their invoice.
 func (s *Service) KeepCredits(free Freer) { s.free = free }
+
+// PlannedAdvances uses the advances that somebody chose for an invoice when it is posted: Hold locks them before the
+// journal, and Use settles the invoice with them.
+type PlannedAdvances interface {
+	Hold(ctx context.Context, tx pgx.Tx, companyID, invoiceID int64) error
+	Use(ctx context.Context, tx pgx.Tx, companyID, invoiceID, actorID int64) error
+}
+
+// UseAdvances lets invoices use advances as they are posted.
+func (s *Service) UseAdvances(planned PlannedAdvances) { s.planned = planned }
 
 func (s *Service) SetTaxService(service TaxServicePort) { s.tax = service }
 
@@ -420,6 +431,11 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 			return err
 		}
 		// Before the journal, which locks the ledger: a payment takes its locks in this order, too.
+		if s.planned != nil {
+			if err := s.planned.Hold(txctx, tx.PGXTx(), input.CompanyID, inv.ID); err != nil {
+				return err
+			}
+		}
 		withheld, err := s.deductWithInvoice(txctx, tx, inv.ID)
 		if err != nil {
 			return err
@@ -441,6 +457,11 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 		}
 		if err := s.withholdWithInvoice(txctx, tx, input.CompanyID, inv.ID, withheld, input.PostedBy); err != nil {
 			return err
+		}
+		if s.planned != nil {
+			if err := s.planned.Use(txctx, tx.PGXTx(), input.CompanyID, inv.ID, input.PostedBy); err != nil {
+				return err
+			}
 		}
 		return s.auditTx(txctx, tx, shared.AuditLog{ActorID: input.PostedBy, Action: "post", Entity: "ap_invoice", EntityID: strconv.FormatInt(inv.ID, 10), Meta: map[string]any{"fx_rate": valuation.Rate.String()}})
 	}); err != nil {

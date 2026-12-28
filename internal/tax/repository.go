@@ -89,6 +89,37 @@ func (r *Repository) CaptureRefund(ctx context.Context, companyID, id, actorID i
 		FROM pos_refunds f JOIN pos_tickets t ON t.id=f.ticket_id WHERE f.id=$1 AND t.company_id=$2 AND t.completed_at IS NOT NULL AND EXISTS (SELECT 1`+linesBack+`)`)
 }
 
+// CaptureAdvance records the VAT of an advance on the day when the money came or went; and with the other sign what gives
+// it back: money that was paid back, and the reversal of the payment. One from the opening balances has had its tax invoice
+// in the old books. side is ar or ap.
+func (r *Repository) CaptureAdvance(ctx context.Context, companyID int64, side string, id, actorID int64) (Document, error) {
+	if side == "ap" {
+		return r.capture(ctx, companyID, id, actorID, `SELECT p.company_id,p.id,'AP_ADVANCE',p.number||COALESCE(' · '||NULLIF(p.tax_number,''),''),CASE WHEN p.vat_base>0 THEN 'INVOICE' ELSE 'DEBIT_NOTE' END,'INPUT',p.paid_at::timestamptz,s.name,COALESCE(s.tax_id,''),`+paidInAdvance+`,SIGN(p.vat_base)::smallint
+			FROM ap_payments p JOIN suppliers s ON s.id=p.supplier_id WHERE p.id=$1 AND p.company_id=$2 AND p.vat_base<>0 AND p.opening_id IS NULL FOR NO KEY UPDATE OF p`)
+	}
+	return r.capture(ctx, companyID, id, actorID, `SELECT p.company_id,p.id,'AR_ADVANCE',p.number,CASE WHEN p.vat_base>0 THEN 'INVOICE' ELSE 'CREDIT_NOTE' END,'OUTPUT',p.paid_at,c.name,COALESCE(c.tax_id,''),`+paidInAdvance+`,SIGN(p.vat_base)::smallint
+		FROM ar_payments p JOIN customers c ON c.id=p.customer_id WHERE p.id=$1 AND p.company_id=$2 AND p.vat_base<>0 AND p.opening_id IS NULL FOR NO KEY UPDATE OF p`)
+}
+
+// CaptureAdvanceUse records that an invoice has used an advance, whose VAT was recorded when it came: it is less by that, on
+// the day of the use. Taking the use back has the other sign.
+func (r *Repository) CaptureAdvanceUse(ctx context.Context, companyID int64, side string, id, actorID int64) (Document, error) {
+	if side == "ap" {
+		return r.capture(ctx, companyID, id, actorID, `SELECT p.company_id,a.id,'AP_ADVANCE_USE',i.number||' < '||p.number,CASE WHEN a.vat_base>0 THEN 'DEBIT_NOTE' ELSE 'INVOICE' END,'INPUT',COALESCE(a.applied_on,p.paid_at)::timestamptz,s.name,COALESCE(s.tax_id,''),`+usedByAP+`,-SIGN(a.vat_base)::smallint
+			FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id JOIN ap_invoices i ON i.id=a.ap_invoice_id JOIN suppliers s ON s.id=p.supplier_id WHERE a.id=$1 AND p.company_id=$2 AND a.vat_base<>0 FOR NO KEY UPDATE OF p`)
+	}
+	return r.capture(ctx, companyID, id, actorID, `SELECT p.company_id,a.id,'AR_ADVANCE_USE',i.number||' < '||p.number,CASE WHEN a.vat_base>0 THEN 'CREDIT_NOTE' ELSE 'INVOICE' END,'OUTPUT',COALESCE(a.applied_on,p.paid_at::date)::timestamptz,c.name,COALESCE(c.tax_id,''),`+usedByAR+`,-SIGN(a.vat_base)::smallint
+		FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id JOIN ar_invoices i ON i.id=a.ar_invoice_id JOIN customers c ON c.id=p.customer_id WHERE a.id=$1 AND p.company_id=$2 AND a.vat_base<>0 FOR NO KEY UPDATE OF p`)
+}
+
+// Whether the amounts are in rupiah, and those without VAT, of VAT and together: of a payment p, and of what an allocation a
+// of it uses, which is without what was withheld from a supplier.
+const (
+	paidInAdvance = `p.base_currency='IDR',(ROUND(ABS(p.base_amount))-ABS(p.vat_base))::bigint,ABS(p.vat_base)::bigint,ROUND(ABS(p.base_amount))::bigint`
+	usedByAR      = `p.base_currency='IDR',(ROUND(ABS(a.amount*p.fx_rate))-ABS(a.vat_base))::bigint,ABS(a.vat_base)::bigint,ROUND(ABS(a.amount*p.fx_rate))::bigint`
+	usedByAP      = `p.base_currency='IDR',(ROUND(ABS((a.amount-a.withheld)*p.fx_rate))-ABS(a.vat_base))::bigint,ABS(a.vat_base)::bigint,ROUND(ABS((a.amount-a.withheld)*p.fx_rate))::bigint`
+)
+
 const documentColumns = `id,company_id,tax_period_id,source_id,rule_version_id,source_type,source_number,document_kind,direction,COALESCE(tax_number,''),counterparty_name,counterparty_tax_id,issue_date,ROUND(taxable_base)::bigint,ROUND(vat_amount)::bigint,ROUND(gross_amount)::bigint,sign,status`
 
 func (r *Repository) capture(ctx context.Context, companyID, sourceID, actorID int64, query string) (result Document, err error) {
@@ -140,7 +171,9 @@ func (r *Repository) captureOnce(ctx context.Context, companyID, sourceID, actor
 			return ErrConfiguration
 		}
 		taxNumber := s.number
-		if retail || coretax && s.direction == "OUTPUT" {
+		if ofAdvance(s.sourceType) && (s.sourceType != "AR_ADVANCE" || s.sign < 0) {
+			taxNumber = "" // the tax invoice of an invoice says what an advance has had, and that of a supplier is in the number
+		} else if retail || coretax && s.direction == "OUTPUT" {
 			taxNumber = "" // Coretax gives it, if it has one
 		} else if s.direction == "OUTPUT" {
 			err = tx.QueryRow(ctx, `UPDATE tax_invoice_number_ranges SET next_number=next_number+1 WHERE id=(SELECT id FROM tax_invoice_number_ranges WHERE company_id=$1 AND effective_from<=$2::date AND (effective_to IS NULL OR effective_to >= $2::date) AND next_number<=range_end ORDER BY effective_from DESC,id FOR UPDATE LIMIT 1) RETURNING prefix||LPAD((next_number-1)::text,`+writtenDigits+`,'0')`, s.companyID, s.postedAt).Scan(&taxNumber)
@@ -304,6 +337,9 @@ func cancelDocument(ctx context.Context, tx pgx.Tx, companyID, documentID, actor
 	} else if err != nil {
 		return err
 	}
+	if ofAdvance(sourceType) {
+		return ErrOfAdvance
+	}
 	periodID, day, err := today(ctx, tx, companyID, periodID)
 	if err != nil {
 		return err
@@ -410,6 +446,8 @@ func (r *Repository) OutstandingCaptures(ctx context.Context, companyID int64) (
 			UNION ALL SELECT i.number, COALESCE(i.company_id,v.company_id) FROM ap_invoices i JOIN suppliers v ON v.id=i.supplier_id WHERE o.source_type='AP_INVOICE' AND i.id=o.source_id
 			UNION ALL SELECT n.number, v.company_id FROM ap_debit_notes n JOIN suppliers v ON v.id=n.supplier_id WHERE o.source_type='AP_DEBIT_NOTE' AND n.id=o.source_id
 			UNION ALL SELECT t.number, t.company_id FROM pos_tickets t WHERE t.id=CASE o.source_type WHEN 'POS_TICKET' THEN o.source_id WHEN 'POS_REFUND' THEN (SELECT f.ticket_id FROM pos_refunds f WHERE f.id=o.source_id) END AND o.last_error IS NOT NULL
+			UNION ALL SELECT p.number, p.company_id FROM ar_payments p WHERE p.id=CASE o.source_type WHEN 'AR_ADVANCE' THEN o.source_id WHEN 'AR_ADVANCE_USE' THEN (SELECT a.ar_payment_id FROM ar_payment_allocations a WHERE a.id=o.source_id) END
+			UNION ALL SELECT p.number, p.company_id FROM ap_payments p WHERE p.id=CASE o.source_type WHEN 'AP_ADVANCE' THEN o.source_id WHEN 'AP_ADVANCE_USE' THEN (SELECT a.ap_payment_id FROM ap_payment_allocations a WHERE a.id=o.source_id) END
 			UNION ALL SELECT p.number, v.company_id FROM ap_payments p JOIN suppliers v ON v.id=p.supplier_id WHERE o.source_type='AP_PAYMENT' AND p.id=o.source_id AND o.last_error IS NOT NULL
 		) s ON s.company_id=$1
 		WHERE o.completed_at IS NULL
@@ -438,11 +476,14 @@ func (r *Repository) ReplaceDocument(ctx context.Context, companyID, originalID,
 		if err != nil {
 			return err
 		}
-		var known bool
-		if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tax_documents WHERE id=$1 AND company_id=$2)`, replacementID, companyID).Scan(&known); err != nil {
+		var replacement string
+		if err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT source_type FROM tax_documents WHERE id=$1 AND company_id=$2),'')`, replacementID, companyID).Scan(&replacement); err != nil {
 			return err
 		}
-		if !known {
+		if ofAdvance(sourceType) || ofAdvance(replacement) {
+			return ErrOfAdvance
+		}
+		if replacement == "" {
 			return ErrInvalidInput
 		}
 		periodID, day, err := today(ctx, tx, companyID, periodID)
@@ -529,6 +570,10 @@ const postedSources = `SELECT source_type,source_id,source_date FROM (
 		 UNION ALL SELECT 'AR_CREDIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ar_credit_notes n JOIN ar_invoices i ON i.id=n.ar_invoice_id JOIN customers c ON c.id=n.customer_id WHERE c.company_id=$1 AND n.status='POSTED' AND i.opening_id IS NULL
 		 UNION ALL SELECT 'AP_INVOICE',i.id,COALESCE(i.posted_at,i.created_at)::date FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND i.status IN ('POSTED','PAID') AND i.opening_id IS NULL
 		 UNION ALL SELECT 'AP_DEBIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND n.status='POSTED' AND i.opening_id IS NULL
+		 UNION ALL SELECT 'AR_ADVANCE',p.id,p.paid_at::date FROM ar_payments p WHERE p.company_id=$1 AND p.vat_base<>0 AND p.opening_id IS NULL
+		 UNION ALL SELECT 'AP_ADVANCE',p.id,p.paid_at FROM ap_payments p WHERE p.company_id=$1 AND p.vat_base<>0 AND p.opening_id IS NULL
+		 UNION ALL SELECT 'AR_ADVANCE_USE',a.id,COALESCE(a.applied_on,p.paid_at::date) FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE p.company_id=$1 AND a.vat_base<>0
+		 UNION ALL SELECT 'AP_ADVANCE_USE',a.id,COALESCE(a.applied_on,p.paid_at) FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id WHERE p.company_id=$1 AND a.vat_base<>0
 		 UNION ALL SELECT 'POS_TICKET',t.id,t.completed_at::date FROM pos_tickets t WHERE t.company_id=$1 AND t.tax_amount>0 AND t.completed_at IS NOT NULL AND t.status IN ('COMPLETED','REFUNDED')
 		 UNION ALL SELECT 'POS_REFUND',f.id,f.created_at::date FROM pos_tickets t JOIN pos_refunds f ON f.ticket_id=t.id WHERE t.company_id=$1 AND t.completed_at IS NOT NULL AND EXISTS (SELECT 1 FROM pos_refund_lines b WHERE b.refund_id=f.id AND b.tax_amount>0)
 		) sources JOIN (SELECT ap.start_date,ap.end_date FROM tax_periods tp JOIN accounting_periods ap ON ap.id=tp.accounting_period_id WHERE tp.id=$2 AND tp.company_id=$1) bounds ON source_date BETWEEN bounds.start_date AND bounds.end_date`
@@ -556,6 +601,7 @@ func (r *Repository) QueueTickets(ctx context.Context, companyID, periodID, acto
 // documentJournals says where the ledger posts the tax of a category. What else moves its
 // account, such as paying the tax office, is no tax of a document.
 const documentJournals = `(VALUES ('VAT_OUTPUT','AR.INVOICE'),('VAT_OUTPUT','AR.CREDIT_NOTE'),('VAT_OUTPUT','POS.SALE'),('VAT_OUTPUT','POS.REFUND'),('VAT_INPUT','PROCUREMENT.AP_INVOICE'),('VAT_INPUT','PROCUREMENT.AP_DEBIT_NOTE'),
+	('VAT_OUTPUT','AR.PAYMENT'),('VAT_OUTPUT','AR.REFUND'),('VAT_INPUT','PROCUREMENT.AP_PAYMENT'),('VAT_INPUT','PROCUREMENT.AP_REFUND'),
 	('PPh23','PROCUREMENT.AP_PAYMENT'),('PPh4(2)','PROCUREMENT.AP_PAYMENT'),('PPh23','FINANCE.MIDTRANS_IRIS'),('PPh4(2)','FINANCE.MIDTRANS_IRIS'))`
 
 func (r *Repository) Recap(ctx context.Context, companyID, periodID int64) ([]RecapLine, error) {
@@ -679,6 +725,10 @@ func (r *Repository) PendingCaptures(ctx context.Context, limit int) ([]PendingC
 		WHEN 'AP_INVOICE' THEN (SELECT COALESCE(i.company_id,s.company_id) FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=o.source_id)
 		WHEN 'AP_DEBIT_NOTE' THEN (SELECT COALESCE(i.company_id,s.company_id) FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE n.id=o.source_id)
 		WHEN 'AP_PAYMENT' THEN (SELECT COALESCE(p.company_id,s.company_id) FROM ap_payments p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE p.id=o.source_id)
+		WHEN 'AR_ADVANCE' THEN (SELECT p.company_id FROM ar_payments p WHERE p.id=o.source_id)
+		WHEN 'AP_ADVANCE' THEN (SELECT p.company_id FROM ap_payments p WHERE p.id=o.source_id)
+		WHEN 'AR_ADVANCE_USE' THEN (SELECT p.company_id FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE a.id=o.source_id)
+		WHEN 'AP_ADVANCE_USE' THEN (SELECT p.company_id FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id WHERE a.id=o.source_id)
 		WHEN 'POS_TICKET' THEN (SELECT t.company_id FROM pos_tickets t WHERE t.id=o.source_id)
 		WHEN 'POS_REFUND' THEN (SELECT t.company_id FROM pos_refunds f JOIN pos_tickets t ON t.id=f.ticket_id WHERE f.id=o.source_id) END,0)`, limit)
 	if err != nil {

@@ -74,6 +74,8 @@ type Ledger interface {
 // Tax takes back what was withheld with a payment to a supplier.
 type Tax interface {
 	CancelAPPayment(ctx context.Context, tx pgx.Tx, paymentID, actorID int64, day time.Time, reason string) error
+	// HoldMonth refuses a day in a month whose tax is locked. The VAT of an advance goes back on the day of the reversal.
+	HoldMonth(ctx context.Context, tx pgx.Tx, companyID int64, day time.Time) error
 }
 
 // Service reverses payments.
@@ -202,12 +204,12 @@ func (s *Service) reverse(ctx context.Context, side Side, in Input) (reversal in
 			return err
 		}
 		var number string
-		var reversed, early, provider, opening bool
+		var reversed, early, provider, opening, vatted bool
 		var paid time.Time
-		if err := tx.QueryRow(ctx, side.sql(`SELECT p.number,p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR p.amount=0 OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),p.paid_at::date>$2::date,p.paid_at::date,p.opening_id IS NOT NULL,
+		if err := tx.QueryRow(ctx, side.sql(`SELECT p.number,p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR p.amount=0 OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),p.paid_at::date>$2::date,p.paid_at::date,p.opening_id IS NOT NULL,p.vat_account_id IS NOT NULL,
 			EXISTS (SELECT 1 FROM payment_settlement_effect_links l WHERE l.entity_type='{ar}_payment' AND l.entity_id=p.id::text) OR ('{ar}'='ar' AND p.number LIKE 'PAY-ONL-%' AND NOT EXISTS (
 				SELECT 1 FROM payment_intents o WHERE o.company_id=$3 AND starts_with(p.number,'PAY-ONL-'||o.provider_reference) AND o.status IN ('REFUNDED','CANCELLED')))
-			FROM {ar}_payments p WHERE p.id=$1`), in.PaymentID, in.Day.Format(time.DateOnly), in.CompanyID).Scan(&number, &reversed, &early, &paid, &opening, &provider); err != nil {
+			FROM {ar}_payments p WHERE p.id=$1`), in.PaymentID, in.Day.Format(time.DateOnly), in.CompanyID).Scan(&number, &reversed, &early, &paid, &opening, &vatted, &provider); err != nil {
 			return err
 		}
 		switch {
@@ -229,17 +231,22 @@ func (s *Service) reverse(ctx context.Context, side Side, in Input) (reversal in
 		if refunded {
 			return ErrRefunded
 		}
+		if vatted {
+			if err := s.tax.HoldMonth(ctx, tx, in.CompanyID, in.Day); err != nil {
+				return err
+			}
+		}
 		columns := `{ar}_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at`
 		header, party := columns+`,method,bank_account_id`, ""
-		if party = `,on_account,customer_id,advance_account_id,sales_order_id`; side == Payable {
-			party = `,supplier_id,company_id,advance_account_id,purchase_order_id`
+		if party = `,on_account,customer_id,advance_account_id,sales_order_id,vat_account_id`; side == Payable {
+			party = `,supplier_id,company_id,advance_account_id,purchase_order_id,vat_account_id,tax_number`
 		}
-		if err := tx.QueryRow(ctx, side.sql(`INSERT INTO {ar}_payments(number,amount,original_currency_amount,base_amount,paid_at,note,created_by,reverses_id,`+header+party+`)
-			SELECT number||'-R',-amount,-original_currency_amount,-base_amount,$2::date,$3,$4,id,`+header+party+` FROM {ar}_payments WHERE id=$1 RETURNING id`), in.PaymentID, in.Day.Format(time.DateOnly), in.Reason, in.UserID).Scan(&reversal); err != nil {
+		if err := tx.QueryRow(ctx, side.sql(`INSERT INTO {ar}_payments(number,amount,original_currency_amount,base_amount,vat,vat_base,paid_at,note,created_by,reverses_id,`+header+party+`)
+			SELECT number||'-R',-amount,-original_currency_amount,-base_amount,-vat,-vat_base,$2::date,$3,$4,id,`+header+party+` FROM {ar}_payments WHERE id=$1 RETURNING id`), in.PaymentID, in.Day.Format(time.DateOnly), in.Reason, in.UserID).Scan(&reversal); err != nil {
 			return err
 		}
 		// Money that was moved after the day of the reversal was still where it was until then.
-		into, from := `{ar}_payment_id,amount,original_currency_amount,base_amount,rounding,applied_on`, `$2,-amount,-original_currency_amount,-base_amount,-rounding,CASE WHEN applied_on>$3::date THEN applied_on END`
+		into, from := `{ar}_payment_id,amount,original_currency_amount,base_amount,rounding,vat,vat_base,applied_on`, `$2,-amount,-original_currency_amount,-base_amount,-rounding,-vat,-vat_base,CASE WHEN applied_on>$3::date THEN applied_on END`
 		if side == Payable {
 			into, from = into+`,withheld`, from+`,-withheld`
 		}

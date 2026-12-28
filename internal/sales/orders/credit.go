@@ -249,7 +249,7 @@ func (r *repository) CreditTerms(ctx context.Context, companyID, customerID, exc
 		if err != nil {
 			return terms, fmt.Errorf("open invoices of the customer: %w", err)
 		}
-		if terms.Invoiced, err = fx.FromLegacyFloat(open.Total()-open.Advances, 2); err != nil {
+		if terms.Invoiced, err = fx.FromLegacyFloat(open.Total()-open.Advances-open.AdvancesVAT, 2); err != nil {
 			return terms, err
 		}
 		invoicesRead = true

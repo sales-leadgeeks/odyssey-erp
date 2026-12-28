@@ -56,13 +56,15 @@ FROM (
 
 -- name: UnusedCustomerMoney :one
 -- What customers had paid at the end of a day that settled no invoice then, and apart from it advances, which are not in
--- the account of receivables.
+-- the account of receivables, without their VAT, which is on another one.
 SELECT COALESCE(SUM(ROUND(u.amount * u.rate, 2)) FILTER (WHERE u.advance_account_id IS NULL), 0)::float8 AS amount,
-    COALESCE(SUM(ROUND(u.amount * u.rate, 2)) FILTER (WHERE u.advance_account_id IS NOT NULL), 0)::float8 AS advances FROM unused_money(@as_of::date) u
+    COALESCE(SUM(ROUND(u.amount * u.rate, 2) - u.vat_base) FILTER (WHERE u.advance_account_id IS NOT NULL), 0)::float8 AS advances,
+    COALESCE(SUM(u.vat_base), 0)::float8 AS advances_vat FROM unused_money(@as_of::date) u
 WHERE u.side = 'ar' AND u.company_id = @company_id::bigint AND (sqlc.narg(customer_id)::bigint IS NULL OR u.party_id = sqlc.narg(customer_id)::bigint);
 
 -- name: UnusedSupplierMoney :one
--- What suppliers had got at the end of a day that settled no invoice then, and apart from it advances.
+-- What suppliers had got at the end of a day that settled no invoice then, and apart from it advances, without their VAT.
 SELECT COALESCE(SUM(ROUND(u.amount * u.rate, 2)) FILTER (WHERE u.advance_account_id IS NULL), 0)::float8 AS amount,
-    COALESCE(SUM(ROUND(u.amount * u.rate, 2)) FILTER (WHERE u.advance_account_id IS NOT NULL), 0)::float8 AS advances FROM unused_money(@as_of::date) u
+    COALESCE(SUM(ROUND(u.amount * u.rate, 2) - u.vat_base) FILTER (WHERE u.advance_account_id IS NOT NULL), 0)::float8 AS advances,
+    COALESCE(SUM(u.vat_base), 0)::float8 AS advances_vat FROM unused_money(@as_of::date) u
 WHERE u.side = 'ap' AND u.company_id = @company_id::bigint;

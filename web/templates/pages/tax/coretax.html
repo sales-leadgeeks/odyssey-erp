@@ -46,6 +46,12 @@
                         </details>{{ end }}</td>
                 </tr>{{ else }}<tr><td colspan="6" class="table-empty">Tidak ada faktur yang menunggu nomor / No invoice waits for a number</td></tr>{{ end }}</tbody>
             </table></div>
+            {{ if $p.Advances }}<h3 class="card__title mt-6" id="advances">Uang muka pelanggan / Advances of customers</h3>
+            <p class="text-muted">Buat faktur pajaknya langsung di Coretax: berkas di atas tidak memuatnya. Tulis nomornya di bawah, dengan nomor uang mukanya. / Enter their tax invoices in Coretax itself: the file above does not have them. Write their numbers below, with the number of the advance.</p>
+            <div class="table-wrap mt-4 mb-6"><table class="table" aria-labelledby="advances">
+                <thead><tr><th scope="col">Uang muka / Advance</th><th scope="col">Pembeli / Buyer</th><th scope="col">NPWP / Tax number</th><th scope="col" class="numeric-right">DPP / Base</th><th scope="col" class="numeric-right">PPN / VAT</th></tr></thead>
+                <tbody>{{ range $p.Advances }}<tr><td><a href="/finance/ar/advances/{{ .ID }}">{{ .Number }}</a><br>{{ formatDate .Day }}</td><td data-verbatim>{{ .Customer }}</td><td>{{ .TaxID }}</td><td class="numeric-right">{{ formatCurrency "Rp" .Base }}</td><td class="numeric-right">{{ formatCurrency "Rp" .VAT }}</td></tr>{{ end }}</tbody>
+            </table></div>{{ end }}
             {{ if $p.WithoutVAT }}<p class="text-muted"><span>Faktur tanpa PPN, yang tidak ada di daftar ini / Invoices without VAT, which are not listed here</span>: {{ $p.WithoutVAT }}. <span>Bila Anda membuat faktur pajak kode 07 atau 08 untuknya di Coretax, masukkan nomornya di bawah. / If you made a tax invoice with code 07 or 08 for them in Coretax, enter its number below.</span></p>{{ end }}
             {{ if $p.More }}<p class="text-muted">Hanya 200 yang pertama ditampilkan; berkas mencakup semuanya. / Only the first 200 are shown; the file takes all of them.</p>{{ end }}
             {{ if and .Data.Exports $p.Ready $p.Invoices }}<form class="mt-6" method="post" action="/tax/coretax/files"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="period_id" value="{{ $period }}"><button class="btn btn--primary" type="submit">Buat berkas dari yang lengkap / Write a file of those that are complete</button></form>{{ end }}

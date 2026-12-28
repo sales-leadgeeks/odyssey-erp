@@ -14,6 +14,7 @@
         {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
         <section class="card">
             <p><strong>Belum dipakai / Unused</strong> <span>{{ formatCurrency $c.Currency $c.Open }}</span></p>
+            {{ if $c.Taxed }}<p class="text-muted"><span>Di antaranya PPN / Of which VAT</span> {{ formatCurrency $c.Currency $c.VAT }}. <span>Faktur yang memakainya mengembalikan bagiannya. Rencanakan pemakaiannya pada draf faktur, supaya faktur pajaknya memuat uang muka ini. / An invoice that uses it gives its share back. Plan the use on the draft of an invoice, so that its tax invoice has this advance.</span></p>{{ end }}
         </section>
         {{ if and $uses $c.Left }}
         <section class="card" aria-labelledby="settle">

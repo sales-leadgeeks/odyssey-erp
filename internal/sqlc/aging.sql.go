@@ -131,7 +131,8 @@ func (q *Queries) OpenReceivables(ctx context.Context, arg OpenReceivablesParams
 
 const unusedCustomerMoney = `-- name: UnusedCustomerMoney :one
 SELECT COALESCE(SUM(ROUND(u.amount * u.rate, 2)) FILTER (WHERE u.advance_account_id IS NULL), 0)::float8 AS amount,
-    COALESCE(SUM(ROUND(u.amount * u.rate, 2)) FILTER (WHERE u.advance_account_id IS NOT NULL), 0)::float8 AS advances FROM unused_money($1::date) u
+    COALESCE(SUM(ROUND(u.amount * u.rate, 2) - u.vat_base) FILTER (WHERE u.advance_account_id IS NOT NULL), 0)::float8 AS advances,
+    COALESCE(SUM(u.vat_base), 0)::float8 AS advances_vat FROM unused_money($1::date) u
 WHERE u.side = 'ar' AND u.company_id = $2::bigint AND ($3::bigint IS NULL OR u.party_id = $3::bigint)
 `
 
@@ -142,22 +143,24 @@ type UnusedCustomerMoneyParams struct {
 }
 
 type UnusedCustomerMoneyRow struct {
-	Amount   float64 `json:"amount"`
-	Advances float64 `json:"advances"`
+	Amount      float64 `json:"amount"`
+	Advances    float64 `json:"advances"`
+	AdvancesVat float64 `json:"advances_vat"`
 }
 
 // What customers had paid at the end of a day that settled no invoice then, and apart from it advances, which are not in
-// the account of receivables.
+// the account of receivables, without their VAT, which is on another one.
 func (q *Queries) UnusedCustomerMoney(ctx context.Context, arg UnusedCustomerMoneyParams) (UnusedCustomerMoneyRow, error) {
 	row := q.db.QueryRow(ctx, unusedCustomerMoney, arg.AsOf, arg.CompanyID, arg.CustomerID)
 	var i UnusedCustomerMoneyRow
-	err := row.Scan(&i.Amount, &i.Advances)
+	err := row.Scan(&i.Amount, &i.Advances, &i.AdvancesVat)
 	return i, err
 }
 
 const unusedSupplierMoney = `-- name: UnusedSupplierMoney :one
 SELECT COALESCE(SUM(ROUND(u.amount * u.rate, 2)) FILTER (WHERE u.advance_account_id IS NULL), 0)::float8 AS amount,
-    COALESCE(SUM(ROUND(u.amount * u.rate, 2)) FILTER (WHERE u.advance_account_id IS NOT NULL), 0)::float8 AS advances FROM unused_money($1::date) u
+    COALESCE(SUM(ROUND(u.amount * u.rate, 2) - u.vat_base) FILTER (WHERE u.advance_account_id IS NOT NULL), 0)::float8 AS advances,
+    COALESCE(SUM(u.vat_base), 0)::float8 AS advances_vat FROM unused_money($1::date) u
 WHERE u.side = 'ap' AND u.company_id = $2::bigint
 `
 
@@ -167,14 +170,15 @@ type UnusedSupplierMoneyParams struct {
 }
 
 type UnusedSupplierMoneyRow struct {
-	Amount   float64 `json:"amount"`
-	Advances float64 `json:"advances"`
+	Amount      float64 `json:"amount"`
+	Advances    float64 `json:"advances"`
+	AdvancesVat float64 `json:"advances_vat"`
 }
 
-// What suppliers had got at the end of a day that settled no invoice then, and apart from it advances.
+// What suppliers had got at the end of a day that settled no invoice then, and apart from it advances, without their VAT.
 func (q *Queries) UnusedSupplierMoney(ctx context.Context, arg UnusedSupplierMoneyParams) (UnusedSupplierMoneyRow, error) {
 	row := q.db.QueryRow(ctx, unusedSupplierMoney, arg.AsOf, arg.CompanyID)
 	var i UnusedSupplierMoneyRow
-	err := row.Scan(&i.Amount, &i.Advances)
+	err := row.Scan(&i.Amount, &i.Advances, &i.AdvancesVat)
 	return i, err
 }

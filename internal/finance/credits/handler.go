@@ -90,6 +90,8 @@ func (h *Handler) mount(r chi.Router, of pages, right access) {
 			invoice, _ := strconv.ParseInt(chi.URLParam(r, "invoiceID"), 10, 64)
 			return h.service.Release(r.Context(), side, company, user, id, invoice, r.PostFormValue("note"))
 		}))
+		r.With(h.rbac.RequireAll(right.use)).Post("/{id}/plans", func(w http.ResponseWriter, r *http.Request) { h.plan(w, r, side, r.PostFormValue("invoice_id"), true) })
+		r.With(h.rbac.RequireAll(right.use)).Post("/{id}/plans/{invoiceID}/remove", func(w http.ResponseWriter, r *http.Request) { h.plan(w, r, side, chi.URLParam(r, "invoiceID"), false) })
 	}
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAll(right.use))
@@ -244,6 +246,9 @@ func (h *Handler) form(w http.ResponseWriter, r *http.Request, side Side, proble
 	if err == nil {
 		data["Base"], err = lists.BaseCurrency(r.Context(), company)
 	}
+	if err == nil {
+		err = h.vatChoice(r, side, company, data)
+	}
 	if err != nil {
 		h.logger.Error("show form of an advance", slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
@@ -255,6 +260,28 @@ func (h *Handler) form(w http.ResponseWriter, r *http.Request, side Side, proble
 	h.render(w, r, "pages/finance/advance_new.html", pages{side, true}, data, status)
 }
 
+// vatChoice offers the rates of today, or of the day that was typed or is on the statement, if the company has VAT on advances
+// then or will have it: the service looks at the day that is sent.
+func (h *Handler) vatChoice(r *http.Request, side Side, company int64, data map[string]any) error {
+	set, err := h.service.Settings(r.Context(), company)
+	if err != nil {
+		return err
+	}
+	day, err := shared.DayOr(r.Form.Get("day"), shared.BusinessToday())
+	if err != nil {
+		day = shared.BusinessToday()
+	}
+	if row, there := data["Row"].(banking.Unclaimed); there {
+		day = row.Day
+	}
+	if !set.vatted(side, day) {
+		return nil
+	}
+	data["VAT"] = true
+	data["Rates"], err = h.service.VATRates(r.Context(), day)
+	return err
+}
+
 func (h *Handler) record(w http.ResponseWriter, r *http.Request, side Side) {
 	identity, ok := shared.IdentityFromContext(r.Context())
 	if !ok {
@@ -262,7 +289,8 @@ func (h *Handler) record(w http.ResponseWriter, r *http.Request, side Side) {
 		return
 	}
 	number := func(text string) int64 { n, _ := strconv.ParseInt(text, 10, 64); return n }
-	in := Advance{PartyID: number(r.PostFormValue("customer_id")), OrderID: number(r.PostFormValue("sales_order_id")), BankAccountID: number(r.PostFormValue("bank_account_id")), Currency: r.PostFormValue("currency"), Amount: r.PostFormValue("amount"), Method: r.PostFormValue("method"), Note: r.PostFormValue("note")}
+	in := Advance{PartyID: number(r.PostFormValue("customer_id")), OrderID: number(r.PostFormValue("sales_order_id")), BankAccountID: number(r.PostFormValue("bank_account_id")), Currency: r.PostFormValue("currency"), Amount: r.PostFormValue("amount"), Method: r.PostFormValue("method"), Note: r.PostFormValue("note"),
+		VATRate: r.PostFormValue("vat_rate"), TaxNumber: r.PostFormValue("tax_number")}
 	if side == Payable {
 		in.PartyID, in.OrderID = number(r.PostFormValue("supplier_id")), number(r.PostFormValue("purchase_order_id"))
 	}
@@ -309,7 +337,7 @@ func (h *Handler) settings(w http.ResponseWriter, r *http.Request, problem error
 	}
 	data, status := map[string]any{"Settings": set, "Changes": slices.Contains(granted, shared.PermFinanceGLEdit)}, http.StatusOK
 	if problem != nil {
-		data["Problem"], status = shared.UserSafeMessage(problem), http.StatusInternalServerError
+		data["Problem"], status = shared.UserSafeMessage(problem), http.StatusBadRequest
 	}
 	h.render(w, r, "pages/finance/advance_settings.html", pages{Receivable, true}, data, status)
 }
@@ -320,8 +348,23 @@ func (h *Handler) saveSettings(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusForbidden, "")
 		return
 	}
-	if err := h.service.SetSettings(r.Context(), identity.CompanyID, identity.UserID, Settings{Revalued: r.PostFormValue("revalued") == "yes"}); err != nil {
-		h.logger.Error("change settings of advances", slog.Any("error", err))
+	set := Settings{Revalued: r.PostFormValue("revalued") == "yes"}
+	from := func(text string) (*time.Time, error) {
+		if text == "" {
+			return nil, nil
+		}
+		day, err := shared.DayOr(text, time.Time{})
+		return &day, err
+	}
+	var err, wrong error
+	set.CustomerVAT, err = from(r.PostFormValue("customer_vat_from"))
+	set.SupplierVAT, wrong = from(r.PostFormValue("supplier_vat_from"))
+	err = errors.Join(err, wrong)
+	if err == nil {
+		err = h.service.SetSettings(r.Context(), identity.CompanyID, identity.UserID, set)
+	}
+	if err != nil {
+		h.logger.Warn("change settings of advances", slog.Any("error", err))
 		h.settings(w, r, err)
 		return
 	}
@@ -331,7 +374,14 @@ func (h *Handler) saveSettings(w http.ResponseWriter, r *http.Request) {
 // ForInvoice returns what the page of an invoice says about the advances of its party, which it can use.
 func (h *Handler) ForInvoice(side Side) func(r *http.Request, id int64, draft bool) any {
 	return func(r *http.Request, id int64, draft bool) any {
-		return h.shown(r, side, Shown{InvoiceID: id, Draft: draft}, func(company int64) ([]Credit, error) {
+		shown := Shown{InvoiceID: id, Draft: draft}
+		if company, _ := shared.CompanyIDFromContext(r.Context()); draft {
+			var err error
+			if shown.Plans, err = h.service.Plans(r.Context(), side, company, id); err != nil {
+				h.logger.Error("planned advances of an invoice", slog.String("side", string(side)), slog.Any("error", err))
+			}
+		}
+		return h.shown(r, side, shown, func(company int64) ([]Credit, error) {
 			return h.service.Of(r.Context(), side, company, id)
 		})
 	}
@@ -367,6 +417,36 @@ func (h *Handler) shown(r *http.Request, side Side, shown Shown, read func(compa
 		shown.New = ""
 	}
 	return shown
+}
+
+// plan changes what an invoice in draft is to use, and goes back to its page with what came of it.
+func (h *Handler) plan(w http.ResponseWriter, r *http.Request, side Side, invoice string, use bool) {
+	identity, ok := shared.IdentityFromContext(r.Context())
+	if !ok {
+		shared.WriteHTTPError(w, http.StatusForbidden, "")
+		return
+	}
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	invoiceID, err := strconv.ParseInt(invoice, 10, 64)
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
+	said := shared.FlashMessage{Kind: "success", Message: "Uang muka dipakai saat faktur ini diposting / The advance is used when this invoice is posted"}
+	if use {
+		err = h.service.Plan(r.Context(), side, identity.CompanyID, identity.UserID, id, invoiceID, r.PostFormValue("amount"), r.PostFormValue("note"))
+	} else {
+		said.Message = "Uang muka tidak lagi dipakai saat faktur ini diposting / The advance is not used any more when this invoice is posted"
+		err = h.service.Unplan(r.Context(), side, identity.CompanyID, identity.UserID, id, invoiceID)
+	}
+	if err != nil {
+		h.logger.Warn("plan an advance", slog.String("side", string(side)), slog.Int64("payment", id), slog.Any("error", err))
+		said = shared.FlashMessage{Kind: "error", Message: shared.UserSafeMessage(err)}
+	}
+	if sess := shared.SessionFromContext(r.Context()); sess != nil {
+		sess.AddFlash(said)
+	}
+	http.Redirect(w, r, fmt.Sprintf("/finance/%s/invoices/%d", side, invoiceID), http.StatusSeeOther)
 }
 
 // Records says of which sides the viewer may record advances.

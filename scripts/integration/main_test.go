@@ -37,6 +37,7 @@ func TestSplitKeepsEveryTest(t *testing.T) {
 	require.Len(t, shards, 4)
 	for _, s := range shards {
 		seen += len(s.tests)
+		require.Equal(t, "./tests/e2e", s.pkg, "a database is of one package: tests of migrations step back, which some refuse on the data of others")
 	}
 	require.Equal(t, len(names), seen)
 	require.Len(t, split("./internal/crm", "template", names[:5], 4), 1)

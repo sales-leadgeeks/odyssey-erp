@@ -70,8 +70,8 @@ const (
 	valued = `, v AS (SELECT r.*,CASE WHEN r.currency=r.base THEN 1 WHEN r.given_rate>0 THEN r.given_rate WHEN r.given_books>0 AND r.amount>0 THEN ROUND(r.given_books/r.amount,10) END AS worth,
 		CASE WHEN r.currency=r.base THEN r.amount WHEN r.given_books>0 THEN r.given_books WHEN r.given_rate>0 THEN ROUND(r.amount*r.given_rate,2) END AS booked FROM r) `
 	advanceRows = `x.line,x.party,x.number,x.rate,x.books,NULLIF(x.paid,'')::date AS paid,COALESCE(NULLIF(UPPER(x.currency),''),m.base_currency::text) AS currency,m.base_currency::text AS base,
-		COALESCE(NULLIF(x.amount,''),'0')::numeric AS amount,NULLIF(x.rate,'')::numeric AS given_rate,NULLIF(x.books,'')::numeric AS given_books,$2::date AS day
-		FROM JSONB_TO_RECORDSET($3::jsonb) AS x(line int,party text,number text,paid text,currency text,rate text,amount text,books text) JOIN companies m ON m.id=$1::bigint`
+		COALESCE(NULLIF(x.amount,''),'0')::numeric AS amount,NULLIF(x.rate,'')::numeric AS given_rate,NULLIF(x.books,'')::numeric AS given_books,COALESCE(NULLIF(x.vat,''),'0')::numeric AS vat,$2::date AS day
+		FROM JSONB_TO_RECORDSET($3::jsonb) AS x(line int,party text,number text,paid text,currency text,rate text,amount text,books text,vat text) JOIN companies m ON m.id=$1::bigint`
 	customersAdvanceRows = `r AS (SELECT c.id AS party_id,` + advanceRows + ` LEFT JOIN customers c ON c.company_id=m.id AND c.code=x.party)` + valued
 	suppliersAdvanceRows = `r AS (SELECT s.id AS party_id,` + advanceRows + ` LEFT JOIN LATERAL (SELECT s.id FROM suppliers s WHERE s.code=x.party AND (s.company_id=m.id OR s.company_id IS NULL) ORDER BY s.company_id NULLS LAST LIMIT 1) s ON TRUE)` + valued
 	receivableRows       = `r AS (SELECT c.id AS party_id,` + invoiceRows + ` LEFT JOIN customers c ON c.company_id=m.id AND c.code=x.party)` + valued
@@ -99,6 +99,8 @@ const (
 		` + worthOf
 	advanceOf = `CASE WHEN r.amount<=0 THEN 'Jumlah harus lebih dari nol / The amount has to be more than zero' END,
 		CASE WHEN r.paid IS NULL THEN 'Tanggal pembayaran wajib diisi / The day of the payment is needed' WHEN r.paid>r.day THEN 'Dibayar sesudah hari saldo awal / It was paid after the opening day' END,
+		CASE WHEN r.vat<0 OR r.vat>=r.amount THEN 'PPN tidak boleh kurang dari nol atau sebesar jumlahnya / VAT cannot be less than zero or as much as the amount' WHEN r.vat>0 AND (r.base<>'IDR' OR r.currency<>'IDR') THEN 'PPN hanya untuk uang muka dalam rupiah / VAT is only for advances in rupiah'
+			WHEN r.vat<>ROUND(r.vat) THEN 'PPN dalam rupiah tanpa sen / VAT in rupiah has no cents' WHEN r.amount+r.vat>=1000000000000 OR r.booked+r.vat*r.worth>=1000000000000 THEN 'Jumlah dengan PPN-nya terlalu besar / The amount with its VAT is too much' END,
 		CASE WHEN r.currency=r.base AND (COALESCE(r.given_rate,1)<>1 OR COALESCE(r.given_books,r.amount)<>r.amount) THEN 'Uang muka dalam mata uang perusahaan tidak punya kurs / An advance in the currency of the company has no rate' END,
 		` + worthOf
 	worthOf = `CASE WHEN r.currency<>r.base AND r.worth IS NULL THEN 'Isi kurs atau nilai di pembukuan lama / Give the rate, or the amount in the old books' END,
@@ -159,22 +161,22 @@ var parts = []Part{
 		insert: `WITH ` + payableRows + `INSERT INTO opening_invoices(opening_id,company_id,side,supplier_id,number,issued_on,due_on,currency,rate,amount,base_amount) SELECT $4,$1::bigint,'ap',r.party_id,r.number,r.issued,r.due,r.currency,r.worth,r.amount,r.booked FROM v r ORDER BY r.line`,
 		list:   `SELECT o.id,s.name,` + invoiceList + `'party',s.code)::text FROM opening_invoices o JOIN suppliers s ON s.id=o.supplier_id WHERE o.company_id=$1 AND o.opening_id=$2 AND o.side='ap' ORDER BY o.id`},
 	{Key: "customer_advances", Name: "Uang muka pelanggan / Advances of customers",
-		Note:    "Yang sudah dibayar pelanggan dan belum dipakai untuk faktur, tanpa PPN. / What customers have paid and no invoice has used, without VAT.",
+		Note:    "Yang sudah dibayar pelanggan dan belum dipakai untuk faktur, tanpa PPN, seperti di neraca saldo. PPN dari faktur pajak uang muka ada di kolom sendiri: faktur nanti dikurangi keduanya. / What customers have paid and no invoice has used, without VAT, as in the trial balance. VAT of a tax invoice for the advance has a column of its own: later invoices are less both.",
 		Columns: advanceColumns("Kode pelanggan", "Customer code", "PT-MAJU", "UM-2025-004"),
 		keys:    []string{"number"},
 		check: `WITH ` + customersAdvanceRows + `SELECT ` + whatIsWrong + `CASE WHEN r.party_id IS NULL THEN 'Pelanggan "'||r.party||'" tidak ada / There is no customer "'||r.party||'"' END,
 			CASE WHEN EXISTS (SELECT 1 FROM ar_payments p WHERE p.company_id=$1::bigint AND p.number=r.number) THEN 'Pembayaran "'||r.number||'" sudah ada / There is a payment "'||r.number||'" already' END,
 			` + advanceOf,
-		insert: `WITH ` + customersAdvanceRows + `INSERT INTO opening_advances(opening_id,company_id,side,customer_id,number,paid_on,currency,rate,amount,base_amount) SELECT $4,$1::bigint,'ar',r.party_id,r.number,r.paid,r.currency,r.worth,r.amount,r.booked FROM v r ORDER BY r.line`,
+		insert: `WITH ` + customersAdvanceRows + `INSERT INTO opening_advances(opening_id,company_id,side,customer_id,number,paid_on,currency,rate,amount,base_amount,vat) SELECT $4,$1::bigint,'ar',r.party_id,r.number,r.paid,r.currency,r.worth,r.amount,r.booked,r.vat FROM v r ORDER BY r.line`,
 		list:   `SELECT o.id,c.name,` + advanceList + `'party',c.code)::text FROM opening_advances o JOIN customers c ON c.id=o.customer_id AND c.company_id=o.company_id WHERE o.company_id=$1 AND o.opening_id=$2 AND o.side='ar' ORDER BY o.id`},
 	{Key: "supplier_advances", Name: "Uang muka kepada pemasok / Advances to suppliers",
-		Note:    "Yang sudah dibayar kepada pemasok dan belum dipakai untuk tagihan, tanpa PPN. / What suppliers have got and no invoice has used, without VAT.",
+		Note:    "Yang sudah dibayar kepada pemasok dan belum dipakai untuk tagihan, tanpa PPN, seperti di neraca saldo. PPN dari faktur pajak uang muka ada di kolom sendiri. / What suppliers have got and no invoice has used, without VAT, as in the trial balance. VAT of a tax invoice for the advance has a column of its own.",
 		Columns: advanceColumns("Kode pemasok", "Supplier code", "SUP-01", "UMP-2025-011"),
 		keys:    []string{"number"},
 		check: `WITH ` + suppliersAdvanceRows + `SELECT ` + whatIsWrong + `CASE WHEN r.party_id IS NULL THEN 'Pemasok "'||r.party||'" tidak ada / There is no supplier "'||r.party||'"' END,
 			CASE WHEN EXISTS (SELECT 1 FROM ap_payments p WHERE p.company_id=$1::bigint AND p.number=r.number) THEN 'Pembayaran "'||r.number||'" sudah ada / There is a payment "'||r.number||'" already' END,
 			` + advanceOf,
-		insert: `WITH ` + suppliersAdvanceRows + `INSERT INTO opening_advances(opening_id,company_id,side,supplier_id,number,paid_on,currency,rate,amount,base_amount) SELECT $4,$1::bigint,'ap',r.party_id,r.number,r.paid,r.currency,r.worth,r.amount,r.booked FROM v r ORDER BY r.line`,
+		insert: `WITH ` + suppliersAdvanceRows + `INSERT INTO opening_advances(opening_id,company_id,side,supplier_id,number,paid_on,currency,rate,amount,base_amount,vat) SELECT $4,$1::bigint,'ap',r.party_id,r.number,r.paid,r.currency,r.worth,r.amount,r.booked,r.vat FROM v r ORDER BY r.line`,
 		list:   `SELECT o.id,s.name,` + advanceList + `'party',s.code)::text FROM opening_advances o JOIN suppliers s ON s.id=o.supplier_id WHERE o.company_id=$1 AND o.opening_id=$2 AND o.side='ap' ORDER BY o.id`},
 	{Key: "stock", Name: "Persediaan / Stock",
 		Note: "Per gudang, produk dan lot. Yang dibukukan adalah nilai baris. / By warehouse, product and lot. What is posted is the value of the row.",
@@ -252,7 +254,7 @@ var parts = []Part{
 
 const invoiceList = `JSONB_BUILD_OBJECT('number',o.number,'issued',o.issued_on::text,'due',o.due_on::text,'currency',o.currency,'rate','','amount',o.amount::text,'books',CASE WHEN o.currency=(SELECT m.base_currency FROM companies m WHERE m.id=o.company_id) THEN '' ELSE o.base_amount::text END,`
 
-const advanceList = `JSONB_BUILD_OBJECT('number',o.number,'paid',o.paid_on::text,'currency',o.currency,'rate','','amount',o.amount::text,'books',CASE WHEN o.currency=(SELECT m.base_currency FROM companies m WHERE m.id=o.company_id) THEN '' ELSE o.base_amount::text END,`
+const advanceList = `JSONB_BUILD_OBJECT('number',o.number,'paid',o.paid_on::text,'currency',o.currency,'rate','','amount',o.amount::text,'vat',CASE WHEN o.vat=0 THEN '' ELSE o.vat::text END,'books',CASE WHEN o.currency=(SELECT m.base_currency FROM companies m WHERE m.id=o.company_id) THEN '' ELSE o.base_amount::text END,`
 
 func advanceColumns(indonesian, english, party, number string) []importfile.Column {
 	return []importfile.Column{
@@ -261,7 +263,8 @@ func advanceColumns(indonesian, english, party, number string) []importfile.Colu
 		column("paid", "Tanggal bayar", "Paid on", importfile.Date, needed, such("2025-12-03", "")),
 		column("currency", "Mata uang", "Currency", importfile.Text, such("", "Kosong = mata uang perusahaan / Empty = the currency of the company")),
 		column("rate", "Kurs", "Rate", importfile.Rate, digits(10), such("", "Kurs di pembukuan lama / That of the old books")),
-		column("amount", "Belum dipakai", "Not used yet", importfile.Money, needed, such("25000000", "")),
+		column("amount", "Belum dipakai, tanpa PPN", "Not used yet, without VAT", importfile.Money, needed, also("Belum dipakai", "Not used yet"), such("25000000", "")),
+		column("vat", "PPN uang muka", "VAT of the advance", importfile.Money, such("", "Hanya bila faktur pajaknya sudah dibuat / Only if it has had its tax invoice")),
 		column("books", "Nilai di pembukuan", "Amount in the books", importfile.Money, such("", "Pengganti kurs / Instead of a rate")),
 	}
 }

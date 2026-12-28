@@ -1,14 +1,23 @@
-{{/* Advances of the customer or supplier of an invoice or an order that are not used up. The argument is a credits.Shown, or nothing. */}}
-{{ define "partials/finance/advances.html" }}{{ with . }}{{ $shown := . }}{{ if or .Advances .New }}
+{{/* Advances of the customer or supplier of an invoice or an order that are not used up. The argument has Shown, a credits.Shown or nothing, and CSRF. */}}
+{{ define "partials/finance/advances.html" }}{{ $csrf := .CSRF }}{{ with .Shown }}{{ $shown := . }}{{ if or .Advances .Plans .New }}
 <section class="card mt-6" aria-labelledby="advances-title">
     <h2 class="card__title" id="advances-title">Uang muka / Advances</h2>
+    {{ if .Plans }}
+    <p class="text-muted" id="advance-plans-title">Dipakai saat faktur ini diposting / Used when this invoice is posted</p>
+    <div class="table-wrap mt-4 mb-6"><table class="table" aria-labelledby="advance-plans-title">
+        <thead><tr><th scope="col">Uang muka / Advance</th><th scope="col" class="numeric-right">Jumlah / Amount</th><th scope="col">Alasan / Reason</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+        <tbody>{{ range .Plans }}<tr><td><a href="{{ $shown.Path }}/{{ .PaymentID }}" data-verbatim>{{ .Number }}</a></td><td class="numeric-right">{{ formatDecimal .Amount }}</td><td data-verbatim>{{ .Note }}</td>
+            <td class="text-right">{{ if $shown.Uses }}<form method="post" action="{{ $shown.Path }}/{{ .PaymentID }}/plans/{{ $shown.InvoiceID }}/remove" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--ghost btn--sm">Hapus / Remove</button></form>{{ end }}</td></tr>{{ end }}</tbody>
+    </table></div>{{ end }}
     {{ if .Advances }}
-    {{ if .Draft }}<p class="text-muted">Pihak ini punya uang muka. Sesudah faktur ini diposting, uang muka dapat dipakai di halaman ini; tidak ada yang terpakai dengan sendirinya. / This party has paid or received advances. Once this invoice is posted, they can be used on this page; nothing is used by itself.</p>
+    {{ if .Draft }}<p class="text-muted">Pihak ini punya uang muka. Pilih yang dipakai ketika faktur ini diposting; tidak ada yang terpakai dengan sendirinya. / This party has paid or received advances. Choose those that this invoice uses when it is posted; nothing is used by itself.</p>
     {{ else if .InvoiceID }}<p class="text-muted">Pihak ini punya uang muka yang dapat dipakai untuk faktur ini; yang untuk pesanannya disebut lebih dahulu. / This party has advances that can be used for this invoice; those for its order come first.</p>{{ end }}
     <div class="table-wrap mt-4"><table class="table" aria-labelledby="advances-title">
         <thead><tr><th scope="col">Uang muka / Advance</th><th scope="col">Tanggal / Day</th><th scope="col">Pesanan / Order</th><th scope="col" class="numeric-right">Belum dipakai / Unused</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
-        <tbody>{{ range .Advances }}<tr><td><a href="{{ $shown.Path }}/{{ .ID }}" data-verbatim>{{ .Number }}</a></td><td>{{ formatDate .PaidAt }}</td><td>{{ if .Order }}<span data-verbatim>{{ .Order }}</span>{{ else }}—{{ end }}</td><td class="numeric-right">{{ formatCurrency .Currency .Open }}</td>
-            <td class="text-right">{{ if and $shown.InvoiceID $shown.Uses (not $shown.Draft) }}<a class="btn btn--primary btn--sm" href="{{ $shown.Path }}/{{ .ID }}?invoice_id={{ $shown.InvoiceID }}">Pakai / Use</a>{{ end }}</td></tr>{{ end }}</tbody>
+        <tbody>{{ range .Advances }}<tr><td><a href="{{ $shown.Path }}/{{ .ID }}" data-verbatim>{{ .Number }}</a></td><td>{{ formatDate .PaidAt }}</td><td>{{ if .Order }}<span data-verbatim>{{ .Order }}</span>{{ else }}—{{ end }}</td><td class="numeric-right">{{ formatCurrency .Currency .Open }}{{ if .Taxed }}<br><small class="text-muted"><span>PPN / VAT</span> {{ formatCurrency .Currency .VAT }}</small>{{ end }}</td>
+            <td class="text-right">{{ if and $shown.InvoiceID $shown.Uses }}{{ if $shown.Draft }}<form method="post" action="{{ $shown.Path }}/{{ .ID }}/plans" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="invoice_id" value="{{ $shown.InvoiceID }}">
+                <input class="form-input" name="amount" inputmode="decimal" required aria-label="Jumlah / Amount" placeholder="Jumlah / Amount">{{ if .Order }}<input class="form-input" name="note" maxlength="500" aria-label="Alasan, bila untuk pesanan lain / Reason, if for another order" placeholder="Alasan / Reason">{{ end }}<button type="submit" class="btn btn--secondary btn--sm">Pakai saat posting / Use when posted</button></form>
+                {{ else }}<a class="btn btn--primary btn--sm" href="{{ $shown.Path }}/{{ .ID }}?invoice_id={{ $shown.InvoiceID }}">Pakai / Use</a>{{ end }}{{ end }}</td></tr>{{ end }}</tbody>
     </table></div>{{ end }}
     {{ with .New }}<div class="mt-4"><a class="btn btn--secondary" href="{{ . }}">Catat uang muka / Record an advance</a></div>{{ end }}
 </section>

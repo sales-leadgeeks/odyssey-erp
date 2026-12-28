@@ -12,7 +12,7 @@ import (
 // release does not get what it would not find. What there was says the same before and after.
 func TestAdvancesBeforeAndAfter000305(t *testing.T) {
 	const name = "000305_advances"
-	tx, run := rewind(t, name)
+	tx, run := rewind(t, "000306_vat_on_advances", name)
 	exec := func(query string) {
 		t.Helper()
 		_, err := tx.Exec(t.Context(), query)
@@ -65,5 +65,56 @@ func TestAdvancesBeforeAndAfter000305(t *testing.T) {
 	require.NoError(t, run(name+".down.sql"))
 	require.Equal(t, "ar 40.0000 40.0000", text(unused))
 	require.Equal(t, told, text(announcers))
+	require.NoError(t, run(name+".up.sql"))
+}
+
+// TestVATOfAdvancesBeforeAndAfter000306: only an advance has VAT, less than its amount and in whole rupiah, and it asks for
+// a tax record as it is stored. An earlier release does not get one.
+func TestVATOfAdvancesBeforeAndAfter000306(t *testing.T) {
+	const name = "000306_vat_on_advances"
+	tx, run := rewind(t, name)
+	exec := func(query string) {
+		t.Helper()
+		_, err := tx.Exec(t.Context(), query)
+		require.NoError(t, err)
+	}
+	refused := func(why, query string) {
+		t.Helper()
+		exec(`SAVEPOINT before`)
+		_, err := tx.Exec(t.Context(), query)
+		require.ErrorContains(t, err, why)
+		exec(`ROLLBACK TO before`)
+	}
+	text := func(query string) (said string) {
+		t.Helper()
+		require.NoError(t, tx.QueryRow(t.Context(), query).Scan(&said))
+		return said
+	}
+	exec(`INSERT INTO companies(code,name) VALUES('VA306','x')`)
+	exec(`INSERT INTO customers(code,name,company_id,created_by) SELECT 'VA306','VA306',c.id,(SELECT MIN(id) FROM users) FROM companies c WHERE c.code='VA306'`)
+	exec(`INSERT INTO accounts(code,name,type) VALUES('VA306','x','LIABILITY')`)
+	insert := func(number, columns, values string) string {
+		return `INSERT INTO ar_payments(number,customer_id,advance_account_id,amount,currency,base_currency,base_amount,fx_rate,created_by` + columns + `) SELECT '` + number + `',c.id,a.id,111,'IDR','IDR',111,1,(SELECT MIN(id) FROM users)` + values + ` FROM customers c,accounts a WHERE c.code='VA306' AND a.code='VA306'`
+	}
+	exec(insert("VA306-1", "", ""))
+	const left = `SELECT STRING_AGG(k.number||' '||k.open||' '||u.amount,', ' ORDER BY k.id) FROM payment_credits k JOIN unused_money(CURRENT_DATE) u ON u.side=k.side AND u.payment_id=k.id WHERE k.number LIKE 'VA306%'`
+	require.Equal(t, "VA306-1 111.00 111.00", text(left))
+	require.NoError(t, run(name+".up.sql"))
+	require.Equal(t, "VA306-1 111.00 111.00", text(left))
+	refused("ar_payments_vat", insert("VA306-2", ",vat,vat_base", ",11,11"))
+	refused("ar_payments_vat", insert("VA306-2", ",vat,vat_base,vat_account_id", ",111,111,a.id"))
+	refused("ar_payments_vat", insert("VA306-2", ",vat,vat_base,vat_account_id", ",-11,-11,a.id"))
+	refused("ar_payments_vat", insert("VA306-2", ",vat,vat_base,vat_account_id", ",11,11.5,a.id"))
+	exec(insert("VA306-2", ",vat,vat_base,vat_account_id", ",11,11,a.id"))
+	require.Equal(t, "11.00 11.00 AR_ADVANCE", text(`SELECT u.vat||' '||u.vat_base||' '||(SELECT o.source_type FROM tax_capture_outbox o WHERE o.source_type='AR_ADVANCE' AND o.source_id=u.payment_id) FROM unused_money(CURRENT_DATE) u JOIN ar_payments p ON p.id=u.payment_id WHERE u.side='ar' AND p.number='VA306-2'`))
+	require.Equal(t, "0", text(`SELECT COUNT(*)::text FROM tax_capture_outbox o JOIN ar_payments p ON p.id=o.source_id WHERE o.source_type='AR_ADVANCE' AND p.number='VA306-1'`))
+
+	exec(`SAVEPOINT before`)
+	require.ErrorContains(t, run(name+".down.sql"), "advances with VAT")
+	exec(`ROLLBACK TO before`)
+	exec(`DELETE FROM tax_capture_outbox WHERE source_type='AR_ADVANCE'`)
+	exec(`DELETE FROM ar_payments WHERE number='VA306-2'`)
+	require.NoError(t, run(name+".down.sql"))
+	require.Equal(t, "VA306-1 111.00 111.00", text(left))
 	require.NoError(t, run(name+".up.sql"))
 }

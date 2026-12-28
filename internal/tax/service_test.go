@@ -48,6 +48,12 @@ func (f *fakeStore) CaptureAPInvoice(context.Context, int64, int64, int64) (Docu
 func (f *fakeStore) CaptureTicket(context.Context, int64, int64, int64) (Document, error) {
 	return Document{}, nil
 }
+func (f *fakeStore) CaptureAdvance(context.Context, int64, string, int64, int64) (Document, error) {
+	return Document{}, nil
+}
+func (f *fakeStore) CaptureAdvanceUse(context.Context, int64, string, int64, int64) (Document, error) {
+	return Document{}, nil
+}
 func (f *fakeStore) CaptureRefund(context.Context, int64, int64, int64) (Document, error) {
 	return Document{}, nil
 }

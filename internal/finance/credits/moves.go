@@ -23,6 +23,8 @@ type Withholder interface {
 	Tax
 	Deduct(ctx context.Context, tx pgx.Tx, payment tax.SupplierPayment) (tax.Deduction, error)
 	RecordUse(ctx context.Context, tx pgx.Tx, d tax.Deduction, paymentID, allocationID, actorID int64, day time.Time) error
+	// HoldMonth refuses a day in a month whose tax is locked, and keeps others from locking it.
+	HoldMonth(ctx context.Context, tx pgx.Tx, companyID int64, day time.Time) error
 }
 
 // Move is money of a payment that goes from an invoice to what is unused, or back. An invoice is carried at its own
@@ -34,6 +36,8 @@ type Move struct {
 	Control                 fx.Decimal // to debit receivables or payables with; below zero to credit
 	Advance                 fx.Decimal // to debit AdvanceAccountID with
 	AdvanceAccountID        int64      // of an advance
+	VAT                     fx.Decimal // to debit VATAccountID with: the part of an advance that is VAT, which goes back when it is used
+	VATAccountID            int64
 	Tax                     fx.Decimal // to debit TaxAccountID with
 	TaxAccountID            int64
 	Day                     time.Time
@@ -200,13 +204,13 @@ func (m Mover) off(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, a
 	if err := m.rated(ctx, tx, paymentID, invoiceID); err != nil {
 		return err
 	}
-	var texts [9]string
+	var texts [11]string
 	var rupiah, taxOnly bool
 	move := Move{PaymentID: paymentID, ActorID: actorID}
-	err := tx.QueryRow(ctx, m.sql(`SELECT s.amount::text,s.rate::text,COALESCE(NULLIF(p.fx_rate,0),1)::text,COALESCE((SELECT k.open FROM payment_credits k WHERE k.side='{ar}' AND k.id=p.id),0)::text,s.carried::text,s.rounding::text,s.currency='IDR',p.amount=0,COALESCE(p.advance_account_id,0)
-		FROM {ar}_payments p CROSS JOIN LATERAL (SELECT SUM(a.amount) AS amount,SUM(ROUND(a.amount*COALESCE(NULLIF(i.fx_rate,0),1),2)) AS carried,SUM(a.rounding) AS rounding,COALESCE(NULLIF(i.fx_rate,0),1) AS rate,i.currency
+	err := tx.QueryRow(ctx, m.sql(`SELECT s.amount::text,s.rate::text,COALESCE(NULLIF(p.fx_rate,0),1)::text,COALESCE((SELECT k.open FROM payment_credits k WHERE k.side='{ar}' AND k.id=p.id),0)::text,s.carried::text,s.rounding::text,s.currency='IDR',p.amount=0,COALESCE(p.advance_account_id,0),COALESCE(p.vat_account_id,0),s.vat::text,s.vat_base::text
+		FROM {ar}_payments p CROSS JOIN LATERAL (SELECT SUM(a.amount) AS amount,SUM(ROUND(a.amount*COALESCE(NULLIF(i.fx_rate,0),1),2)) AS carried,SUM(a.rounding) AS rounding,SUM(a.vat) AS vat,SUM(a.vat_base) AS vat_base,COALESCE(NULLIF(i.fx_rate,0),1) AS rate,i.currency
 			FROM {ar}_payment_allocations a JOIN {ar}_invoices i ON i.id=a.{ar}_invoice_id WHERE a.{ar}_payment_id=p.id AND i.id=$2 GROUP BY i.id) s WHERE p.id=$1`), paymentID, invoiceID).
-		Scan(&texts[0], &texts[1], &texts[2], &texts[3], &texts[7], &texts[8], &rupiah, &taxOnly, &move.AdvanceAccountID)
+		Scan(&texts[0], &texts[1], &texts[2], &texts[3], &texts[7], &texts[8], &rupiah, &taxOnly, &move.AdvanceAccountID, &move.VATAccountID, &texts[9], &texts[10])
 	if err != nil {
 		return err
 	}
@@ -244,7 +248,8 @@ func (m Mover) off(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, a
 	if amount.Cmp(settled) >= 0 { // the last part takes the cents that rounding has left to the others and to the invoice
 		rounding = v[7].Add(v[8]).Sub(value)
 	}
-	if move.AllocationID, move.Day, err = m.allocate(ctx, tx, paymentID, invoiceID, zero.Sub(amount), zero.Sub(money), zero.Sub(rounding)); err != nil {
+	back := vat{v[9], v[10]}.share(amount, settled, places)
+	if move.AllocationID, move.Day, err = m.allocate(ctx, tx, paymentID, invoiceID, zero.Sub(amount), zero.Sub(money), zero.Sub(rounding), back.negative()); err != nil {
 		return err
 	}
 	if !withheld.IsZero() {
@@ -255,7 +260,36 @@ func (m Mover) off(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, a
 			return err
 		}
 	}
-	return m.post(ctx, tx, move, value.Add(rounding), money)
+	return m.post(ctx, tx, move, value.Add(rounding), money, back.Base)
+}
+
+// vat is the part of an advance that is VAT: in its currency, and in the whole rupiah of the tax records and the ledger.
+type vat struct{ Amount, Base fx.Decimal }
+
+func vatOf(amount, base string) (vat, error) {
+	v, err := numbers(amount, base)
+	if err != nil {
+		return vat{}, err
+	}
+	return vat{v[0], v[1]}, nil
+}
+
+// share is what of it belongs to part of all. The last part has the rest.
+func (v vat) share(part, all fx.Decimal, places int) vat {
+	if part.Cmp(all) >= 0 {
+		return v
+	}
+	return vat{v.Amount.Mul(part).Div(all).Round(places), v.Base.Mul(part).Div(all).Round(0)}
+}
+
+func (v vat) negative() vat { return vat{zero.Sub(v.Amount), zero.Sub(v.Base)} }
+
+// placesOf are those of a currency: VAT in rupiah is whole.
+func placesOf(currency string) int {
+	if currency == "IDR" {
+		return 0
+	}
+	return 2
 }
 
 // rated refuses money in a foreign currency whose rate an earlier release did not record, or that of its invoice: the
@@ -278,9 +312,13 @@ func (m Mover) on(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, am
 	if err := m.rated(ctx, tx, paymentID, invoiceID); err != nil {
 		return err
 	}
-	var texts [2]string
+	var texts [5]string
+	var currency string
 	move := Move{PaymentID: paymentID, ActorID: actorID}
-	if err := tx.QueryRow(ctx, m.sql(`SELECT COALESCE(NULLIF(i.fx_rate,0),1)::text,COALESCE(NULLIF(p.fx_rate,0),1)::text,COALESCE(p.advance_account_id,0) FROM {ar}_invoices i,{ar}_payments p WHERE p.id=$1 AND i.id=$2`), paymentID, invoiceID).Scan(&texts[0], &texts[1], &move.AdvanceAccountID); err != nil {
+	if err := tx.QueryRow(ctx, m.sql(`SELECT COALESCE(NULLIF(i.fx_rate,0),1)::text,COALESCE(NULLIF(p.fx_rate,0),1)::text,COALESCE(p.advance_account_id,0),COALESCE(p.vat_account_id,0),COALESCE(k.vat,0)::text,COALESCE(k.vat_base,0)::text,i.currency::text,
+			(i.tax_amount-COALESCE((SELECT SUM(n.tax_amount) FROM (SELECT 'ar' AS side,ar_invoice_id AS invoice_id,tax_amount FROM ar_credit_notes WHERE status='POSTED'
+				UNION ALL SELECT 'ap',ap_invoice_id,tax_amount FROM ap_debit_notes WHERE status='POSTED') n WHERE n.side='{ar}' AND n.invoice_id=i.id),0)-COALESCE((SELECT SUM(a.vat) FROM {ar}_payment_allocations a WHERE a.{ar}_invoice_id=i.id),0))::text
+		FROM {ar}_invoices i,{ar}_payments p LEFT JOIN payment_credits k ON k.side='{ar}' AND k.id=p.id WHERE p.id=$1 AND i.id=$2`), paymentID, invoiceID).Scan(&texts[0], &texts[1], &move.AdvanceAccountID, &move.VATAccountID, &texts[2], &texts[3], &currency, &texts[4]); err != nil {
 		return err
 	}
 	rates, err := numbers(texts[:]...)
@@ -288,6 +326,10 @@ func (m Mover) on(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, am
 		return err
 	}
 	money := open.Mul(rates[1]).Round(2).Sub(open.Sub(amount).Mul(rates[1]).Round(2))
+	taxed := vat{rates[2], rates[3]}.share(amount, open, placesOf(currency))
+	if taxed.Amount.Cmp(rates[4]) > 0 && !taxed.Amount.IsZero() {
+		return ErrLessVAT
+	}
 	var kept tax.Deduction
 	settled := amount
 	if m.Withhold != nil && move.AdvanceAccountID != 0 && m.Side == Payable {
@@ -299,7 +341,7 @@ func (m Mover) on(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, am
 	if settled.Cmp(balance) > 0 {
 		return ErrTooMuch
 	}
-	if move.AllocationID, move.Day, err = m.allocate(ctx, tx, paymentID, invoiceID, settled, money.Add(kept.Rupiah), zero); err != nil {
+	if move.AllocationID, move.Day, err = m.allocate(ctx, tx, paymentID, invoiceID, settled, money.Add(kept.Rupiah), zero, taxed); err != nil {
 		return err
 	}
 	if !kept.IsZero() {
@@ -318,17 +360,19 @@ func (m Mover) on(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, am
 	if err != nil {
 		return err
 	}
-	return m.post(ctx, tx, move, zero.Sub(settled.Mul(rates[0]).Round(2)).Sub(rounding), zero.Sub(money))
+	return m.post(ctx, tx, move, zero.Sub(settled.Mul(rates[0]).Round(2)).Sub(rounding), zero.Sub(money), zero.Sub(taxed.Base))
 }
 
-// post posts what comes to an invoice again and goes back to unused money, both below zero when that is used.
-func (m Mover) post(ctx context.Context, tx pgx.Tx, move Move, invoice, money fx.Decimal) error {
-	move.Control, move.Advance = invoice, zero.Sub(money)
+// post posts what comes to an invoice again and goes back to unused money, with the VAT in that, all below zero when it is
+// used.
+func (m Mover) post(ctx context.Context, tx pgx.Tx, move Move, invoice, money, taxed fx.Decimal) error {
+	move.Control, move.Advance, move.VAT = invoice, taxed.Sub(money), zero.Sub(taxed)
 	if move.AdvanceAccountID == 0 { // both are in the control account
 		move.Control, move.Advance = invoice.Sub(money), zero
 	}
 	if m.Side == Payable {
 		move.Control, move.Advance = zero.Sub(move.Control), zero.Sub(move.Advance)
+		move.VAT = zero.Sub(move.VAT)
 	}
 	if move.Control.IsZero() && move.Advance.IsZero() && move.Tax.IsZero() {
 		return nil // both are worth the same
@@ -338,12 +382,12 @@ func (m Mover) post(ctx context.Context, tx pgx.Tx, move Move, invoice, money fx
 
 // allocate stores what a payment settles of an invoice from a day on, or no longer does; not before the payment, or what
 // happened to it on that invoice since.
-func (m Mover) allocate(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, amount, base, rounding fx.Decimal) (id int64, day time.Time, err error) {
+func (m Mover) allocate(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, amount, base, rounding fx.Decimal, taxed vat) (id int64, day time.Time, err error) {
 	if day = m.Day; day.IsZero() {
 		day = shared.BusinessToday()
 	}
-	err = tx.QueryRow(ctx, m.sql(`INSERT INTO {ar}_payment_allocations({ar}_payment_id,{ar}_invoice_id,amount,original_currency_amount,base_amount,rounding,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,applied_on)
-		SELECT p.id,$2,$3::numeric,$3::numeric,$4::numeric,$6::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,GREATEST($5::date,p.paid_at::date,(SELECT MAX(a.applied_on) FROM {ar}_payment_allocations a WHERE a.{ar}_payment_id=p.id AND a.{ar}_invoice_id=$2)) FROM {ar}_payments p WHERE p.id=$1 RETURNING id,applied_on::date`),
-		paymentID, invoiceID, amount.String(), base.String(), day.Format(time.DateOnly), rounding.String()).Scan(&id, &day)
+	err = tx.QueryRow(ctx, m.sql(`INSERT INTO {ar}_payment_allocations({ar}_payment_id,{ar}_invoice_id,amount,original_currency_amount,base_amount,rounding,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,vat,vat_base,applied_on)
+		SELECT p.id,$2,$3::numeric,$3::numeric,$4::numeric,$6::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,$7::numeric,$8::numeric,GREATEST($5::date,p.paid_at::date,(SELECT MAX(a.applied_on) FROM {ar}_payment_allocations a WHERE a.{ar}_payment_id=p.id AND a.{ar}_invoice_id=$2)) FROM {ar}_payments p WHERE p.id=$1 RETURNING id,applied_on::date`),
+		paymentID, invoiceID, amount.String(), base.String(), day.Format(time.DateOnly), rounding.String(), taxed.Amount.String(), taxed.Base.String()).Scan(&id, &day)
 	return id, day, err
 }

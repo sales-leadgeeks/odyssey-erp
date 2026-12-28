@@ -226,6 +226,12 @@ func (s *Service) GiveBack(ctx context.Context, tx pgx.Tx, paymentID, invoiceID,
 	return accountID, rupiah, err
 }
 
+// HoldMonth refuses a day in a month whose tax is locked, and keeps others from locking it until the transaction ends.
+func (s *Service) HoldMonth(ctx context.Context, tx pgx.Tx, companyID int64, day time.Time) error {
+	_, err := heldPeriod(ctx, tx, companyID, day)
+	return err
+}
+
 // heldPeriod returns the tax period of a day, held open until the transaction ends.
 func heldPeriod(ctx context.Context, tx pgx.Tx, companyID int64, day time.Time) (int64, error) {
 	period, err := ensurePeriod(ctx, tx, companyID, day)

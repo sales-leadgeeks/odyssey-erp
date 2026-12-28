@@ -33,6 +33,8 @@ var (
 	ErrDay        = errors.New("credits: day of the refund")
 	ErrReason     = errors.New("credits: reason required")
 	ErrOtherOrder = errors.New("credits: advance is for another order")
+	ErrLessVAT    = errors.New("credits: invoice has less VAT than the part of the advance")
+	ErrNumbered   = errors.New("credits: tax invoice was written without the advance")
 	ErrTooLarge   = errors.New("credits: amount is too large for the books")
 )
 
@@ -49,6 +51,8 @@ func init() {
 		ErrByProvider: "Pembayaran ini diselesaikan oleh penyedia pembayaran; dananya harus kembali melalui penyedia itu / This payment was settled by a payment provider; the money has to go back through it",
 		ErrDay:        "Tanggal pengembalian ada di antara pembayaran dan hari ini / The money went back between the payment and today",
 		ErrReason:     "Tulis alasannya / Give a reason",
+		ErrLessVAT:    "PPN faktur ini lebih kecil daripada PPN bagian uang muka itu; pakai lebih sedikit, atau catat pengembaliannya / This invoice has less VAT than that part of the advance; use less of it, or record that it was paid back",
+		ErrNumbered:   "Faktur pajak dari faktur ini sudah bernomor atau ada di berkas untuk Coretax, tanpa uang muka ini. Uang muka dengan PPN direncanakan pada draf faktur; untuk yang ini tarik dahulu berkasnya / The tax invoice of this invoice has its number, or is in a file for Coretax, without this advance. Advances with VAT are planned on the draft of an invoice; for this one withdraw the file first",
 		ErrOtherOrder: "Uang muka ini untuk pesanan lain; tulis alasannya bila tetap dipakai untuk faktur ini / This advance is for another order; give a reason to use it for this invoice nevertheless",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
@@ -111,19 +115,24 @@ type Credit struct {
 	Advance  bool   // on an account of its own, and not with receivables or payables
 	OrderID  int64  // that an advance is for, or zero
 	Order    string
+	VAT      string // what is left of the VAT of an advance, in its currency
+	vatBase  string // and in rupiah
 }
+
+// Taxed reports whether an advance has VAT left.
+func (c Credit) Taxed() bool { return strings.Trim(c.VAT, "0.-") != "" }
 
 // Left reports whether any of the money is unused.
 func (c Credit) Left() bool { return strings.Trim(c.Open, "0.-") != "" }
 
 func scan(row pgx.CollectableRow) (c Credit, err error) {
-	err = row.Scan(&c.ID, &c.Number, &c.Party, &c.PartyID, &c.Currency, &c.PaidAt, &c.Open, &c.Foreign, &c.Provider, &c.Base, &c.Advance, &c.OrderID, &c.Order)
+	err = row.Scan(&c.ID, &c.Number, &c.Party, &c.PartyID, &c.Currency, &c.PaidAt, &c.Open, &c.Foreign, &c.Provider, &c.Base, &c.Advance, &c.OrderID, &c.Order, &c.VAT, &c.vatBase)
 	return c, err
 }
 
 // creditColumns are the columns of a Credit k of a company co.
 const creditColumns = `k.id,k.number,k.party,k.party_id,k.currency,k.paid_at,k.open::numeric(18,2)::text,k.currency<>COALESCE(UPPER(co.base_currency),'IDR'),k.by_provider,COALESCE(UPPER(co.base_currency),'IDR'),k.advance_account_id IS NOT NULL,COALESCE(k.order_id,0),
-	COALESCE(CASE k.side WHEN 'ar' THEN (SELECT o.doc_number FROM sales_orders o WHERE o.id=k.order_id AND o.company_id=k.company_id) ELSE (SELECT o.number FROM pos o WHERE o.id=k.order_id AND o.company_id=k.company_id) END,'')`
+	COALESCE(CASE k.side WHEN 'ar' THEN (SELECT o.doc_number FROM sales_orders o WHERE o.id=k.order_id AND o.company_id=k.company_id) ELSE (SELECT o.number FROM pos o WHERE o.id=k.order_id AND o.company_id=k.company_id) END,''),k.vat::text,k.vat_base::text`
 
 // List returns the payments of a company with free money that are no advances, at most 500.
 func (s *Service) List(ctx context.Context, side Side, companyID int64) ([]Credit, error) {
@@ -287,54 +296,74 @@ func (s *Service) Settle(ctx context.Context, side Side, companyID, actorID, id,
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// The invoice first, as a new payment does.
-		query := `SELECT 1 FROM ar_invoices WHERE id=$1 AND company_id=$2 FOR UPDATE`
-		if side == Payable {
-			query = `SELECT 1 FROM ap_invoices WHERE id=$1 AND company_id=$2 FOR UPDATE`
-		}
-		if _, err := tx.Exec(ctx, query, invoiceID, companyID); err != nil {
-			return err
-		}
-		credit, open, err := free(ctx, tx, side, companyID, id)
-		if err != nil {
-			return err
-		}
-		var usable, taxed, same bool
-		var number, left string
-		err = tx.QueryRow(ctx, `SELECT i.status='POSTED' AND i.party_id=$4 AND i.currency=$5 AND NOT i.in_batch,i.tax_due,i.number,i.balance::text,invoice_of_order(i.side,i.id,$6) FROM invoice_balances i WHERE i.side=$1 AND i.company_id=$2 AND i.id=$3`, side, companyID, invoiceID, credit.PartyID, credit.Currency, credit.OrderID).Scan(&usable, &taxed, &number, &left, &same)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && !usable {
-			return ErrInvoice
-		}
-		if err != nil {
-			return err
-		}
-		if taxed && (!credit.Advance || s.tax == nil) {
-			return ErrWithhold
-		}
-		if credit.OrderID != 0 && !same && note == "" {
-			return ErrOtherOrder
-		}
-		due, err := fx.ParseDecimal(left)
-		if err != nil {
-			return err
-		}
-		if amount.Cmp(open) > 0 || amount.Cmp(due) > 0 {
-			return ErrTooMuch
-		}
-		if err := (Mover{Side: side, Ledger: s.ledger, Withhold: s.tax}).on(ctx, tx, id, invoiceID, amount, open, due, actorID); err != nil {
-			return err
-		}
-		if side == Payable { // receivables have a trigger for it
-			if _, err := tx.Exec(ctx, `UPDATE ap_invoices i SET status='PAID',updated_at=NOW() WHERE i.id=$1 AND i.status='POSTED' AND (SELECT b.balance FROM invoice_balances b WHERE b.side='ap' AND b.id=i.id)<=0`, invoiceID); err != nil {
-				return err
-			}
-		}
-		meta := map[string]any{"payment": credit.Number, "invoice": number, "amount": amount.Round(2).String()}
-		if note != "" {
-			meta["order"], meta["note"] = credit.Order, note
-		}
-		return audit(ctx, tx, side, companyID, actorID, "settle", id, meta)
+		return s.settle(ctx, tx, side, companyID, actorID, id, invoiceID, amount, note, false)
 	})
+}
+
+// settle is Settle in a transaction. planned says that the invoice is posted by it, so that nobody has written a tax invoice
+// for it yet.
+func (s *Service) settle(ctx context.Context, tx pgx.Tx, side Side, companyID, actorID, id, invoiceID int64, amount fx.Decimal, note string, planned bool) error {
+	// The invoice first, as a new payment does.
+	query := `SELECT 1 FROM ar_invoices WHERE id=$1 AND company_id=$2 FOR UPDATE`
+	if side == Payable {
+		query = `SELECT 1 FROM ap_invoices WHERE id=$1 AND company_id=$2 FOR UPDATE`
+	}
+	if _, err := tx.Exec(ctx, query, invoiceID, companyID); err != nil {
+		return err
+	}
+	credit, open, err := free(ctx, tx, side, companyID, id)
+	if err != nil {
+		return err
+	}
+	var usable, taxed, same bool
+	var number, left string
+	err = tx.QueryRow(ctx, `SELECT i.status='POSTED' AND i.party_id=$4 AND i.currency=$5 AND NOT i.in_batch,i.tax_due,i.number,i.balance::text,invoice_of_order(i.side,i.id,$6) FROM invoice_balances i WHERE i.side=$1 AND i.company_id=$2 AND i.id=$3`, side, companyID, invoiceID, credit.PartyID, credit.Currency, credit.OrderID).Scan(&usable, &taxed, &number, &left, &same)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !usable {
+		return ErrInvoice
+	}
+	if err != nil {
+		return err
+	}
+	if taxed && (!credit.Advance || s.tax == nil) {
+		return ErrWithhold
+	}
+	if credit.OrderID != 0 && !same && note == "" {
+		return ErrOtherOrder
+	}
+	if side == Receivable && !planned && credit.Taxed() {
+		// A file for Coretax is written with the tax period locked, and may have this invoice in a moment.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM tax_periods WHERE id=(SELECT d.tax_period_id FROM tax_documents d WHERE d.company_id=$2 AND d.source_type='AR_INVOICE' AND d.source_id=$1) FOR SHARE`, invoiceID, companyID); err != nil {
+			return err
+		}
+		var written bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM v_tax_document_status d WHERE d.company_id=$2 AND d.source_type='AR_INVOICE' AND d.source_id=$1 AND d.status='ISSUED' AND (d.tax_number IS NOT NULL
+				OR EXISTS (SELECT 1 FROM tax_invoice_file_documents x JOIN tax_invoice_files f ON f.id=x.file_id AND f.withdrawn_at IS NULL WHERE x.tax_document_id=d.id)))`, invoiceID, companyID).Scan(&written); err != nil {
+			return err
+		}
+		if written {
+			return ErrNumbered
+		}
+	}
+	due, err := fx.ParseDecimal(left)
+	if err != nil {
+		return err
+	}
+	if amount.Cmp(open) > 0 || amount.Cmp(due) > 0 {
+		return ErrTooMuch
+	}
+	if err := (Mover{Side: side, Ledger: s.ledger, Withhold: s.tax}).on(ctx, tx, id, invoiceID, amount, open, due, actorID); err != nil {
+		return err
+	}
+	if side == Payable { // receivables have a trigger for it
+		if _, err := tx.Exec(ctx, `UPDATE ap_invoices i SET status='PAID',updated_at=NOW() WHERE i.id=$1 AND i.status='POSTED' AND (SELECT b.balance FROM invoice_balances b WHERE b.side='ap' AND b.id=i.id)<=0`, invoiceID); err != nil {
+			return err
+		}
+	}
+	meta := map[string]any{"payment": credit.Number, "invoice": number, "amount": amount.Round(2).String()}
+	if note != "" {
+		meta["order"], meta["note"] = credit.Order, note
+	}
+	return audit(ctx, tx, side, companyID, actorID, "settle", id, meta)
 }
 
 // Refund records that free money was paid back on a day, through a bank account or, without one, that of all payments.
@@ -372,17 +401,25 @@ func (s *Service) Refund(ctx context.Context, side Side, companyID, actorID, id 
 		if err != nil {
 			return err
 		}
-		query := `INSERT INTO ar_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,ar_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id,customer_id,advance_account_id,sales_order_id)
-			SELECT p.number||'-K'||(SELECT COUNT(*)+1 FROM ar_payments r WHERE r.refunds_id=p.id),-$2::numeric,-$2::numeric,-$6::numeric,$3::date,'TRANSFER',$4,$5,p.id,CASE WHEN p.advance_account_id IS NULL THEN COALESCE(p.ar_invoice_id,(SELECT MIN(a.ar_invoice_id) FROM ar_payment_allocations a WHERE a.ar_payment_id=p.id)) END,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,NULLIF($8::bigint,0),p.customer_id,p.advance_account_id,p.sales_order_id
+		left, err := vatOf(credit.VAT, credit.vatBase)
+		if err != nil {
+			return err
+		}
+		taxed := left.share(amount, open, placesOf(credit.Currency)).negative()
+		if err := s.taxMonth(ctx, tx, companyID, day, taxed); err != nil {
+			return err
+		}
+		query := `INSERT INTO ar_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,ar_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id,customer_id,advance_account_id,sales_order_id,vat,vat_base,vat_account_id)
+			SELECT p.number||'-K'||(SELECT COUNT(*)+1 FROM ar_payments r WHERE r.refunds_id=p.id),-$2::numeric,-$2::numeric,-$6::numeric,$3::date,'TRANSFER',$4,$5,p.id,CASE WHEN p.advance_account_id IS NULL THEN COALESCE(p.ar_invoice_id,(SELECT MIN(a.ar_invoice_id) FROM ar_payment_allocations a WHERE a.ar_payment_id=p.id)) END,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,NULLIF($8::bigint,0),p.customer_id,p.advance_account_id,p.sales_order_id,$9::numeric,$10::numeric,p.vat_account_id
 			FROM ar_payments p WHERE p.id=$1 AND p.company_id=$7 RETURNING id,number`
 		if side == Payable {
-			query = `INSERT INTO ap_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,ap_invoice_id,supplier_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id,company_id,advance_account_id,purchase_order_id)
-			SELECT p.number||'-K'||(SELECT COUNT(*)+1 FROM ap_payments r WHERE r.refunds_id=p.id),-$2::numeric,-$2::numeric,-$6::numeric,$3::date,'TRANSFER',$4,$5,p.id,CASE WHEN p.advance_account_id IS NULL THEN COALESCE(p.ap_invoice_id,(SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id)) END,p.supplier_id,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,NULLIF($8::bigint,0),p.company_id,p.advance_account_id,p.purchase_order_id
+			query = `INSERT INTO ap_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,ap_invoice_id,supplier_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id,company_id,advance_account_id,purchase_order_id,vat,vat_base,vat_account_id,tax_number)
+			SELECT p.number||'-K'||(SELECT COUNT(*)+1 FROM ap_payments r WHERE r.refunds_id=p.id),-$2::numeric,-$2::numeric,-$6::numeric,$3::date,'TRANSFER',$4,$5,p.id,CASE WHEN p.advance_account_id IS NULL THEN COALESCE(p.ap_invoice_id,(SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id)) END,p.supplier_id,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,NULLIF($8::bigint,0),p.company_id,p.advance_account_id,p.purchase_order_id,$9::numeric,$10::numeric,p.vat_account_id,p.tax_number
 			FROM ap_payments p WHERE p.id=$1 AND p.company_id=$7 RETURNING id,number`
 		}
 		var refund int64
 		var number string
-		if err := tx.QueryRow(ctx, query, id, amount.String(), day.Format(time.DateOnly), note, actorID, carried.String(), companyID, bankAccount).Scan(&refund, &number); err != nil {
+		if err := tx.QueryRow(ctx, query, id, amount.String(), day.Format(time.DateOnly), note, actorID, carried.String(), companyID, bankAccount, taxed.Amount.String(), taxed.Base.String()).Scan(&refund, &number); err != nil {
 			return err
 		}
 		if err := s.ledger.PostRefundTx(ctx, tx, string(side), refund, number, paid, carried, day, actorID); err != nil {
@@ -390,6 +427,14 @@ func (s *Service) Refund(ctx context.Context, side Side, companyID, actorID, id 
 		}
 		return audit(ctx, tx, side, companyID, actorID, "refund", id, map[string]any{"payment": credit.Number, "refund": number, "amount": amount.Round(2).String(), "day": day.Format(time.DateOnly), "rate": rate.String(), "note": note})
 	})
+}
+
+// taxMonth refuses to move VAT in a month whose tax is locked, and holds the month otherwise.
+func (s *Service) taxMonth(ctx context.Context, tx pgx.Tx, companyID int64, day time.Time, moved vat) error {
+	if s.tax == nil || moved.Base.IsZero() {
+		return nil
+	}
+	return s.tax.HoldMonth(ctx, tx, companyID, day)
 }
 
 // rateOf returns what the currency of a payment is worth on a day.
@@ -468,12 +513,21 @@ func (s *Service) takeBack(ctx context.Context, side Side, companyID, actorID, i
 			return err
 		}
 		today := shared.BusinessToday()
-		query := `INSERT INTO ar_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,reverses_id,ar_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id,customer_id,advance_account_id,sales_order_id)
-			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,$8::numeric,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ar_invoice_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at,r.bank_account_id,r.customer_id,r.advance_account_id,r.sales_order_id
+		var vatted bool
+		if err := tx.QueryRow(ctx, Mover{Side: side}.sql(`SELECT vat_account_id IS NOT NULL FROM {ar}_payments WHERE id=$1 AND company_id=$2`), id, companyID).Scan(&vatted); err != nil {
+			return err
+		}
+		if vatted {
+			if err := s.taxMonth(ctx, tx, companyID, today, vat{Base: fx.MustDecimal("1")}); err != nil {
+				return err
+			}
+		}
+		query := `INSERT INTO ar_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,reverses_id,ar_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id,customer_id,advance_account_id,sales_order_id,vat,vat_base,vat_account_id)
+			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,$8::numeric,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ar_invoice_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at,r.bank_account_id,r.customer_id,r.advance_account_id,r.sales_order_id,-r.vat,-r.vat_base,r.vat_account_id
 			FROM ar_payments r WHERE r.id=$1 AND r.company_id=$7 AND r.refunds_id=$2 AND r.amount<0 AND (r.provider_refund IS NOT NULL)=$6 AND NOT EXISTS (SELECT 1 FROM ar_payments b WHERE b.reverses_id=r.id)`
 		if side == Payable {
-			query = `INSERT INTO ap_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,reverses_id,ap_invoice_id,supplier_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id,company_id,advance_account_id,purchase_order_id)
-			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,$8::numeric,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ap_invoice_id,r.supplier_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at,r.bank_account_id,r.company_id,r.advance_account_id,r.purchase_order_id
+			query = `INSERT INTO ap_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,reverses_id,ap_invoice_id,supplier_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id,company_id,advance_account_id,purchase_order_id,vat,vat_base,vat_account_id,tax_number)
+			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,$8::numeric,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ap_invoice_id,r.supplier_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at,r.bank_account_id,r.company_id,r.advance_account_id,r.purchase_order_id,-r.vat,-r.vat_base,r.vat_account_id,r.tax_number
 			FROM ap_payments r WHERE r.id=$1 AND r.company_id=$7 AND r.refunds_id=$2 AND r.amount<0 AND NOT $6 AND NOT EXISTS (SELECT 1 FROM ap_payments b WHERE b.reverses_id=r.id)`
 		}
 		var back int64

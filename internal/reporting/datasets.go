@@ -261,7 +261,7 @@ var Datasets = []Dataset{
 		About: "Uang yang dibayar pelanggan sebelum ada faktur dan belum dipakai pada akhir hari itu. Tidak termasuk dalam piutang. / Money that customers paid before there was an invoice and that was not used at the end of the day. It is not among the receivables.",
 		Columns: []Column{
 			customerCode, customer, document, {Key: "paid_on", Name: "Tanggal / Date", Kind: Date}, {Key: "order", Name: "Pesanan / Order", Kind: Text}, {Key: "account", Name: "Akun / Account", Kind: Text},
-			money("open", "Sisa / Open", "currency"), currency, money("open_base", "Sisa, dikonversi / Open, converted", ""),
+			money("open", "Sisa / Open", "currency"), money("vat", "Di antaranya PPN / Of which VAT", "currency"), currency, money("open_base", "Sisa tanpa PPN, dikonversi / Open without VAT, converted", ""),
 		},
 		Start: []string{"customer", "document", "paid_on", "order", "open"}, Over: "today",
 		SQL: customerAdvancesSQL,
@@ -271,7 +271,7 @@ var Datasets = []Dataset{
 		About: "Uang yang dibayar kepada pemasok sebelum ada tagihan dan belum dipakai pada akhir hari itu. Tidak termasuk dalam utang. / Money that suppliers got before there was an invoice and that was not used at the end of the day. It is not among the payables.",
 		Columns: []Column{
 			supplierCode, supplier, document, {Key: "paid_on", Name: "Tanggal / Date", Kind: Date}, {Key: "order", Name: "Pesanan / Order", Kind: Text}, {Key: "account", Name: "Akun / Account", Kind: Text},
-			money("open", "Sisa / Open", "currency"), currency, money("open_base", "Sisa, dikonversi / Open, converted", ""),
+			money("open", "Sisa / Open", "currency"), money("vat", "Di antaranya PPN / Of which VAT", "currency"), currency, money("open_base", "Sisa tanpa PPN, dikonversi / Open without VAT, converted", ""),
 		},
 		Start: []string{"supplier", "document", "paid_on", "order", "open"}, Over: "today",
 		SQL: supplierAdvancesSQL,

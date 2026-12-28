@@ -212,6 +212,7 @@ type Service struct {
 	fxResolver     FXRateResolver
 	audit          AuditPort
 	free           Freer // nil: a note cannot be more than what is open on its invoice
+	planned        PlannedAdvances
 }
 
 // legacyFloat is only used when populating the pre-decimal UI-compatible
@@ -256,6 +257,16 @@ func (s *Service) OpenInvoices(ctx context.Context, companyID, first int64) ([]O
 
 // KeepCredits lets notes be more than what is open on their invoice.
 func (s *Service) KeepCredits(free Freer) { s.free = free }
+
+// PlannedAdvances uses the advances that somebody chose for an invoice when it is posted: Hold locks them before the
+// journal, and Use settles the invoice with them.
+type PlannedAdvances interface {
+	Hold(ctx context.Context, tx pgx.Tx, companyID, invoiceID int64) error
+	Use(ctx context.Context, tx pgx.Tx, companyID, invoiceID, actorID int64) error
+}
+
+// UseAdvances lets invoices use advances as they are posted.
+func (s *Service) UseAdvances(planned PlannedAdvances) { s.planned = planned }
 
 func (s *Service) SetTaxService(service TaxServicePort) { s.tax = service }
 
@@ -485,8 +496,18 @@ func (s *Service) PostARInvoice(ctx context.Context, companyID int64, input Post
 		if err := tx.PostARInvoiceWithValuation(txctx, input.InvoiceID, input.PostedBy, *valuation); err != nil {
 			return err
 		}
+		if s.planned != nil {
+			if err := s.planned.Hold(txctx, tx.PGXTx(), companyID, invoice.ID); err != nil {
+				return err
+			}
+		}
 		if s.accounting != nil {
 			if err := s.accounting.CreateARPostingJournalTx(txctx, tx.PGXTx(), invoice); err != nil {
+				return err
+			}
+		}
+		if s.planned != nil {
+			if err := s.planned.Use(txctx, tx.PGXTx(), companyID, invoice.ID, input.PostedBy); err != nil {
 				return err
 			}
 		}

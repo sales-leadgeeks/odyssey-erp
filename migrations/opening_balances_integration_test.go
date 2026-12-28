@@ -12,7 +12,7 @@ import (
 // release does not get what it would not understand.
 func TestOpeningBalancesBeforeAndAfter000287(t *testing.T) {
 	const name = "000287_opening_balances"
-	tx, run := rewind(t, "000305_advances", "000288_notes_on_opening_invoices", name)
+	tx, run := rewind(t, "000306_vat_on_advances", "000305_advances", "000288_notes_on_opening_invoices", name)
 	exec := func(query string) {
 		t.Helper()
 		_, err := tx.Exec(t.Context(), query)

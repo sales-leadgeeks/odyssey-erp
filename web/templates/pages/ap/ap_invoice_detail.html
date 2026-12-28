@@ -177,7 +177,7 @@
     </section>
     {{end}}
 
-    {{ template "partials/finance/advances.html" .Data.Advances }}
+    {{ template "partials/finance/advances.html" (dict "Shown" .Data.Advances "CSRF" .CSRFToken) }}
     {{ template "partials/documents/files.html" . }}
 
     <!-- Void Modal -->

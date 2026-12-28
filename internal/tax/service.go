@@ -152,6 +152,8 @@ func (s *Service) BuildPeriod(ctx context.Context, companyID, periodID, actorID 
 			err = s.RecordAPInvoice(ctx, companyID, source.ID, actorID)
 		case "AP_DEBIT_NOTE":
 			err = s.RecordAPDebitNote(ctx, companyID, source.ID, actorID)
+		case "AR_ADVANCE", "AP_ADVANCE", "AR_ADVANCE_USE", "AP_ADVANCE_USE":
+			err = s.captureAdvance(ctx, companyID, source.Type, source.ID, actorID)
 		case "POS_TICKET":
 			_, err = s.store.CaptureTicket(ctx, companyID, source.ID, actorID)
 		case "POS_REFUND":
@@ -164,6 +166,17 @@ func (s *Service) BuildPeriod(ctx context.Context, companyID, periodID, actorID 
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// captureAdvance records the VAT of an advance, or that of its use, from one of the source types of either side.
+func (s *Service) captureAdvance(ctx context.Context, companyID int64, source string, id, actorID int64) (err error) {
+	side := strings.ToLower(source[:2])
+	if strings.HasSuffix(source, "_USE") {
+		_, err = s.store.CaptureAdvanceUse(ctx, companyID, side, id, actorID)
+	} else {
+		_, err = s.store.CaptureAdvance(ctx, companyID, side, id, actorID)
+	}
+	return err
 }
 
 // Outstanding lists the posted documents that still have no tax document.
@@ -219,6 +232,8 @@ func (s *Service) processBatch(ctx context.Context, limit int) (done int, failur
 			err = s.RecordAPInvoice(ctx, item.CompanyID, item.SourceID, item.ActorID)
 		case "AP_DEBIT_NOTE":
 			err = s.RecordAPDebitNote(ctx, item.CompanyID, item.SourceID, item.ActorID)
+		case "AR_ADVANCE", "AP_ADVANCE", "AR_ADVANCE_USE", "AP_ADVANCE_USE":
+			err = s.captureAdvance(ctx, item.CompanyID, item.SourceType, item.SourceID, item.ActorID)
 		case "POS_TICKET":
 			_, err = s.store.CaptureTicket(ctx, item.CompanyID, item.SourceID, item.ActorID)
 		case "POS_REFUND":

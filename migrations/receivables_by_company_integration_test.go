@@ -13,7 +13,7 @@ import (
 // has none stays without; the numbers go on where each company was; and two companies may use the same.
 func TestReceivablesAndPayablesGetTheirCompany(t *testing.T) {
 	const name = "000225_receivables_by_company"
-	tx, run := rewind(t, "000305_advances", name)
+	tx, run := rewind(t, "000306_vat_on_advances", "000305_advances", name)
 	ctx := context.Background()
 	id := func(query string, args ...any) (v int64) {
 		t.Helper()

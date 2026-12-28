@@ -26,6 +26,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/integration"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 )
 
 // moneyAround does things with money of a customer or a supplier over HTTP, each on a rate of its own.
@@ -39,6 +40,47 @@ type moneyAround struct {
 	ledgered int64 // its account in the ledger
 	named    int
 	advanced int64 // the account of advances, once there is one
+	vat      int64 // the rate that invoices and advances can have, once there is one
+	turn     int   // every second advance has it
+}
+
+// vatOnAdvances gives invoices eleven percent, and lets advances have it. The tax office gives the numbers.
+func (m *moneyAround) vatOnAdvances() {
+	m.taxed(m.company, m.user)
+	m.exec(`UPDATE suppliers SET tax_id='0123456789012345' WHERE id=$1`, m.supplier)
+	m.exec(`UPDATE company_tax_identities SET coretax_numbers=TRUE WHERE company_id=$1`, m.company)
+	m.exec(`UPDATE tax_account_mappings SET account_id=CASE category WHEN 'VAT_OUTPUT' THEN $2::bigint ELSE $3::bigint END WHERE company_id=$1 AND category IN ('VAT_OUTPUT','VAT_INPUT')`, m.company, m.ledger["TAX"], m.ledger["VATIN"])
+	m.vat = m.id(`INSERT INTO tax_vat_rates(rule_version_id,code,name,rate_bps,dpp_numerator,dpp_denominator) SELECT MAX(id),$1,'Eleven of twelve',1200,11,12 FROM tax_rule_versions WHERE rule_kind='VAT' RETURNING id`, "R"+m.suffix)
+	require.True(m.t, m.does("/accounting/advances", url.Values{"revalued": {"no"}, "customer_vat_from": {"2020-01-01"}, "supplier_vat_from": {"2020-01-01"}}))
+}
+
+// taxAgrees records what is left to record, and compares the recap of the month with the ledger. Tax is in whole rupiah.
+func (m *moneyAround) taxAgrees() {
+	m.t.Helper()
+	service := tax.NewService(tax.NewRepository(m.pool), nil)
+	_ = service.ProcessPending(m.t.Context(), 1000) // the companies of other suites cannot record theirs
+	missing, err := service.Outstanding(m.t.Context(), m.company)
+	require.NoError(m.t, err)
+	require.Empty(m.t, missing)
+	period := m.id(`SELECT t.id FROM tax_periods t JOIN accounting_periods p ON p.id=t.accounting_period_id WHERE t.company_id=$1 AND p.end_date>=CURRENT_DATE`, m.company)
+	require.NoError(m.t, service.BuildPeriod(m.t.Context(), m.company, period, m.user))
+	lines, err := service.Recap(m.t.Context(), m.company, period)
+	require.NoError(m.t, err)
+	require.NotEmpty(m.t, lines)
+	for _, line := range lines {
+		require.Zero(m.t, line.Difference, "%+v", line)
+		require.Zero(m.t, line.Other, "%+v", line)
+	}
+	if m.currency != "IDR" { // cents, and rates of other days
+		return
+	}
+	// The records of an advance, with VAT, are together what nobody has used of it.
+	require.Equal(m.t, "", m.text(`SELECT COALESCE(STRING_AGG(u.payment_id||': '||u.amount||' and '||d.recorded,', '),'') FROM unused_money(CURRENT_DATE) u
+		JOIN `+m.side+`_payments p ON p.id=u.payment_id AND p.vat_base<>0
+		CROSS JOIN LATERAL (SELECT COALESCE(SUM(d.gross_amount*d.sign),0) AS recorded FROM `+m.side+`_payments r LEFT JOIN `+m.side+`_payment_allocations a ON a.`+m.side+`_payment_id=r.id
+			JOIN tax_documents d ON d.source_type=UPPER($2)||'_ADVANCE_USE' AND d.source_id=a.id WHERE COALESCE(r.refunds_id,r.reverses_id,r.id)=p.id) x
+		CROSS JOIN LATERAL (SELECT x.recorded+COALESCE(SUM(d.gross_amount*d.sign),0) AS recorded FROM `+m.side+`_payments r JOIN tax_documents d ON d.source_type=UPPER($2)||'_ADVANCE' AND d.source_id=r.id WHERE COALESCE(r.refunds_id,r.reverses_id,r.id)=p.id) d
+		WHERE u.side=$2 AND u.company_id=$1 AND u.amount<>d.recorded`, m.company, m.side))
 }
 
 // advances chooses an account for advances.
@@ -56,7 +98,15 @@ func (m *moneyAround) advances() {
 func (m *moneyAround) advance(amount string) int64 {
 	m.t.Helper()
 	before := m.id(`SELECT COALESCE(MAX(id),0) FROM ` + m.side + `_payments`)
-	m.does("/finance/"+m.side+"/advances", url.Values{"customer_id": {fmt.Sprint(m.customer)}, "supplier_id": {fmt.Sprint(m.supplier)}, "amount": {amount}, "currency": {m.currency}, "method": {"TRANSFER"}})
+	form := url.Values{"customer_id": {fmt.Sprint(m.customer)}, "supplier_id": {fmt.Sprint(m.supplier)}, "amount": {amount}, "currency": {m.currency}, "method": {"TRANSFER"}}
+	if m.vat != 0 {
+		form.Set("vat_rate", "0")
+		if m.turn++; m.turn%2 == 1 {
+			form.Set("vat_rate", fmt.Sprint(m.vat))
+			form.Set("tax_number", fmt.Sprint("010.", before))
+		}
+	}
+	m.does("/finance/"+m.side+"/advances", form)
 	if id := m.id(`SELECT COALESCE(MAX(id),0) FROM ` + m.side + `_payments`); id != before {
 		return id
 	}
@@ -97,12 +147,16 @@ func (m *moneyAround) does(path string, form url.Values) bool {
 
 func (m *moneyAround) post(net string, kind int64) int64 {
 	m.t.Helper()
+	vat := "0"
+	if m.vat != 0 {
+		vat = m.text(`SELECT ROUND($1::numeric*0.11,CASE $2 WHEN 'IDR' THEN 0 ELSE 2 END)::text`, net, m.currency)
+	}
 	if m.side == "ap" {
-		id := m.draft(m.currency, net, "0", kind)
+		id := m.draft(m.currency, net, vat, kind)
 		m.does(fmt.Sprintf("/finance/ap/invoices/%d/post", id), nil)
 		return id
 	}
-	id := m.id(`INSERT INTO ar_invoices(number,customer_id,currency,subtotal,total,status,due_at,created_by) VALUES('INV-'||nextval('ar_invoices_id_seq')||$1,$2,$3,$4::numeric,$4::numeric,'DRAFT',NOW(),$5) RETURNING id`, m.suffix, m.customer, m.currency, net, m.user)
+	id := m.id(`INSERT INTO ar_invoices(number,customer_id,currency,subtotal,tax_amount,total,status,due_at,created_by) VALUES('INV-'||nextval('ar_invoices_id_seq')||$1,$2,$3,$4::numeric,$6::numeric,$4::numeric+$6::numeric,'DRAFT',NOW(),$5) RETURNING id`, m.suffix, m.customer, m.currency, net, m.user, vat)
 	m.does(fmt.Sprintf("/finance/ar/invoices/%d/post", id), nil)
 	return id
 }
@@ -154,7 +208,7 @@ func (m *moneyAround) exact(step string) {
 	require.Equal(m.t, "0", m.text(`SELECT COUNT(*)::text FROM `+m.side+`_invoices i WHERE `+company+`=$1 AND i.status='PAID' AND i.base_amount<>COALESCE((SELECT SUM(ROUND(a.amount*COALESCE(i.fx_rate,1),2)+a.rounding) FROM `+m.side+`_payment_allocations a WHERE a.`+m.side+`_invoice_id=i.id),0)
 		+COALESCE((SELECT SUM(ROUND(a.amount*i.base_amount/i.total,2)+a.rounding) FROM `+notes+`_allocations a WHERE a.`+m.side+`_invoice_id=i.id),0)`, m.company), step+": cents of a settled invoice stay in the ledger")
 	require.Equal(m.t, "0", m.text(`SELECT COUNT(*)::text FROM unused_money(CURRENT_DATE) u WHERE u.side=$2 AND u.company_id=$1 AND (u.amount<0 OR u.amount<>COALESCE((SELECT k.open FROM payment_credits k WHERE k.side=u.side AND k.id=u.payment_id),0))`, m.company, m.side), step+": unused money differs")
-	require.Equal(m.t, m.text(`SELECT COALESCE(SUM(ROUND(u.amount*u.rate,2)),0)::numeric(18,2)::text FROM unused_money(CURRENT_DATE) u WHERE u.side=$2 AND u.company_id=$1 AND u.advance_account_id IS NOT NULL`, m.company, m.side),
+	require.Equal(m.t, m.text(`SELECT COALESCE(SUM(ROUND(u.amount*u.rate,2)-u.vat_base),0)::numeric(18,2)::text FROM unused_money(CURRENT_DATE) u WHERE u.side=$2 AND u.company_id=$1 AND u.advance_account_id IS NOT NULL`, m.company, m.side),
 		m.text(`SELECT (COALESCE(SUM(debit-credit),0)*$2)::numeric(18,2)::text FROM journal_lines WHERE account_id=$1`, m.advanced, map[string]int{"ar": -1, "ap": 1}[m.side]), step+": advances in the ledger")
 	if m.bank == 0 {
 		return
@@ -211,17 +265,23 @@ func TestARefundIsTakenBackAfterAUse(t *testing.T) {
 func TestMoneyMovesInAnyOrder(t *testing.T) {
 	for _, c := range []struct {
 		side, currency string
-		advances       bool
-	}{{"ar", "USD", false}, {"ap", "USD", false}, {"ap", "IDR", false}, {"ar", "USD", true}, {"ap", "USD", true}, {"ap", "IDR", true}} {
+		advances, vat  bool
+	}{{"ar", "USD", false, false}, {"ap", "USD", false, false}, {"ap", "IDR", false, false}, {"ar", "USD", true, false}, {"ap", "USD", true, false}, {"ap", "IDR", true, false}, {"ar", "USD", true, true}, {"ap", "USD", true, true}, {"ar", "IDR", true, true}, {"ap", "IDR", true, true}} {
 		name, actions := c.side+" "+c.currency, 12
 		if c.advances {
 			name, actions = name+" with advances", 17
+		}
+		if c.vat {
+			name += " and VAT"
 		}
 		t.Run(name, func(t *testing.T) {
 			m := newMoneyAround(t, c.side, c.currency)
 			m.banks()
 			if c.advances {
 				m.advances()
+			}
+			if c.vat {
+				m.vatOnAdvances()
 			}
 			kinds := []int64{0}
 			if c.side == "ap" {
@@ -375,6 +435,13 @@ func TestMoneyMovesInAnyOrder(t *testing.T) {
 				if whats = append(whats, "advance", "use an advance", "take a use back"); c.side == "ap" {
 					whats = append(whats, "with tax")
 				}
+			}
+			if c.vat {
+				require.GreaterOrEqual(t, m.id(`SELECT COUNT(DISTINCT SIGN(a.vat_base)) FROM `+c.side+`_payment_allocations a JOIN `+c.side+`_payments p ON p.id=a.`+c.side+`_payment_id WHERE p.company_id=$1 AND a.vat_base<>0`, m.company), int64(2), "VAT is used and taken back")
+				if c.side == "ap" {
+					require.Positive(t, m.id(`SELECT COUNT(*) FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id WHERE p.company_id=$1 AND a.vat_base>0 AND a.withheld>0`, m.company), "VAT is given back and tax withheld with one use")
+				}
+				m.taxAgrees()
 			}
 			for _, what := range whats {
 				require.GreaterOrEqual(t, done[what], 2, "%s: %v", what, done)

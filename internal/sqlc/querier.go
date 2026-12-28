@@ -79,8 +79,8 @@ type Querier interface {
 	// A lot keeps its earlier expiry date: whoever typed another one can correct it on the page of lots.
 	AddToLot(ctx context.Context, arg AddToLotParams) (int64, error)
 	AddToPart(ctx context.Context, arg AddToPartParams) (int64, error)
-	// Whether a company revalues advances at the end of a month. Without a choice they keep their rate.
-	AdvancesRevalued(ctx context.Context, companyID int64) (bool, error)
+	// What the accountant of a company has chosen about advances. Without a row they keep their rate and have no VAT.
+	AdvanceSettings(ctx context.Context, companyID int64) (AdvanceSettingsRow, error)
 	AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error)
 	AggregateBalances(ctx context.Context, arg AggregateBalancesParams) ([]AggregateBalancesRow, error)
 	// START, which counts for the STOP that was said to the same company. No proof comes to life by it.
@@ -1544,7 +1544,7 @@ type Querier interface {
 	SerialsFound(ctx context.Context, arg SerialsFoundParams) error
 	SerialsLeft(ctx context.Context, arg SerialsLeftParams) error
 	SerialsNamedFor(ctx context.Context, txID pgtype.Int8) (int64, error)
-	SetAdvancesRevalued(ctx context.Context, arg SetAdvancesRevaluedParams) error
+	SetAdvanceSettings(ctx context.Context, arg SetAdvanceSettingsParams) error
 	SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentDocumentVersionParams) (int64, error)
 	SetInspectionRule(ctx context.Context, arg SetInspectionRuleParams) error
 	// No row when the invoice is settled or void, when a payment batch has it, when an earlier release recorded its tax, or
@@ -1725,9 +1725,9 @@ type Querier interface {
 	// The orders that have come keep theirs, so that none comes twice.
 	UnmapRecord(ctx context.Context, arg UnmapRecordParams) (UnmapRecordRow, error)
 	// What customers had paid at the end of a day that settled no invoice then, and apart from it advances, which are not in
-	// the account of receivables.
+	// the account of receivables, without their VAT, which is on another one.
 	UnusedCustomerMoney(ctx context.Context, arg UnusedCustomerMoneyParams) (UnusedCustomerMoneyRow, error)
-	// What suppliers had got at the end of a day that settled no invoice then, and apart from it advances.
+	// What suppliers had got at the end of a day that settled no invoice then, and apart from it advances, without their VAT.
 	UnusedSupplierMoney(ctx context.Context, arg UnusedSupplierMoneyParams) (UnusedSupplierMoneyRow, error)
 	// Legacy non-terminal state update. Terminal transitions must use
 	// ResolveAPException so immutable resolution evidence cannot be bypassed.

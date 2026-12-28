@@ -250,7 +250,7 @@ func TestAdvancesOfBothSides(t *testing.T) {
 			// An invoice in draft names it and uses nothing.
 			invoice := a.bills(s, "500000", firstNumber)
 			page = a.page(a.carla, invoice, http.StatusOK)
-			require.Contains(t, page, "Once this invoice is posted")
+			require.Contains(t, page, "Use when posted")
 			require.NotContains(t, page, advance+"?invoice_id=")
 			use := func(invoice, amount, note string) url.Values {
 				return url.Values{"invoice_id": {idOf(invoice)}, "amount": {amount}, "note": {note}}
@@ -349,21 +349,24 @@ func TestAdvancesLowerWhatACustomerOwes(t *testing.T) {
 	require.Contains(t, statement(), "500.000")
 
 	// 900,000 is owed less 400,000: an order for a million fits exactly, whether the advance is used or not.
-	fits := func() bool {
-		a.does(a.carla, "/sales/orders", url.Values{"lines": {"1"}, "customer_id": {a.customer}, "currency": {"IDR"}, "order_date": {a.today}, "product": {"BAUT" + a.x}, "fulfillment_warehouse_id": {a.warehouse}, "quantity": {"10"}, "unit_price": {"100000"}, "discount_percent": {""}, "tax_percent": {"0"}, "line_note": {""}, "line_description": {""}, "price_reason": {"suite"}})
-		id := a.text(`SELECT MAX(id)::text FROM sales_orders WHERE company_id=$1`, a.company)
-		a.dono.tell("/sales/orders/"+id+"/confirm", nil)
-		confirmed := a.text(`SELECT status::text FROM sales_orders WHERE id=$1::bigint`, id) == "CONFIRMED"
-		a.dono.tell("/sales/orders/"+id+"/cancel", url.Values{"reason": {"x"}})
-		return confirmed
-	}
-	require.True(t, fits())
+
+	require.True(t, a.fits())
 	a.does(a.carla, advance+"/settle", url.Values{"invoice_id": {idOf(invoice)}, "amount": {"400000"}})
-	require.True(t, fits())
+	require.True(t, a.fits())
 	require.NotContains(t, statement(), "Of which advances")
 	a.does(a.carla, advance+"/invoices/"+idOf(invoice)+"/release", url.Values{"note": {"x"}})
 	a.does(a.carla, advance+"/refund", url.Values{"amount": {"1"}, "day": {a.today}, "note": {"x"}})
-	require.False(t, fits(), "one rupiah was paid back")
+	require.False(t, a.fits(), "one rupiah was paid back")
+}
+
+// fits says whether the customer gets an order for a million within the credit limit. It is cancelled again.
+func (a *advanceSuite) fits() bool {
+	a.does(a.carla, "/sales/orders", url.Values{"lines": {"1"}, "customer_id": {a.customer}, "currency": {"IDR"}, "order_date": {a.today}, "product": {"BAUT" + a.x}, "fulfillment_warehouse_id": {a.warehouse}, "quantity": {"10"}, "unit_price": {"100000"}, "discount_percent": {""}, "tax_percent": {"0"}, "line_note": {""}, "line_description": {""}, "price_reason": {"suite"}})
+	id := a.text(`SELECT MAX(id)::text FROM sales_orders WHERE company_id=$1`, a.company)
+	a.dono.tell("/sales/orders/"+id+"/confirm", nil)
+	confirmed := a.text(`SELECT status::text FROM sales_orders WHERE id=$1::bigint`, id) == "CONFIRMED"
+	a.dono.tell("/sales/orders/"+id+"/cancel", url.Values{"reason": {"x"}})
+	return confirmed
 }
 
 // TestAdvancesInTheFinanceRelease: v0.11-finance has the pages as well, from the settings to a use.
