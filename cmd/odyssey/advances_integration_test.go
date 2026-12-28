@@ -214,6 +214,7 @@ func TestAdvancesOfBothSides(t *testing.T) {
 			a.refuses(a.carla, list, a.advance(s, "1000001", first), "More than what is left of the order")
 			a.refuses(a.carla, list, a.advance(s, "10", first, "currency", "USD"), "")
 			a.refuses(a.carla, list, a.advance(s, "0", first), "above zero")
+			a.refuses(a.carla, list, a.advance(s, "9999999999999", ""), "The amount is too large")
 			a.refuses(a.carla, list, a.advance(s, "10", first, "day", "2999-01-01"), "cannot be after today")
 			a.refuses(a.carla, list, a.advance(s, "10", first, "day", "2020-01-01"), "")
 			require.Equal(t, "0 open, 0 in advance", a.agrees(s))
@@ -363,6 +364,26 @@ func TestAdvancesLowerWhatACustomerOwes(t *testing.T) {
 	a.does(a.carla, advance+"/invoices/"+idOf(invoice)+"/release", url.Values{"note": {"x"}})
 	a.does(a.carla, advance+"/refund", url.Values{"amount": {"1"}, "day": {a.today}, "note": {"x"}})
 	require.False(t, fits(), "one rupiah was paid back")
+}
+
+// TestAdvancesInTheFinanceRelease: v0.11-finance has the pages as well, from the settings to a use.
+func TestAdvancesInTheFinanceRelease(t *testing.T) {
+	for _, side := range []string{"ar", "ap"} {
+		t.Run(side, func(t *testing.T) {
+			m := &moneyAround{withheld: newWithheldFor(t, "v0.11-finance"), side: side, currency: "IDR"}
+			m.customer = m.id(`INSERT INTO customers(code,name,company_id,created_by) VALUES('FM-'||$1,'Pelanggan FM',$2,$3) RETURNING id`, m.suffix, m.company, m.user)
+			m.advances()
+			require.Equal(t, http.StatusOK, m.clerk.do(http.MethodGet, "/accounting/advances", nil, nil).Code)
+			require.Equal(t, http.StatusOK, m.clerk.do(http.MethodGet, "/finance/"+side+"/advances/new", nil, nil).Code)
+			payment := m.advance("100000")
+			require.Equal(t, http.StatusOK, m.clerk.do(http.MethodGet, "/finance/"+side+"/advances", nil, nil).Code)
+			require.Equal(t, http.StatusOK, m.clerk.do(http.MethodGet, m.where(payment), nil, nil).Code)
+			invoice := m.post("80000", 0)
+			require.True(t, m.does(m.where(payment)+"/settle", url.Values{"invoice_id": {fmt.Sprint(invoice)}, "amount": {"80000"}}))
+			require.Equal(t, "20000.00", m.open(payment))
+			m.exact("used")
+		})
+	}
 }
 
 // TestAdvancesFromAStatement: a row of the bank that waits becomes an advance and is matched with it in one go.

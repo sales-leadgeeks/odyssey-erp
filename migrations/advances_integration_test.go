@@ -40,6 +40,9 @@ func TestAdvancesBeforeAndAfter000305(t *testing.T) {
 	exec(`INSERT INTO ar_invoices(number,customer_id,total,status,due_at,posted_at) SELECT 'AD305',id,60,'POSTED',NOW(),NOW() FROM customers WHERE code='AD305' AND name='AD305'`)
 	exec(`INSERT INTO ar_payments(number,ar_invoice_id,amount) SELECT 'AD305',id,100 FROM ar_invoices WHERE number='AD305'`)
 	exec(`INSERT INTO ar_payment_allocations(ar_payment_id,ar_invoice_id,amount) SELECT p.id,p.ar_invoice_id,60 FROM ar_payments p WHERE p.number='AD305'`)
+	const announcers = `SELECT STRING_AGG(pg_get_triggerdef(oid),'; ' ORDER BY tgrelid::regclass::text) FROM pg_trigger WHERE tgname='announce' AND tgrelid IN ('ar_payments'::regclass,'ap_payments'::regclass)`
+	told := text(announcers)
+	require.NotContains(t, told, "WHEN")
 	const unused = `SELECT COALESCE(STRING_AGG(k.side||' '||k.open||' '||u.amount,', '),'none') FROM payment_credits k JOIN unused_money(CURRENT_DATE) u ON u.side=k.side AND u.payment_id=k.id WHERE k.number LIKE 'AD305%'`
 	require.Equal(t, "ar 40.0000 40.0000", text(unused))
 	require.NoError(t, run(name+".up.sql"))
@@ -61,5 +64,6 @@ func TestAdvancesBeforeAndAfter000305(t *testing.T) {
 	exec(`DELETE FROM ar_payments WHERE number='AD305-1'`)
 	require.NoError(t, run(name+".down.sql"))
 	require.Equal(t, "ar 40.0000 40.0000", text(unused))
+	require.Equal(t, told, text(announcers))
 	require.NoError(t, run(name+".up.sql"))
 }

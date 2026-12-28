@@ -65,6 +65,10 @@ BEGIN
     RETURN NEW;
 END $$;
 CREATE TRIGGER company_of_ar_payment BEFORE INSERT OR UPDATE OF company_id, ar_invoice_id ON ar_payments FOR EACH ROW EXECUTE FUNCTION company_of_receivable();
+DROP TRIGGER announce ON ar_payments;
+CREATE TRIGGER announce AFTER INSERT ON ar_payments FOR EACH ROW EXECUTE FUNCTION announce_event('payment');
+DROP TRIGGER announce ON ap_payments;
+CREATE TRIGGER announce AFTER INSERT ON ap_payments FOR EACH ROW EXECUTE FUNCTION announce_event('supplier_payment');
 ALTER TABLE ar_payments DROP CONSTRAINT ar_payments_of_whom, DROP COLUMN customer_id, DROP COLUMN advance_account_id, DROP COLUMN sales_order_id, DROP COLUMN opening_id,
     ALTER COLUMN ar_invoice_id SET NOT NULL;
 ALTER TABLE ap_payments DROP CONSTRAINT ap_payments_of_whom, DROP COLUMN advance_account_id, DROP COLUMN purchase_order_id, DROP COLUMN opening_id;

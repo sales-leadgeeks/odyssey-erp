@@ -33,7 +33,14 @@ func TestAdvancesOfTheOldBooks(t *testing.T) {
 	require.Contains(t, a.page(a.anna, openingPage, http.StatusOK), "the trial balance and its details differ", "without the rows")
 	a.fills(customers, "Customer code,"+header, "PT@,UM-1,2025-06-01,,,1000000")
 	a.fills(suppliers, "Supplier code,"+header, "CV@,UP-1,2025-05-20,USD,16000,200")
+	for _, event := range []string{"payment.recorded", "supplier_payment.recorded"} {
+		a.exec(`INSERT INTO webhook_subscriptions(company_id,event_type,endpoint,created_by) SELECT $1,$2,'https://hooks.example.test',MIN(id) FROM users`, a.company, event)
+	}
+	announced := func() int64 {
+		return a.id(`SELECT COUNT(*) FROM webhook_deliveries d JOIN webhook_subscriptions w ON w.id=d.subscription_id WHERE w.company_id=$1`, a.company)
+	}
 	a.posts()
+	require.Zero(t, announced(), "they were paid long ago")
 	const books = "1101 5000000, 1401 3200000, 2201 -1000000, 3100 -7200000"
 	require.Equal(t, books, a.books("2100-01-01"))
 	a.agrees(bothSides[0])
@@ -55,6 +62,15 @@ func TestAdvancesOfTheOldBooks(t *testing.T) {
 	require.Equal(t, books, a.books("2100-01-01"), "the rows came along")
 	ours, theirs = page(bothSides[0], "UM-1"), page(bothSides[1], "UP-1")
 
+	require.Zero(t, announced())
+	for _, s := range bothSides { // unlike one of today, which is reversed again
+		today := a.records(s, a.advance(s, "1000", ""))
+		a.does(a.carla, "/finance/"+s.name+"/payment-reversals/"+idOf(today), url.Values{"day": {a.today}, "reason": {"x"}})
+	}
+	require.EqualValues(t, 2, announced())
+	a.exec(`DELETE FROM webhook_deliveries WHERE subscription_id IN (SELECT id FROM webhook_subscriptions WHERE company_id=$1)`, a.company)
+	a.exec(`DELETE FROM webhook_subscriptions WHERE company_id=$1`, a.company)
+
 	// An invoice uses it, and money of the other one comes back.
 	invoice := a.billed(bothSides[0], "400000", "")
 	a.does(a.carla, ours+"/settle", url.Values{"invoice_id": {idOf(invoice)}, "amount": {"400000"}})
@@ -63,4 +79,10 @@ func TestAdvancesOfTheOldBooks(t *testing.T) {
 	require.Contains(t, said, "An advance of a customer that was used or paid back")
 	require.NotEmpty(t, theirs)
 	require.Equal(t, "POSTED", a.text(`SELECT status FROM company_openings WHERE company_id=$1 AND status<>'UNDONE'`, a.company))
+
+	// Taken back, nothing has used it. What is left is the invoice of today.
+	a.does(a.carla, ours+"/invoices/"+idOf(invoice)+"/release", url.Values{"note": {"x"}})
+	a.does(a.budi, openingPage+"/undo", url.Values{"reason": {"typo"}, "version": {a.version()}})
+	require.Equal(t, "1201 400000, 4100 -400000", a.books("2100-01-01"))
+	require.Equal(t, "POSTED 400000 open, 0 in advance", a.status(invoice)+" "+a.agrees(bothSides[0]))
 }

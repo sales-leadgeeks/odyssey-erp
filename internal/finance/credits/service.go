@@ -33,6 +33,7 @@ var (
 	ErrDay        = errors.New("credits: day of the refund")
 	ErrReason     = errors.New("credits: reason required")
 	ErrOtherOrder = errors.New("credits: advance is for another order")
+	ErrTooLarge   = errors.New("credits: amount is too large for the books")
 )
 
 func init() {
@@ -40,6 +41,7 @@ func init() {
 		ErrNotFound:   "Pembayaran ini tidak memiliki sisa dana / This payment has no money left",
 		ErrTooMuch:    "Lebih banyak daripada sisa dana atau sisa faktur / More than is left of the money or open on the invoice",
 		ErrAmount:     "Isi jumlah lebih dari nol, dengan paling banyak dua desimal / Enter an amount above zero with at most two decimals",
+		ErrTooLarge:   "Jumlahnya terlalu besar; paling banyak 999.999.999.999,99, juga dalam mata uang pembukuan / The amount is too large; at most 999,999,999,999.99, also in the currency of the books",
 		ErrInvoice:    "Pilih faktur terbuka dari pihak dan mata uang yang sama, yang tidak ada dalam batch pembayaran / Choose an open invoice of the same party and currency that is in no payment batch",
 		ErrWithhold:   "Dari faktur ini pajak harus dipotong; bayarlah dengan uang / Tax has to be withheld from this invoice; pay it with money",
 		ErrWithheld:   "Dengan pembayaran faktur ini pajak dicatat oleh versi terdahulu tanpa jurnal, sehingga dananya tidak dapat dilepas; balik pembayaran itu dahulu / An earlier release recorded tax with the payment of this invoice without a journal, so its money cannot be freed; reverse that payment first",
@@ -69,7 +71,9 @@ type Ledger interface {
 	PostAdvanceTx(ctx context.Context, tx pgx.Tx, side string, paymentID int64, number string, paid fx.Decimal, day time.Time, actorID int64) error
 	// PostRefundTx posts what was paid in the currency of the company, for money that the ledger carries at carried.
 	PostRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID int64, number string, paid, carried fx.Decimal, day time.Time, actorID int64) error
-	ReverseRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID int64, day time.Time, actorID int64) error
+	// ReverseRefundTx takes the journal of a refund back, for payment backID. The ledger has to have more for the free money
+	// than it had for the refund, or less: that is an exchange difference.
+	ReverseRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID, backID int64, more fx.Decimal, day time.Time, actorID int64) error
 }
 
 // Service uses free money.
@@ -257,6 +261,9 @@ func free(ctx context.Context, tx pgx.Tx, side Side, companyID, id int64) (Credi
 	return credit, open, err
 }
 
+// tooLarge is what neither the ledger nor a payment can have.
+var tooLarge = fx.MustDecimal("999999999999.995")
+
 // money reads a positive amount with at most two decimals.
 func money(text string) (fx.Decimal, error) {
 	amount, err := shared.ParseMoneyText(text)
@@ -417,6 +424,9 @@ func worth(ctx context.Context, tx pgx.Tx, side Side, credit Credit, amount, ope
 		return
 	}
 	was, err := fx.ParseDecimal(text)
+	if amount.Mul(rate).Cmp(tooLarge) >= 0 {
+		err = ErrTooLarge
+	}
 	return amount.Mul(rate).Round(2), open.Mul(was).Round(2).Sub(open.Sub(amount).Mul(was).Round(2)), err
 }
 
@@ -449,28 +459,32 @@ func (s *Service) takeBack(ctx context.Context, side Side, companyID, actorID, i
 		if err := lockInvoice(ctx, tx, side, companyID, id); err != nil {
 			return err
 		}
-		credit, _, err := free(ctx, tx, side, companyID, id)
+		credit, open, err := free(ctx, tx, side, companyID, id)
+		if err != nil {
+			return err
+		}
+		gained, more, err := regained(ctx, tx, side, companyID, id, refundID, open)
 		if err != nil {
 			return err
 		}
 		today := shared.BusinessToday()
 		query := `INSERT INTO ar_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,reverses_id,ar_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id,customer_id,advance_account_id,sales_order_id)
-			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,-r.base_amount,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ar_invoice_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at,r.bank_account_id,r.customer_id,r.advance_account_id,r.sales_order_id
+			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,$8::numeric,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ar_invoice_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at,r.bank_account_id,r.customer_id,r.advance_account_id,r.sales_order_id
 			FROM ar_payments r WHERE r.id=$1 AND r.company_id=$7 AND r.refunds_id=$2 AND r.amount<0 AND (r.provider_refund IS NOT NULL)=$6 AND NOT EXISTS (SELECT 1 FROM ar_payments b WHERE b.reverses_id=r.id)`
 		if side == Payable {
 			query = `INSERT INTO ap_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,reverses_id,ap_invoice_id,supplier_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id,company_id,advance_account_id,purchase_order_id)
-			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,-r.base_amount,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ap_invoice_id,r.supplier_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at,r.bank_account_id,r.company_id,r.advance_account_id,r.purchase_order_id
+			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,$8::numeric,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ap_invoice_id,r.supplier_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at,r.bank_account_id,r.company_id,r.advance_account_id,r.purchase_order_id
 			FROM ap_payments r WHERE r.id=$1 AND r.company_id=$7 AND r.refunds_id=$2 AND r.amount<0 AND NOT $6 AND NOT EXISTS (SELECT 1 FROM ap_payments b WHERE b.reverses_id=r.id)`
 		}
 		var back int64
-		err = tx.QueryRow(ctx, query+` RETURNING id`, refundID, id, note, actorID, today.Format(time.DateOnly), provider, companyID).Scan(&back)
+		err = tx.QueryRow(ctx, query+` RETURNING id`, refundID, id, note, actorID, today.Format(time.DateOnly), provider, companyID, gained.String()).Scan(&back)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if err := s.ledger.ReverseRefundTx(ctx, tx, string(side), refundID, today, actorID); err != nil {
+		if err := s.ledger.ReverseRefundTx(ctx, tx, string(side), refundID, back, more, today, actorID); err != nil {
 			return err
 		}
 		if err := banking.Moved(ctx, tx, string(side), back); err != nil {
@@ -478,6 +492,26 @@ func (s *Service) takeBack(ctx context.Context, side Side, companyID, actorID, i
 		}
 		return audit(ctx, tx, side, companyID, actorID, "refund-reversed", id, map[string]any{"payment": credit.Number, "refund_id": refundID, "note": note})
 	})
+}
+
+// regained returns what the ledger has more for the free money of a payment, of which open is there, once a refund is taken
+// back, and how much that is beyond what it had for the refund. An invoice may have used some in between, and then the
+// cents round another way.
+func regained(ctx context.Context, tx pgx.Tx, side Side, companyID, id, refundID int64, open fx.Decimal) (gained, more fx.Decimal, err error) {
+	var texts [3]string
+	err = tx.QueryRow(ctx, Mover{Side: side}.sql(`SELECT (-r.amount)::text,COALESCE(-r.base_amount,-r.amount)::text,COALESCE(NULLIF(p.fx_rate,0),1)::text FROM {ar}_payments r JOIN {ar}_payments p ON p.id=r.refunds_id WHERE r.id=$1 AND r.refunds_id=$2 AND r.company_id=$3 AND r.amount<0`), refundID, id, companyID).Scan(&texts[0], &texts[1], &texts[2])
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return
+	}
+	v, err := numbers(texts[:]...)
+	if err != nil {
+		return
+	}
+	gained = open.Add(v[0]).Mul(v[2]).Round(2).Sub(open.Mul(v[2]).Round(2))
+	return gained, gained.Sub(v[1]), nil
 }
 
 func audit(ctx context.Context, tx pgx.Tx, side Side, companyID, actorID int64, action string, id int64, meta map[string]any) error {

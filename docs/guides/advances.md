@@ -22,6 +22,8 @@ already. Nothing is sent to anybody and no money moves: the page records what ha
 come from the row, and the row is matched at once. Taking the match back leaves the advance.
 
 **From the old books.** The [opening balances](starting-a-company.md#opening-balances) have a part for the advances of each side.
+[Webhooks](integrations.md) do not hear of these. The opening can be undone while no invoice uses one, also after a use was taken
+back; not if money was paid back or tax was withheld with it.
 
 ## Using
 
@@ -32,7 +34,8 @@ another order needs a reason, which is kept in the audit.
 - Taking a use back: on the page of the advance, with a reason. The invoice is open again and the money is an advance as before.
   An invoice that used one can be voided only after that.
 - A credit or debit note on a settled invoice gives the money back to the advance.
-- Paid back: record it on the page of the advance; that can be taken back as well.
+- Paid back: record it on the page of the advance; that can be taken back as well. If an invoice has used some in between, the
+  cents of a foreign currency may round another way; that cent is an exchange difference.
 - Reversing the advance opens every invoice that used it again. Not possible for one from the opening balances, or while money of
   it was paid back.
 - Everything counts on the day when somebody does it. A closed month refuses it.

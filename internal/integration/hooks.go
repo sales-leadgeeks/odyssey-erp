@@ -230,6 +230,19 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 	}); err != nil {
 		return err
 	}
+	// Refunds that were taken back may have left cents on its account.
+	kind := refundDocument(side, 0, "").module
+	rows, err = tx.Query(ctx, `SELECT id,GREATEST(paid_at::date,$3::date) FROM ar_payments WHERE $2='ar' AND refunds_id=$1 AND reverses_id IS NOT NULL
+		UNION ALL SELECT id,GREATEST(paid_at,$3::date) FROM ap_payments WHERE $2='ap' AND refunds_id=$1 AND reverses_id IS NOT NULL ORDER BY id`, paymentID, side, day)
+	if err != nil {
+		return err
+	}
+	if _, err := pgx.ForEachRow(rows, []any{&moveID, &notBefore}, func() error {
+		parts = append(parts, part{kind, refundDocument(side, moveID, "").key, notBefore})
+		return nil
+	}); err != nil {
+		return err
+	}
 	// In an earlier release refunds that were taken back again had moved a part of those differences.
 	payments := []int64{paymentID}
 	if side == "ar" {
@@ -466,8 +479,9 @@ func (h *Hooks) PostRefundTx(ctx context.Context, tx pgx.Tx, side string, refund
 	return banking.Moved(ctx, tx, side, refundID)
 }
 
-// ReverseRefundTx takes back the journal of a refund that did not happen.
-func (h *Hooks) ReverseRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID int64, day time.Time, actorID int64) error {
+// ReverseRefundTx takes back the journal of a refund that did not happen. Payment backID says so. The free money is worth
+// more than the refund was, or less, if an invoice has used some in between: that is an exchange difference of a cent.
+func (h *Hooks) ReverseRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID, backID int64, more fx.Decimal, day time.Time, actorID int64) error {
 	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
 		return err
@@ -486,7 +500,25 @@ func (h *Hooks) ReverseRefundTx(ctx context.Context, tx pgx.Tx, side string, ref
 		return err
 	}
 	_, err = ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: whose.Company, SourceModule: d.module, SourceID: d.sourceID(), PeriodID: period.ID, Date: day, Memo: "Reversed refund", PostedBy: actorID})
-	return err
+	if err != nil || more.IsZero() {
+		return err
+	}
+	module, control := "AR", "ar.payment.ar"
+	if side == "ap" {
+		module, control, more = "AP", "ap.payment.ap", fx.Decimal{}.Sub(more)
+	}
+	cents := refundDocument(side, backID, "")
+	cents.memo = "Exchange difference of a refund that was taken back"
+	party, err := h.advanceAccountOf(ctx, tx, side, cents)
+	if err != nil {
+		return err
+	}
+	return h.postWithDifference(ctx, tx, cents, day, actorID, func(h *Hooks) (_ []journals.PostingLineInput, err error) {
+		if party == 0 {
+			party, err = h.resolveAccount(ctx, module, control)
+		}
+		return []journals.PostingLineInput{debitOf(party, fx.Decimal{}.Sub(more))}, err
+	})
 }
 
 func (h *Hooks) postFXTx(ctx context.Context, tx pgx.Tx, sourceKey string, input journals.PostingInput) error {

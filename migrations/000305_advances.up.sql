@@ -2,9 +2,12 @@
 -- It is a payment that names no invoice but whom it is of and the account that has it; invoices use it up later, as they
 -- use any money of a payment that settles nothing. That money and its views come from 000192, 000206 and 000215.
 --
--- Nothing changes in existing data. Locks: ar_payments, ap_payments and sales_orders entirely, for as long as it takes to
--- read the first two once for the checks and to build an index of sales orders. After 5 seconds of waiting it gives up and
--- has changed nothing; run "migrate force" with the version before and then the migration again.
+-- Nothing changes in existing data. Locks, until the migration ends, which is as long as it takes to read both tables of
+-- payments and the lines of revaluations once for the checks, and to build an index of sales orders:
+--   entirely: ar_payments, ap_payments, sales_orders, fx_revaluation_lines and fx_revaluation_runs;
+--   against changes of rows, not against reading: customers, suppliers, accounts, pos, company_openings, companies and users.
+-- After 5 seconds of waiting it gives up and has changed nothing; run "migrate force" with the version before and then the
+-- migration again.
 SET lock_timeout='5s';
 
 ALTER TABLE sales_orders ADD CONSTRAINT uq_sales_orders_company_id UNIQUE (company_id,id);
@@ -50,6 +53,12 @@ BEGIN
 END $$;
 DROP TRIGGER company_of_ar_payment ON ar_payments;
 CREATE TRIGGER company_of_ar_payment BEFORE INSERT OR UPDATE OF company_id, ar_invoice_id, customer_id ON ar_payments FOR EACH ROW EXECUTE FUNCTION company_of_receivable();
+
+-- An advance of the opening balances was paid long ago, and nobody is told that it was recorded now.
+DROP TRIGGER announce ON ar_payments;
+CREATE TRIGGER announce AFTER INSERT ON ar_payments FOR EACH ROW WHEN (NEW.opening_id IS NULL) EXECUTE FUNCTION announce_event('payment');
+DROP TRIGGER announce ON ap_payments;
+CREATE TRIGGER announce AFTER INSERT ON ap_payments FOR EACH ROW WHEN (NEW.opening_id IS NULL) EXECUTE FUNCTION announce_event('supplier_payment');
 
 -- As before, and with advances: advance_account_id is empty for money that is on the account of receivables or payables.
 CREATE OR REPLACE VIEW payment_credits AS

@@ -171,6 +171,41 @@ func newMoneyAround(t *testing.T, side, currency string) *moneyAround {
 	return &moneyAround{withheld: w, side: side, currency: currency, customer: w.id(`INSERT INTO customers(code,name,company_id,created_by) VALUES('FM-'||$1,'Pelanggan FM',$2,$3) RETURNING id`, w.suffix, w.company, w.user)}
 }
 
+// TestARefundIsTakenBackAfterAUse: the cents of what is free round another way once an invoice has used some of it, and
+// nothing stays on the account, also not when the payment is reversed afterwards.
+func TestARefundIsTakenBackAfterAUse(t *testing.T) {
+	for _, side := range []string{"ar", "ap"} {
+		for _, kind := range []string{"credits", "advances"} {
+			t.Run(side+" "+kind, func(t *testing.T) {
+				m := newMoneyAround(t, side, "USD")
+				m.advances()
+				m.rated(15873.21)
+				for _, c := range [][2]string{{"5.17", "20.90"}, {"7.69", "39.97"}} {
+					payment := int64(0)
+					if kind == "advances" {
+						payment = m.advance("100")
+					} else {
+						payment = m.paid(m.post("50", 0), "150", "50")
+					}
+					where := m.where(payment)
+					require.Contains(t, where, kind)
+					require.Equal(t, "100.00", m.open(payment))
+					require.True(t, m.does(where+"/refund", url.Values{"amount": {c[0]}, "day": {time.Now().Format(time.DateOnly)}, "note": {"x"}}))
+					invoice := m.post("50", 0)
+					require.True(t, m.does(where+"/settle", url.Values{"invoice_id": {fmt.Sprint(invoice)}, "amount": {c[1]}}))
+					m.exact("used " + c[1])
+					refund := m.id(`SELECT id FROM `+side+`_payments WHERE refunds_id=$1`, payment)
+					require.True(t, m.does(fmt.Sprintf("%s/refunds/%d/reverse", where, refund), url.Values{"note": {"x"}}))
+					m.exact("refund of " + c[0] + " taken back")
+					require.EqualValues(t, 1, m.id(`SELECT ABS(SUM(ROUND(base_amount*100)))::bigint FROM `+side+`_payments WHERE refunds_id=$1`, payment), "a cent")
+					require.True(t, m.does(fmt.Sprintf("/finance/%s/payment-reversals/%d", side, payment), url.Values{"day": {time.Now().Format(time.DateOnly)}, "reason": {"x"}}))
+					m.exact("reversed")
+				}
+			})
+		}
+	}
+}
+
 // TestMoneyMovesInAnyOrder: whatever is done with payments, notes and unused money, at whatever rates, the ledger has
 // what the documents say.
 func TestMoneyMovesInAnyOrder(t *testing.T) {
@@ -228,7 +263,7 @@ func TestMoneyMovesInAnyOrder(t *testing.T) {
 				m.rated(15000 + float64(random.Intn(200000))/100)
 				var what string
 				var ok bool
-				action := random.Intn(actions)
+				action := random.Intn(actions + 1)
 				if len(invoices) < 2 {
 					action = 0
 				} else if len(payments) == 0 {
@@ -283,14 +318,17 @@ func TestMoneyMovesInAnyOrder(t *testing.T) {
 						continue
 					}
 					ok = m.does(m.where(payment)+"/refund", url.Values{"amount": {amount(number(`SELECT open FROM payment_credits WHERE side=$1 AND id=$2`, c.side, payment))}, "day": {time.Now().Format(time.DateOnly)}, "note": {"x"}})
-					if ok && random.Intn(2) == 0 {
-						what = "refund taken back"
-						ok = m.does(fmt.Sprintf("%s/refunds/%d/reverse", m.where(payment), m.id(`SELECT MAX(id) FROM `+c.side+`_payments WHERE refunds_id=$1`, payment)), url.Values{"note": {"x"}})
+				case action == actions: // whatever has happened to its payment since then
+					what = "refund taken back"
+					refund := one(`SELECT r.id FROM `+c.side+`_payments r JOIN payment_credits k ON k.side=$1 AND k.id=r.refunds_id WHERE k.company_id=$2 AND r.amount<0 AND NOT EXISTS (SELECT 1 FROM `+c.side+`_payments b WHERE b.reverses_id=r.id) ORDER BY 1`, c.side, m.company)
+					if refund == 0 {
+						continue
 					}
+					ok = m.does(fmt.Sprintf("%s/refunds/%d/reverse", m.where(m.id(`SELECT refunds_id FROM `+c.side+`_payments WHERE id=$1`, refund)), refund), url.Values{"note": {"x"}})
 				case action == 10:
 					what = "reverse"
 					before := m.id(`SELECT COUNT(*) FROM ` + c.side + `_payments`)
-					m.does(fmt.Sprintf("/finance/%s/payment-reversals/%d", c.side, one(`SELECT p.id FROM `+c.side+`_payments p WHERE p.amount>0 AND p.id=ANY($1) AND NOT EXISTS (SELECT 1 FROM `+c.side+`_payments r WHERE p.id IN (r.reverses_id,r.refunds_id)) ORDER BY 1`, payments)), url.Values{"day": {time.Now().Format(time.DateOnly)}, "reason": {"x"}})
+					m.does(fmt.Sprintf("/finance/%s/payment-reversals/%d", c.side, one(`SELECT p.id FROM `+c.side+`_payments p WHERE p.amount>0 AND p.id=ANY($1) AND NOT EXISTS (SELECT 1 FROM `+c.side+`_payments r WHERE r.reverses_id=p.id OR r.refunds_id=p.id AND r.amount<0 AND NOT EXISTS (SELECT 1 FROM `+c.side+`_payments b WHERE b.reverses_id=r.id)) ORDER BY 1`, payments)), url.Values{"day": {time.Now().Format(time.DateOnly)}, "reason": {"x"}})
 					ok = m.id(`SELECT COUNT(*) FROM `+c.side+`_payments`) > before
 				case action == 12 || action == 13:
 					what = "advance"

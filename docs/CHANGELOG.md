@@ -27,6 +27,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   accounts `ar.advance` and `ap.advance`. The new right `finance.ap.advance`, to pay suppliers in advance, goes to the
   administrator role only; give it to others yourself. Unused money of ordinary payments stays where it is. See
   [Advances](guides/advances.md).
+- Money of a payment in a foreign currency that was paid back, and that came again after an invoice had used some of it, could
+  leave a cent on the account of receivables or payables. That cent is an exchange difference now.
 - Prices by customer, group of customers, quantity, day and currency: `/sales/price-lists`. Quotations, orders and the till
   use them and say where a price comes from. Without lists nothing changes. Two new rights: `sales.price.manage` for
   administrators, and `sales.price.override` for typing another price or a discount, which every role gets that may write

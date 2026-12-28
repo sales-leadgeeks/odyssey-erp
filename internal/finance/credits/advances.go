@@ -199,6 +199,9 @@ func (s *Service) Record(ctx context.Context, side Side, companyID, actorID int6
 		}
 	}
 	worth := amount.Mul(quote.Rate).Round(2)
+	if amount.Cmp(tooLarge) >= 0 || worth.Cmp(tooLarge) >= 0 {
+		return 0, ErrTooLarge
+	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := shared.FirstTime(ctx, tx); err != nil {
 			return err
