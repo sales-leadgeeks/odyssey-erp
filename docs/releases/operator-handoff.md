@@ -355,6 +355,8 @@ to know one redirect address only, the one that the page shows.
 - **Advances.** Nobody can record one before the accounts `ar.advance` and `ap.advance` are chosen. The company's accountant says
   whether advances in foreign currency are revalued, and where the difference goes (217). `finance.ap.advance` is with the
   administrator role only, and nobody else approves such a payment.
+  VAT on advances is off; the tax adviser says whether and from when it is due (219), and such documents are entered in Coretax
+  by hand.
 - **Prices.** Every role that writes quotations or orders may still type any price (`sales.price.override`). Take that right away where
   price lists shall decide (214). A document that is dated back gets the price of its day. Programs that send an order in another
   currency than its quotation, or in another unit than that of the product, are refused now.
