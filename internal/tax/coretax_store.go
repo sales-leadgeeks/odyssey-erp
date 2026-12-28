@@ -66,9 +66,11 @@ type rowsOrRow interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-// waitsForNumber are the documents of invoices and advances that need a tax invoice. One without VAT has none, unless its code is 07
-// or 08; those are entered in Coretax, and their numbers can be entered here.
-const waitsForNumber = `(d.source_type='AR_INVOICE' OR d.source_type='AR_ADVANCE' AND d.sign=1) AND d.status='ISSUED' AND d.tax_number IS NULL AND ROUND(d.vat_amount)<>0`
+// waitsForNumber are the documents of invoices and advances that need a tax invoice. One without VAT has none, unless its code
+// is 07 or 08; those are entered in Coretax, and their numbers can be entered here. An advance that was reversed in the same
+// tax period was a mistake, and there was no money to write a tax invoice for.
+const waitsForNumber = `(d.source_type='AR_INVOICE' OR d.source_type='AR_ADVANCE' AND d.sign=1) AND d.status='ISSUED' AND d.tax_number IS NULL AND ROUND(d.vat_amount)<>0
+	AND NOT (d.source_type='AR_ADVANCE' AND EXISTS (SELECT 1 FROM ar_payments b JOIN tax_documents o ON o.source_type='AR_ADVANCE' AND o.source_id=b.id AND o.tax_period_id=d.tax_period_id WHERE b.reverses_id=d.source_id AND b.company_id=d.company_id))`
 
 // openInvoices reads output invoices of a tax period that wait for a number, with what a file says about them. Those
 // in a file already are left out if unwritten is set.
@@ -141,7 +143,8 @@ type CoretaxPage struct {
 	Ready      bool // there is a template
 	Invoices   []CoretaxInvoice
 	More       bool
-	Advances   []Advance // that wait for the number of their own tax invoice
+	Advances   []Advance  // that wait for the number of their own tax invoice
+	Outdated   []Outdated // whose tax invoice has other advances than they have now
 	Files      []InvoiceFile
 	Units      []UnitCode
 	Products   []ProductCode
@@ -168,6 +171,9 @@ func (r *Repository) Coretax(ctx context.Context, companyID, periodID int64) (pa
 		page.Invoices = page.Invoices[:onPage]
 	}
 	if page.Advances, err = r.advances(ctx, companyID, periodID); err != nil {
+		return page, err
+	}
+	if page.Outdated, err = r.outdated(ctx, companyID, periodID); err != nil {
 		return page, err
 	}
 	units, products := []int64{}, []int64{}
@@ -222,6 +228,32 @@ func (r *Repository) advances(ctx context.Context, companyID, periodID int64) ([
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Advance])
+}
+
+// Outdated is an invoice whose tax invoice says that advances have had more VAT of it than they have now, or less: one was
+// reversed, or a credit note gave its money back, after the tax invoice got its number.
+type Outdated struct {
+	ID               int64
+	Number, Customer string
+	Day              time.Time
+	TaxNumber        string
+	Said, Now        Money
+}
+
+// outdated returns those of a period, and those that became so in it.
+func (r *Repository) outdated(ctx context.Context, companyID, periodID int64) ([]Outdated, error) {
+	rows, err := r.pool.Query(ctx, `SELECT d.source_id,d.source_number,d.counterparty_name,d.issue_date::timestamptz,d.tax_number,u.said::bigint,u.now::bigint
+		FROM (SELECT DISTINCT a.ar_invoice_id AS id FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE p.company_id=$1 AND a.vat_base<>0) i
+		JOIN v_tax_document_status d ON d.company_id=$1 AND d.source_type='AR_INVOICE' AND d.source_id=i.id AND d.status='ISSUED' AND d.tax_number IS NOT NULL
+		CROSS JOIN LATERAL (SELECT COALESCE((SELECT n.entered_at FROM tax_document_numbers n WHERE n.tax_document_id=d.id),d.created_at) AS at) w
+		CROSS JOIN LATERAL (SELECT COALESCE(SUM(a.vat_base) FILTER (WHERE a.created_at<=w.at),0) AS said,SUM(a.vat_base) AS now,
+				BOOL_OR(a.created_at>w.at AND EXISTS (SELECT 1 FROM tax_documents o WHERE o.source_type='AR_ADVANCE_USE' AND o.source_id=a.id AND o.tax_period_id=$2)) AS here
+			FROM ar_payment_allocations a WHERE a.ar_invoice_id=i.id AND a.vat_base<>0) u
+		WHERE u.said<>u.now AND (d.tax_period_id=$2 OR u.here) ORDER BY d.issue_date,d.id LIMIT 200`, companyID, periodID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Outdated])
 }
 
 // TemplateContent returns an official file as it was uploaded.
@@ -553,7 +585,8 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 				bad(e.line, "faktur "+e.ours+" sudah punya nomor "+k.Has, "invoice "+e.ours+" has number "+k.Has+" already")
 				continue
 			}
-			if seen[k.ID] = e.line; k.Has == e.theirs || len(wrong) > 0 {
+			// Replacing a number by itself says that the tax invoice was replaced under it.
+			if seen[k.ID] = e.line; k.Has == e.theirs && !replace || len(wrong) > 0 {
 				continue
 			}
 			var taken bool

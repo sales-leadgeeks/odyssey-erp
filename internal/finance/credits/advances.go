@@ -319,12 +319,20 @@ func (s *Service) Release(ctx context.Context, side Side, companyID, actorID, id
 			return ErrNotFound
 		}
 		var number, text string
-		err = tx.QueryRow(ctx, mover.sql(`SELECT i.number,SUM(a.amount)::text FROM {ar}_payment_allocations a JOIN {ar}_invoices i ON i.id=a.{ar}_invoice_id WHERE a.{ar}_payment_id=$1 AND i.id=$2 GROUP BY i.id HAVING SUM(a.amount)>0`), id, invoiceID).Scan(&number, &text)
+		var vatted bool
+		err = tx.QueryRow(ctx, mover.sql(`SELECT i.number,SUM(a.amount)::text,SUM(a.vat_base)<>0 FROM {ar}_payment_allocations a JOIN {ar}_invoices i ON i.id=a.{ar}_invoice_id WHERE a.{ar}_payment_id=$1 AND i.id=$2 GROUP BY i.id HAVING SUM(a.amount)>0`), id, invoiceID).Scan(&number, &text, &vatted)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotUsed
 		}
 		if err != nil {
 			return err
+		}
+		if side == Receivable && vatted {
+			if written, err := written(ctx, tx, companyID, invoiceID); err != nil {
+				return err
+			} else if written {
+				return ErrWritten
+			}
 		}
 		used, err := fx.ParseDecimal(text)
 		if err != nil {

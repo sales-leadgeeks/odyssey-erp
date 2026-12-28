@@ -1163,12 +1163,17 @@ func (tx *pgTxRepository) PostAPInvoice(ctx context.Context, input PostAPInvoice
 }
 
 func (tx *pgTxRepository) VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) error {
-	return shared.Changed(tx.q.VoidAPInvoice(ctx, sqlc.VoidAPInvoiceParams{
+	if err := shared.Changed(tx.q.VoidAPInvoice(ctx, sqlc.VoidAPInvoiceParams{
 		CompanyID:  input.CompanyID,
 		ID:         input.InvoiceID,
 		VoidedBy:   toNullInt64(&input.VoidedBy),
 		VoidReason: toText(input.VoidReason),
-	}))
+	})); err != nil {
+		return err
+	}
+	// It uses no advance any more.
+	_, err := tx.tx.Exec(ctx, `DELETE FROM advance_plans WHERE ap_invoice_id=$1 AND company_id=$2`, input.InvoiceID, input.CompanyID)
+	return err
 }
 
 func (tx *pgTxRepository) CreateAPPayment(ctx context.Context, input CreateAPPaymentInput) (int64, error) {

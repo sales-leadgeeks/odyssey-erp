@@ -348,18 +348,23 @@ func (h *Handler) saveSettings(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusForbidden, "")
 		return
 	}
-	set := Settings{Revalued: r.PostFormValue("revalued") == "yes"}
-	from := func(text string) (*time.Time, error) {
-		if text == "" {
-			return nil, nil
-		}
-		day, err := shared.DayOr(text, time.Time{})
-		return &day, err
+	set, err := h.service.Settings(r.Context(), identity.CompanyID)
+	// A page that was open since before an update does not have every field, and says nothing about the others.
+	if chosen := r.PostFormValue("revalued"); chosen != "" {
+		set.Revalued = chosen == "yes"
 	}
-	var err, wrong error
-	set.CustomerVAT, err = from(r.PostFormValue("customer_vat_from"))
-	set.SupplierVAT, wrong = from(r.PostFormValue("supplier_vat_from"))
-	err = errors.Join(err, wrong)
+	from := func(name, text string, into **time.Time) {
+		if err != nil || !r.PostForm.Has(name) {
+			return
+		}
+		if *into = nil; text != "" {
+			var day time.Time
+			day, err = shared.DayOr(text, time.Time{})
+			*into = &day
+		}
+	}
+	from("customer_vat_from", r.PostFormValue("customer_vat_from"), &set.CustomerVAT)
+	from("supplier_vat_from", r.PostFormValue("supplier_vat_from"), &set.SupplierVAT)
 	if err == nil {
 		err = h.service.SetSettings(r.Context(), identity.CompanyID, identity.UserID, set)
 	}

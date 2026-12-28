@@ -92,6 +92,7 @@ func TestAdvancesOfTheOldBooks(t *testing.T) {
 // is in the tax records of this company.
 func TestAdvancesOfTheOldBooksHaveHadTheirVAT(t *testing.T) {
 	v := newVATSuite(newHTTPSuite(t))
+	v.exec(`UPDATE company_tax_identities SET coretax_numbers=TRUE WHERE company_id=$1`, v.company)
 	v.does(v.anna, openingPage, url.Values{"day": {"2025-06-30"}})
 	v.fills("accounts", "Account code,Account name,Debit,Credit", "1101@,Kas,1000000,", "2201@,Uang muka,,1000000")
 	const header = "Customer code,Payment number,Paid on,Currency,Rate,Not used yet,VAT of the advance"

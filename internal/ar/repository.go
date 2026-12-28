@@ -829,7 +829,11 @@ func (t *txRepo) PostARInvoiceWithValuation(ctx context.Context, id, postedBy in
 }
 
 func (t *txRepo) VoidARInvoice(ctx context.Context, id, voidedBy int64, reason string) error {
-	_, err := t.tx.Exec(ctx, `UPDATE ar_invoices SET status='VOID', voided_at=NOW(), voided_by=$2, void_reason=$3, updated_at=NOW() WHERE id=$1`, id, voidedBy, reason)
+	if _, err := t.tx.Exec(ctx, `UPDATE ar_invoices SET status='VOID', voided_at=NOW(), voided_by=$2, void_reason=$3, updated_at=NOW() WHERE id=$1`, id, voidedBy, reason); err != nil {
+		return err
+	}
+	// It uses no advance any more.
+	_, err := t.tx.Exec(ctx, `DELETE FROM advance_plans WHERE ar_invoice_id=$1 AND company_id=(SELECT i.company_id FROM ar_invoices i WHERE i.id=$1)`, id)
 	return err
 }
 

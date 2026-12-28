@@ -232,8 +232,19 @@ func (s *Service) reverse(ctx context.Context, side Side, in Input) (reversal in
 			return ErrRefunded
 		}
 		if vatted {
-			if err := s.tax.HoldMonth(ctx, tx, in.CompanyID, in.Day); err != nil {
+			// What was used after the day of the reversal goes back on its own day.
+			rows, err := tx.Query(ctx, side.sql(`SELECT $2::date UNION SELECT applied_on FROM {ar}_payment_allocations WHERE {ar}_payment_id=$1 AND vat_base<>0 AND applied_on>$2::date ORDER BY 1`), in.PaymentID, in.Day.Format(time.DateOnly))
+			if err != nil {
 				return err
+			}
+			days, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+			if err != nil {
+				return err
+			}
+			for _, day := range days {
+				if err := s.tax.HoldMonth(ctx, tx, in.CompanyID, day); err != nil {
+					return err
+				}
 			}
 		}
 		columns := `{ar}_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at`

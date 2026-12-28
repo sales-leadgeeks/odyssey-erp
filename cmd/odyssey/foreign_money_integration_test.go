@@ -50,7 +50,7 @@ func (m *moneyAround) vatOnAdvances() {
 	m.exec(`UPDATE suppliers SET tax_id='0123456789012345' WHERE id=$1`, m.supplier)
 	m.exec(`UPDATE company_tax_identities SET coretax_numbers=TRUE WHERE company_id=$1`, m.company)
 	m.exec(`UPDATE tax_account_mappings SET account_id=CASE category WHEN 'VAT_OUTPUT' THEN $2::bigint ELSE $3::bigint END WHERE company_id=$1 AND category IN ('VAT_OUTPUT','VAT_INPUT')`, m.company, m.ledger["TAX"], m.ledger["VATIN"])
-	m.vat = m.id(`INSERT INTO tax_vat_rates(rule_version_id,code,name,rate_bps,dpp_numerator,dpp_denominator) SELECT MAX(id),$1,'Eleven of twelve',1200,11,12 FROM tax_rule_versions WHERE rule_kind='VAT' RETURNING id`, "R"+m.suffix)
+	m.vat = m.id(`INSERT INTO tax_vat_rates(rule_version_id,code,name,rate_bps,dpp_numerator,dpp_denominator) SELECT id,$1,'Eleven of twelve',1200,11,12 FROM (`+vatRulesOfToday+`) r RETURNING id`, "R"+m.suffix)
 	require.True(m.t, m.does("/accounting/advances", url.Values{"revalued": {"no"}, "customer_vat_from": {"2020-01-01"}, "supplier_vat_from": {"2020-01-01"}}))
 }
 

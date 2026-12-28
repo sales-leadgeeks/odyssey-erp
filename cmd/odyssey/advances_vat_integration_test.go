@@ -11,8 +11,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 )
+
+// vatRulesOfToday is the version that a rate for today has to be of. Another suite may have written a newer one for another day.
+const vatRulesOfToday = `SELECT id FROM tax_rule_versions WHERE rule_kind='VAT' AND reviewed_at IS NOT NULL AND effective_from<=CURRENT_DATE AND (effective_to IS NULL OR effective_to>=CURRENT_DATE) ORDER BY effective_from,id LIMIT 1`
 
 // vatSuite is an advanceSuite with VAT: accounts of its own for it, and a rate of eleven percent.
 type vatSuite struct {
@@ -31,7 +35,7 @@ func newVATSuite(f *httpSuite) *vatSuite {
 	v.user = f.id(`SELECT id FROM users WHERE email=$1`, f.email("carla"))
 	f.taxed(v.company, v.user)
 	f.exec(`UPDATE tax_account_mappings SET account_id=CASE category WHEN 'VAT_OUTPUT' THEN $2::bigint ELSE $3::bigint END WHERE company_id=$1`, v.company, v.account["2301"], v.account["1601"])
-	v.rate = f.id(`INSERT INTO tax_vat_rates(rule_version_id,code,name,rate_bps,dpp_numerator,dpp_denominator) SELECT MAX(id),$1,'Umum',1200,11,12 FROM tax_rule_versions WHERE rule_kind='VAT' RETURNING id`, "R"+f.suffix)
+	v.rate = f.id(`INSERT INTO tax_vat_rates(rule_version_id,code,name,rate_bps,dpp_numerator,dpp_denominator) SELECT id,$1,'Umum',1200,11,12 FROM (`+vatRulesOfToday+`) r RETURNING id`, "R"+f.suffix)
 	v.taxes = tax.NewService(tax.NewRepository(f.pool), nil)
 	return v
 }
@@ -126,6 +130,15 @@ func TestVATOfAdvances(t *testing.T) {
 			require.Equal(t, "DRAFT", v.status(late))
 			require.Equal(t, "2220000 open, 0 in advance", v.agrees(s))
 			v.does(v.carla, advance+"/plans/"+idOf(late)+"/remove", nil)
+			// A plan goes with its draft.
+			gone, spare := v.taxedBill(s, "1000", "110", "1110"), v.records(s, v.advance(s, "1000", "", "vat_rate", "0"))
+			plan(spare, gone, "1000")
+			planned := func() int64 { return v.id(`SELECT COUNT(*) FROM advance_plans WHERE company_id=$1`, v.company) }
+			before := planned()
+			v.carla.do(http.MethodPost, gone+"/void", url.Values{"reason": {"x"}}, nil)
+			require.Equal(t, "VOID", v.status(gone))
+			require.Equal(t, before-1, planned())
+			v.does(v.carla, "/finance/"+s.name+"/payment-reversals/"+idOf(spare), url.Values{"day": {v.today}, "reason": {"x"}})
 
 			// Its tax invoice has a number by now, so a taxed advance comes too late; one without VAT does not.
 			second, plain := v.records(s, v.advance(s, "222000", "", "vat_rate", rate, "tax_number", "010.2")), v.records(s, v.advance(s, "20000", "", "vat_rate", "0"))
@@ -140,7 +153,7 @@ func TestVATOfAdvances(t *testing.T) {
 				v.carla.do(http.MethodPost, invoice+"/post", nil, nil)
 				v.recorded(s)
 			}
-			before := on()
+			was := on()
 
 			// A third of it, rounded, and what is left; taken back; and an invoice without VAT gives none back.
 			v.does(v.carla, second+"/settle", use(invoice, "74000"))
@@ -150,7 +163,7 @@ func TestVATOfAdvances(t *testing.T) {
 			v.recorded(s)
 			require.Equal(t, "7333 9910 4757", v.text(`SELECT STRING_AGG(TRIM_SCALE(vat_base)::text,' ' ORDER BY id) FROM `+s.name+`_payment_allocations WHERE `+s.name+`_payment_id=$1::bigint`, idOf(second)))
 			v.does(v.carla, second+"/invoices/"+idOf(invoice)+"/release", url.Values{"note": {"x"}})
-			require.Equal(t, before, on())
+			require.Equal(t, was, on())
 			v.recorded(s)
 			v.agrees(s)
 			untaxed := v.billed(s, "100000", "")
@@ -162,7 +175,7 @@ func TestVATOfAdvances(t *testing.T) {
 			require.Contains(t, v.recorded(s), "ADVANCE -100000 -11000")
 			refund := v.text(`SELECT id::text FROM `+s.name+`_payments WHERE refunds_id=$1::bigint`, idOf(second))
 			v.does(v.carla, second+"/refunds/"+refund+"/reverse", url.Values{"note": {"x"}})
-			require.Equal(t, before, on())
+			require.Equal(t, was, on())
 			v.does(v.carla, "/finance/"+s.name+"/payment-reversals/"+idOf(second), url.Values{"day": {v.today}, "reason": {"x"}})
 			require.Contains(t, v.recorded(s), "ADVANCE -200000 -22000", "all of it went back")
 			require.Equal(t, "0", v.on(s.advances))
@@ -193,6 +206,65 @@ func TestVATOfAdvances(t *testing.T) {
 	v.exec(`UPDATE tax_periods SET status='OPEN',locked_at=NULL WHERE id=$1`, july)
 	v.does(v.carla, "/finance/ar/payment-reversals/"+idOf(paid), back)
 	require.NotContains(t, v.books("2025-07-31"), "2301")
+}
+
+// TestLockedTaxMonthsStayAsTheyAre: a use goes back on its own day if that is after the day of the reversal, and nothing
+// goes into a month whose tax is locked.
+func TestLockedTaxMonthsStayAsTheyAre(t *testing.T) {
+	v := newVATSuite(newHTTPSuite(t))
+	v.exec(`UPDATE company_tax_identities SET coretax_numbers=TRUE WHERE company_id=$1`, v.company)
+	v.does(v.anna, "/accounting/advances", url.Values{"revalued": {"no"}, "customer_vat_from": {"2025-01-01"}, "supplier_vat_from": {"2025-01-01"}})
+	for _, s := range bothSides {
+		advance := v.records(s, v.advance(s, "1110000", "", "vat_rate", fmt.Sprint(v.rate), "tax_number", "010.1", "day", "2025-07-10"))
+		invoice := v.taxedBill(s, "1000000", "110000", "1110000")
+		v.does(v.carla, advance+"/plans", url.Values{"invoice_id": {idOf(invoice)}, "amount": {"1110000"}})
+		v.carla.do(http.MethodPost, invoice+"/post", nil, nil)
+		require.Equal(t, "PAID", v.status(invoice))
+		before := v.recorded(s)
+		lock := func(status string) {
+			v.exec(`UPDATE tax_periods SET status=$2,locked_at=CASE $2 WHEN 'LOCKED' THEN NOW() END WHERE company_id=$1 AND id=(SELECT tax_period_id FROM tax_documents WHERE company_id=$1 AND source_type=$3 LIMIT 1)`, v.company, status, strings.ToUpper(s.name)+"_ADVANCE_USE")
+		}
+		lock("LOCKED")
+		back := url.Values{"day": {"2025-07-20"}, "reason": {"x"}}
+		v.refuses(v.carla, "/finance/"+s.name+"/payment-reversals/"+idOf(advance), back, shared.UserMessage(tax.ErrPeriodLocked))
+		require.Equal(t, before, v.recorded(s))
+		require.Equal(t, "PAID", v.status(invoice))
+		lock("OPEN")
+		v.does(v.carla, "/finance/"+s.name+"/payment-reversals/"+idOf(advance), back)
+		require.Contains(t, v.recorded(s), "ADVANCE_USE 1000000 110000")
+		v.agrees(s)
+	}
+}
+
+// TestAMistakeNeedsNoTaxInvoice: an advance that was reversed in its month does not keep that from being locked. One that was
+// reversed later does, as there was money at the end of the month.
+func TestAMistakeNeedsNoTaxInvoice(t *testing.T) {
+	v := newVATSuite(newHTTPSuite(t))
+	ar := bothSides[0]
+	v.exec(`UPDATE company_tax_identities SET coretax_numbers=TRUE WHERE company_id=$1`, v.company)
+	v.does(v.anna, "/accounting/advances", url.Values{"revalued": {"no"}, "customer_vat_from": {"2025-01-01"}, "supplier_vat_from": {""}})
+	// A page from before the update has only the first choice, and changes no other.
+	v.does(v.anna, "/accounting/advances", url.Values{"revalued": {"yes"}})
+	require.Equal(t, "true 2025-01-01 never", v.text(`SELECT CONCAT_WS(' ',revalued::text,customer_vat_from,COALESCE(supplier_vat_from::text,'never')) FROM company_advance_settings WHERE company_id=$1`, v.company))
+
+	number := func(advance string) string {
+		return v.text(`SELECT number FROM ar_payments WHERE id=$1::bigint`, idOf(advance))
+	}
+	reversed := func(day string) string {
+		advance := v.records(ar, v.advance(ar, "111000", "", "vat_rate", fmt.Sprint(v.rate), "day", "2025-07-10"))
+		v.does(v.carla, "/finance/ar/payment-reversals/"+idOf(advance), url.Values{"day": {day}, "reason": {"x"}})
+		v.recorded(ar)
+		return number(advance)
+	}
+	mistake, later := reversed("2025-07-20"), reversed("2025-08-01")
+	july := v.id(`SELECT t.id FROM tax_periods t JOIN accounting_periods p ON p.id=t.accounting_period_id WHERE t.company_id=$1 AND p.start_date='2025-07-01'`, v.company)
+	v.read(v.carla)
+	page := v.page(v.carla, fmt.Sprintf("/tax/coretax?period_id=%d", july), http.StatusOK)
+	require.Contains(t, page, later)
+	require.NotContains(t, page, mistake)
+	require.ErrorIs(t, v.taxes.Lock(t.Context(), v.company, july, v.user), tax.ErrNoNumber)
+	v.does(v.carla, "/tax/coretax/numbers", url.Values{"period_id": {fmt.Sprint(july)}, "numbers": {later + " 04002500000000001"}})
+	require.NoError(t, v.taxes.Lock(t.Context(), v.company, july, v.user))
 }
 
 // TestVATOfAdvancesElsewhere: a customer owes less by all that was paid, with VAT; and VAT is worth in rupiah what it was
@@ -259,6 +331,57 @@ func TestCoretaxHasAdvancesByHand(t *testing.T) {
 	require.Equal(t, "04002600000000001 04002600000000002", v.text(`SELECT STRING_AGG(tax_number,' ' ORDER BY tax_number) FROM v_tax_document_status WHERE company_id=$1 AND tax_number IS NOT NULL`, v.company))
 	require.Equal(t, "04002600000000002", v.text(`SELECT faktur_number FROM ar_invoices WHERE id=$1::bigint`, idOf(invoice)))
 	require.NotContains(t, v.page(v.carla, "/tax/coretax", http.StatusOK), number)
+
+	// The tax invoice says what the advance has had, so its use stays, unless that tax record is cancelled. A reversal and a
+	// credit note are still possible, and then it has to be replaced.
+	const outdated = "Tax invoices to be replaced"
+	release := func(advance, invoice string) (string, url.Values) {
+		return advance + "/invoices/" + idOf(invoice) + "/release", url.Values{"note": {"x"}}
+	}
+	path, form := release(advance, invoice)
+	v.refuses(v.carla, path, form, "and has this advance")
+	require.NotContains(t, v.page(v.carla, "/tax/coretax", http.StatusOK), outdated)
+	v.does(v.carla, "/finance/ar/payment-reversals/"+idOf(advance), url.Values{"day": {v.today}, "reason": {"x"}})
+	v.recorded(ar)
+	v.read(v.carla)
+	page = v.page(v.carla, "/tax/coretax", http.StatusOK)
+	require.Contains(t, page, outdated)
+	require.Contains(t, page, "04002600000000002")
+	require.Contains(t, page, "Rp 110.000,00")
+	replaced := func(invoice, number string) {
+		v.does(v.carla, "/tax/coretax/numbers", url.Values{"period_id": {period}, "replace": {"1"}, "numbers": {v.text(`SELECT number FROM ar_invoices WHERE id=$1::bigint`, idOf(invoice)) + " " + number}})
+		require.NotContains(t, v.page(v.carla, "/tax/coretax", http.StatusOK), outdated)
+	}
+	replaced(invoice, "04002600000000002")
+
+	third, noted := v.records(ar, v.advance(ar, "1110000", "", "vat_rate", fmt.Sprint(v.rate))), v.taxedBill(ar, "1000000", "110000", "1110000")
+	v.does(v.carla, third+"/plans", url.Values{"invoice_id": {idOf(noted)}, "amount": {"1110000"}})
+	v.carla.do(http.MethodPost, noted+"/post", nil, nil)
+	v.recorded(ar)
+	replaced(noted, "04002600000000004")
+	note := v.id(`INSERT INTO ar_credit_notes(number,customer_id,ar_invoice_id,reason,currency,subtotal,tax_amount,total,created_by) VALUES('CN'||$1,$2::bigint,$3::bigint,'x','IDR',500000,55000,555000,$4) RETURNING id`, v.x, v.customer, idOf(noted), v.user)
+	v.carla.do(http.MethodPost, fmt.Sprintf("/finance/ar/credit-notes/%d/post", note), nil, nil)
+	require.Equal(t, "555000", v.free(third))
+	v.recorded(ar)
+	page = v.page(v.carla, "/tax/coretax", http.StatusOK)
+	require.Contains(t, page, outdated)
+	require.Contains(t, page, "Rp 55.000,00")
+	replaced(noted, "04002600000000004")
+
+	// An invoice that is to be voided: first its tax record is cancelled, then the use is taken back.
+	fourth, wrong := v.records(ar, v.advance(ar, "111000", "", "vat_rate", fmt.Sprint(v.rate))), v.taxedBill(ar, "100000", "11000", "111000")
+	v.does(v.carla, fourth+"/plans", url.Values{"invoice_id": {idOf(wrong)}, "amount": {"111000"}})
+	v.carla.do(http.MethodPost, wrong+"/post", nil, nil)
+	v.recorded(ar)
+	replaced(wrong, "04002600000000005")
+	path, form = release(fourth, wrong)
+	v.refuses(v.carla, path, form, "and has this advance")
+	require.NoError(t, v.taxes.Cancel(t.Context(), v.company, v.id(`SELECT id FROM tax_documents WHERE company_id=$1 AND source_type='AR_INVOICE' AND source_id=$2::bigint`, v.company, idOf(wrong)), v.user, "x"))
+	v.does(v.carla, path, form)
+	v.carla.do(http.MethodPost, wrong+"/void", url.Values{"reason": {"x"}}, nil)
+	require.Equal(t, "VOID", v.status(wrong))
+	v.recorded(ar)
+	v.agrees(ar)
 
 	// Whoever uses an advance while the tax invoice is written waits, and is told that it is too late.
 	second, late := v.records(ar, v.advance(ar, "111000", "", "vat_rate", fmt.Sprint(v.rate))), v.taxedBill(ar, "1000000", "110000", "1110000")
