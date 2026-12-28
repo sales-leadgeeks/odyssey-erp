@@ -1,6 +1,7 @@
 package qms
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -56,6 +57,8 @@ type Returns interface {
 // Production takes pieces from the good ones of a step, as *mrp.ProductionExecutor does: they are lost, or made again. It
 // returns the report that says so.
 type Production interface {
+	// MayDoAgain says whether pieces can be made again at a step.
+	MayDoAgain(ctx context.Context, tx pgx.Tx, companyID, orderID, operationID int64) (bool, error)
 	TakeFromStepTx(ctx context.Context, tx pgx.Tx, companyID, actorID, operationID int64, quantity fx.Decimal, again bool) (report int64, err error)
 }
 
@@ -68,7 +71,9 @@ func (s *Service) CarryOut(stock Stock, returns Returns, production Production) 
 type Decision struct {
 	By
 	InspectionID     int64
-	HoldID           int64 // the part of the hold that they are on, 0 for pieces at a step
+	HoldID           int64 // that they are on, 0 for pieces at a step
+	WarehouseID      int64 // where they are
+	Lot              string
 	What             string
 	Quantity, Reason string
 	ReceiptID        int64   // by which they go back
@@ -84,8 +89,38 @@ func decisionReason(text string) (string, error) {
 	return text, nil
 }
 
+// goodsOf are the goods of a failed inspection that wait for a decision. After the inspection of a step they can be at the
+// step, or finished goods in a warehouse, and are never more than were inspected; those that are neither here nor there are
+// missing.
+func goodsOf(ctx context.Context, q *sqlc.Queries, companyID, id int64, operation bool) ([]sqlc.GoodsToDecideRow, error) {
+	goods, err := q.GoodsToDecide(ctx, sqlc.GoodsToDecideParams{ID: id, CompanyID: companyID})
+	if err != nil || !operation {
+		return goods, err
+	}
+	step, err := q.PiecesToDecide(ctx, sqlc.PiecesToDecideParams{ID: id, CompanyID: companyID})
+	if err != nil {
+		return nil, noRowsIsNil(err)
+	}
+	all, err := fx.ParseDecimal(step.Quantity)
+	if err != nil {
+		return nil, err
+	}
+	goods = append([]sqlc.GoodsToDecideRow{{Quantity: step.AtStep}}, goods...)
+	left := all
+	for i := range goods {
+		here, err := fx.ParseDecimal(goods[i].Quantity)
+		if err != nil {
+			return nil, err
+		}
+		goods[i].Quantity, goods[i].Missing = shortNumber(least(here, all).String()), "0"
+		left = left.Sub(least(here, left))
+	}
+	goods[0].Missing = shortNumber(left.String())
+	return goods, nil
+}
+
 // toDecide locks a failed inspection with its goods and returns them. Everybody takes the production order first, then the
-// balance of the goods, the inspection and its hold.
+// balances of the goods by warehouse and product, the inspection and its hold.
 func (s *Service) toDecide(ctx context.Context, q *sqlc.Queries, by By, id int64) (Inspection, []sqlc.GoodsToDecideRow, error) {
 	if _, err := q.OrderOfInspection(ctx, sqlc.OrderOfInspectionParams{ID: id, CompanyID: by.CompanyID}); noRowsIsNil(err) != nil {
 		return Inspection{}, nil, err
@@ -94,8 +129,16 @@ func (s *Service) toDecide(ctx context.Context, q *sqlc.Queries, by By, id int64
 	if err != nil {
 		return Inspection{}, nil, err
 	}
+	var places []inventory.StockKey
 	for _, g := range goods {
-		if _, err := q.LockStockToInspect(ctx, sqlc.LockStockToInspectParams{ProductID: g.ProductID, WarehouseID: g.WarehouseID, CompanyID: by.CompanyID}); noRowsIsNil(err) != nil {
+		places = append(places, inventory.StockKey{WarehouseID: g.WarehouseID, ProductID: g.ProductID})
+	}
+	slices.SortFunc(places, func(a, b inventory.StockKey) int {
+		return cmp.Or(cmp.Compare(a.WarehouseID, b.WarehouseID), cmp.Compare(a.ProductID, b.ProductID))
+	})
+	places = slices.Compact(places)
+	for _, at := range places {
+		if _, err := q.LockStockToInspect(ctx, sqlc.LockStockToInspectParams{ProductID: at.ProductID, WarehouseID: at.WarehouseID, CompanyID: by.CompanyID}); noRowsIsNil(err) != nil {
 			return Inspection{}, nil, err
 		}
 	}
@@ -117,7 +160,12 @@ func (s *Service) toDecide(ctx context.Context, q *sqlc.Queries, by By, id int64
 	case mine:
 		return insp, nil, ErrOwnInspection
 	}
-	goods, err = q.GoodsToDecide(ctx, sqlc.GoodsToDecideParams{ID: id, CompanyID: by.CompanyID})
+	goods, err = goodsOf(ctx, q, by.CompanyID, id, insp.OperationID != 0)
+	if err == nil && slices.ContainsFunc(goods, func(g sqlc.GoodsToDecideRow) bool { // counted into another warehouse just now
+		return g.WarehouseID != 0 && !slices.Contains(places, inventory.StockKey{WarehouseID: g.WarehouseID, ProductID: g.ProductID})
+	}) {
+		err = ErrDecidedMeanwhile
+	}
 	return insp, goods, err
 }
 
@@ -151,7 +199,9 @@ func (s *Service) Decide(ctx context.Context, in Decision) error {
 		if err != nil {
 			return err
 		}
-		i := slices.IndexFunc(all, func(g sqlc.GoodsToDecideRow) bool { return g.HoldID == in.HoldID })
+		i := slices.IndexFunc(all, func(g sqlc.GoodsToDecideRow) bool {
+			return g.HoldID == in.HoldID && g.WarehouseID == in.WarehouseID && g.Lot == in.Lot
+		})
 		if i < 0 {
 			return ErrDecidedMeanwhile
 		}
@@ -167,7 +217,7 @@ func (s *Service) Decide(ctx context.Context, in Decision) error {
 			return ErrNothingToDecide
 		case quantity.Cmp(waiting) > 0:
 			return refuse(fmt.Sprintf("Hanya %s yang menunggu keputusan / Only %s wait for a decision", goods.Quantity, goods.Quantity))
-		case !slices.Contains(decisionsAbout(insp), in.What):
+		case !slices.Contains(decisionsAbout(insp, goods), in.What):
 			return refuse("Pilih salah satu keputusan / Choose one of the decisions")
 		case len(in.Serials) > 0 && in.What != Scrap && in.What != SendBack:
 			return refuse("Nomor seri hanya disebut untuk barang yang keluar / Serial numbers are only named for goods that leave")
@@ -178,7 +228,7 @@ func (s *Service) Decide(ctx context.Context, in Decision) error {
 		}
 		amount := quantity.String()
 		// The goods come off their hold before they move, and nothing else does.
-		if in.HoldID != 0 {
+		if in.HoldID != 0 && !goods.Whole {
 			if changed, err := q.HoldLess(ctx, sqlc.HoldLessParams{Quantity: amount, ID: in.HoldID, CompanyID: in.CompanyID}); err != nil {
 				return err
 			} else if changed == 0 {
@@ -188,7 +238,7 @@ func (s *Service) Decide(ctx context.Context, in Decision) error {
 		var back, report int64
 		switch {
 		case in.What == UseAsIs:
-		case insp.OperationID != 0:
+		case in.HoldID == 0:
 			report, err = s.production.TakeFromStepTx(ctx, tx, in.CompanyID, in.UserID, insp.OperationID, quantity, in.What == MakeAgain)
 		case in.What == SendBack:
 			var from []sqlc.ReceiptsOfGoodsRow
@@ -205,8 +255,20 @@ func (s *Service) Decide(ctx context.Context, in Decision) error {
 			code := fmt.Sprintf("QMS-DECISION-%d", id)
 			out := inventory.AdjustmentInput{Code: code, WarehouseID: goods.WarehouseID, ProductID: goods.ProductID, LotNumber: goods.Lot, Qty: -quantity.Float64(), ActorID: in.UserID, RefModule: "QMS", RefID: uuid.NewSHA1(uuid.Nil, []byte(code)).String(),
 				Note: "Dibuang setelah pemeriksaan / Scrapped after an inspection: " + in.Reason}
+			if insp.OperationID != 0 { // what is on hold is the order, with all its goods
+				for _, g := range all {
+					out.OfHolds = append(out.OfHolds, g.HoldID)
+				}
+			}
 			_, err = s.stock.PostAdjustmentTx(ctx, tx, out)
 			moved = []inventory.AdjustmentInput{out}
+		}
+		if other := (*inventory.QualityHoldError)(nil); errors.As(err, &other) {
+			why, because, both := strings.Cut(other.Reason, " / ")
+			if !both {
+				because = why
+			}
+			return refuse(fmt.Sprintf("Barang ini juga ditahan oleh penahanan #%d (%s); lepaskan dulu yang itu / These goods are on hold by #%d as well (%s); release that one first", other.HoldID, why, other.HoldID, because))
 		}
 		if err != nil {
 			return err
@@ -233,11 +295,14 @@ func (s *Service) Decide(ctx context.Context, in Decision) error {
 	return nil
 }
 
-// decisionsAbout are those that can be carried out: production makes pieces again that are at a step, and what lies in a
-// warehouse can go back to a supplier.
-func decisionsAbout(insp Inspection) []string {
-	if insp.OperationID != 0 {
+// decisionsAbout are those that can be carried out: production makes pieces again that are at a step, and what somebody has
+// received can go back to a supplier.
+func decisionsAbout(insp Inspection, goods sqlc.GoodsToDecideRow) []string {
+	switch {
+	case goods.HoldID == 0:
 		return []string{UseAsIs, MakeAgain, Scrap}
+	case insp.OperationID != 0:
+		return []string{UseAsIs, Scrap}
 	}
 	return []string{UseAsIs, Scrap, SendBack}
 }
@@ -246,7 +311,7 @@ func decisionsAbout(insp Inspection) []string {
 // with it the hold: that on an order goes on as a whole.
 func (s *Service) closeIfDecided(ctx context.Context, tx pgx.Tx, by By, insp Inspection) error {
 	q := sqlc.New(tx)
-	left, err := q.GoodsToDecide(ctx, sqlc.GoodsToDecideParams{ID: insp.ID, CompanyID: by.CompanyID})
+	left, err := goodsOf(ctx, q, by.CompanyID, insp.ID, insp.OperationID != 0)
 	if err != nil {
 		return err
 	}
@@ -313,18 +378,17 @@ type GoodsWaiting struct {
 	sqlc.GoodsToDecideRow
 	Receipts []sqlc.ReceiptsOfGoodsRow // by which they can go back
 	Serials  []sqlc.PiecesOfGoodsRow
+	Again    bool // they can be made again
+	// StepInspected are finished goods: what was inspected is a step of their order.
+	StepInspected bool
 }
-
-// Missing says that a count did not find some of the goods, so that somebody can say that they will not turn up.
-func (d Decided) Missing() bool { return d.missing }
 
 // Decided is what has been decided about the goods of an inspection, and what waits.
 type Decided struct {
 	Decisions []sqlc.GoodsDecisionsRow
 	Waiting   []GoodsWaiting
-	Mine      bool // the viewer has inspected them
-	AtStep    bool
-	missing   bool
+	Mine      bool   // the viewer has inspected them
+	Missing   string // how many are nowhere, so that somebody can say that nobody waits for them
 }
 
 // DecisionsOf reads it for the page of an inspection.
@@ -336,20 +400,34 @@ func (s *Service) DecisionsOf(ctx context.Context, by By, insp Inspection) (d De
 	if d.Decisions, err = q.GoodsDecisions(ctx, sqlc.GoodsDecisionsParams{CompanyID: by.CompanyID, InspectionID: insp.ID}); err != nil || insp.Status != InspectionStatusHold {
 		return d, err
 	}
-	d.AtStep = insp.OperationID != 0
 	if d.Mine, err = q.WhoeverInspected(ctx, sqlc.WhoeverInspectedParams{ID: insp.ID, CompanyID: by.CompanyID, UserID: by.UserID}); err != nil {
 		return d, err
 	}
-	goods, err := q.GoodsToDecide(ctx, sqlc.GoodsToDecideParams{ID: insp.ID, CompanyID: by.CompanyID})
+	goods, err := goodsOf(ctx, q, by.CompanyID, insp.ID, insp.OperationID != 0)
 	if err != nil {
 		return d, err
 	}
+	var missing fx.Decimal
 	for _, g := range goods {
-		d.missing = d.missing || g.Missing != "0"
+		some, err := fx.ParseDecimal(g.Missing)
+		if err != nil {
+			return d, err
+		}
+		if missing = missing.Add(some); !missing.IsZero() {
+			d.Missing = shortNumber(missing.String())
+		}
 		if g.Quantity == "0" {
 			continue
 		}
-		one := GoodsWaiting{GoodsToDecideRow: g}
+		one := GoodsWaiting{GoodsToDecideRow: g, StepInspected: insp.OperationID != 0}
+		if g.HoldID == 0 && s.production != nil && insp.ReferenceID != nil {
+			if err := pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) (err error) {
+				one.Again, err = s.production.MayDoAgain(ctx, tx, by.CompanyID, *insp.ReferenceID, insp.OperationID)
+				return err
+			}); err != nil {
+				return d, err
+			}
+		}
 		if g.HoldID != 0 {
 			if one.Receipts, err = q.ReceiptsOfGoods(ctx, sqlc.ReceiptsOfGoodsParams{WarehouseID: g.WarehouseID, Lot: g.Lot, ID: insp.ID, CompanyID: by.CompanyID}); err != nil {
 				return d, err

@@ -137,13 +137,17 @@ func (q *Queries) GoodsDecisions(ctx context.Context, arg GoodsDecisionsParams) 
 }
 
 const goodsToDecide = `-- name: GoodsToDecide :many
-SELECT h.id AS hold_id, h.product_id::bigint AS product_id, h.warehouse_id::bigint AS warehouse_id, w.name AS warehouse, COALESCE(l.lot_number, '')::text AS lot, TRIM_SCALE(h.qty)::text AS quantity, TRIM_SCALE(h.counted_off)::text AS missing
+SELECT h.id AS hold_id, h.product_id::bigint AS product_id, h.warehouse_id::bigint AS warehouse_id, w.name AS warehouse, COALESCE(l.lot_number, '')::text AS lot, TRIM_SCALE(h.qty)::text AS quantity, TRIM_SCALE(h.counted_off)::text AS missing,
+    FALSE AS whole, COALESCE((SELECT x.lot_number FROM inventory_lots x WHERE x.id = i.lot_id), '')::text AS came_lot
 FROM qms_inspections i JOIN qms_holds h ON h.company_id = i.company_id AND (h.id = i.hold_id OR h.part_of = i.hold_id) AND h.status = 'ACTIVE' AND h.qty IS NOT NULL JOIN warehouses w ON w.id = h.warehouse_id LEFT JOIN inventory_lots l ON l.id = h.lot_id
 WHERE i.id = $1 AND i.company_id = $2 AND i.status = 'HOLD' AND i.quantity IS NOT NULL AND i.operation_id IS NULL
 UNION ALL
-SELECT 0, i.product_id::bigint, 0, '', '', TRIM_SCALE(i.quantity - COALESCE((SELECT SUM(d.quantity) FROM qms_goods_decisions d WHERE d.company_id = i.company_id AND d.inspection_id = i.id), 0))::text, '0'
-FROM qms_inspections i WHERE i.id = $1 AND i.company_id = $2 AND i.status = 'HOLD' AND i.operation_id IS NOT NULL
-ORDER BY 1
+SELECT h.id, b.product_id, b.warehouse_id, w.name, g.lot, TRIM_SCALE(GREATEST(LEAST(CASE WHEN g.lot = '' THEN b.qty - COALESCE((SELECT SUM(x.qty_on_hand) FROM inventory_lots x WHERE x.product_id = b.product_id AND x.warehouse_id = b.warehouse_id), 0) ELSE COALESCE(l.qty_on_hand, 0) END, g.qty)
+        - CASE WHEN h.qty IS NULL THEN COALESCE((SELECT SUM(d.quantity) FROM qms_goods_decisions d WHERE d.company_id = i.company_id AND d.inspection_id = i.id AND d.decision = 'USE_AS_IS' AND d.hold_id = h.id AND d.warehouse_id = b.warehouse_id AND d.lot_number = g.lot), 0) ELSE 0 END, 0))::text, '0', h.qty IS NULL, ''
+FROM qms_inspections i JOIN inventory_balances b ON b.product_id = i.product_id AND b.qty > 0 JOIN warehouses w ON w.id = b.warehouse_id JOIN branches r ON r.id = w.branch_id AND r.company_id = i.company_id
+    CROSS JOIN LATERAL held_goods(b.warehouse_id, b.product_id) g JOIN qms_holds h ON h.id = g.hold_id AND h.company_id = i.company_id AND i.hold_id IN (h.id, h.part_of) LEFT JOIN inventory_lots l ON l.product_id = b.product_id AND l.warehouse_id = b.warehouse_id AND l.lot_number = g.lot AND g.lot <> ''
+WHERE i.id = $1 AND i.company_id = $2 AND i.status = 'HOLD' AND i.quantity IS NOT NULL AND i.operation_id IS NOT NULL
+ORDER BY 1, 3, 5
 `
 
 type GoodsToDecideParams struct {
@@ -159,10 +163,13 @@ type GoodsToDecideRow struct {
 	Lot         string `json:"lot"`
 	Quantity    string `json:"quantity"`
 	Missing     string `json:"missing"`
+	Whole       bool   `json:"whole"`
+	CameLot     string `json:"came_lot"`
 }
 
-// What of a failed inspection waits for a decision, where it is: each part of its hold, or the pieces of a step. missing is
-// what a count did not find; the hold itself remembers it.
+// What of a failed inspection waits for a decision in warehouses: each part of its hold, or, after the inspection of a step,
+// the finished goods that the hold on their order keeps. whole says that the hold does not count them. missing is what a
+// count did not find; the hold itself remembers it. came_lot is the lot that was inspected.
 func (q *Queries) GoodsToDecide(ctx context.Context, arg GoodsToDecideParams) ([]GoodsToDecideRow, error) {
 	rows, err := q.db.Query(ctx, goodsToDecide, arg.ID, arg.CompanyID)
 	if err != nil {
@@ -180,6 +187,8 @@ func (q *Queries) GoodsToDecide(ctx context.Context, arg GoodsToDecideParams) ([
 			&i.Lot,
 			&i.Quantity,
 			&i.Missing,
+			&i.Whole,
+			&i.CameLot,
 		); err != nil {
 			return nil, err
 		}
@@ -296,6 +305,32 @@ func (q *Queries) PiecesOfGoods(ctx context.Context, arg PiecesOfGoodsParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const piecesToDecide = `-- name: PiecesToDecide :one
+SELECT TRIM_SCALE(i.quantity - d.all_of_them)::text AS quantity, TRIM_SCALE(CASE WHEN o.status IN ('RELEASED', 'IN_PROGRESS') THEN GREATEST(s.good_quantity - o.completed_qty - d.used, 0) ELSE 0 END)::text AS at_step
+FROM qms_inspections i JOIN mrp_work_order_operations s ON s.id = i.operation_id AND s.company_id = i.company_id JOIN mrp_work_orders o ON o.id = s.work_order_id AND o.company_id = i.company_id
+    CROSS JOIN LATERAL (SELECT COALESCE(SUM(x.quantity), 0) AS all_of_them, COALESCE(SUM(x.quantity) FILTER (WHERE x.decision = 'USE_AS_IS' AND x.hold_id IS NULL), 0) AS used FROM qms_goods_decisions x WHERE x.company_id = i.company_id AND x.inspection_id = i.id) d
+WHERE i.id = $1 AND i.company_id = $2 AND i.status = 'HOLD' AND i.quantity IS NOT NULL
+`
+
+type PiecesToDecideParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type PiecesToDecideRow struct {
+	Quantity string `json:"quantity"`
+	AtStep   string `json:"at_step"`
+}
+
+// How many pieces of an inspected step nobody has decided about, and how many of them are still at the step: its good ones
+// that were not received, as long as somebody works on the order.
+func (q *Queries) PiecesToDecide(ctx context.Context, arg PiecesToDecideParams) (PiecesToDecideRow, error) {
+	row := q.db.QueryRow(ctx, piecesToDecide, arg.ID, arg.CompanyID)
+	var i PiecesToDecideRow
+	err := row.Scan(&i.Quantity, &i.AtStep)
+	return i, err
 }
 
 const receiptsOfGoods = `-- name: ReceiptsOfGoods :many

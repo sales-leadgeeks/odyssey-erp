@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -152,8 +153,8 @@ func (s *Service) HoldCheckerConfigured() bool {
 
 // checkHold is called with the balance locked, of which qty is about to leave, from a lot if somebody named one. keep is
 // how much of the stock without a lot is on hold, in ten-thousandths: a movement takes that last. It is known as well when
-// the answer is a *QualityHoldError, for a stock take, which goes on.
-func (s *Service) checkHold(ctx context.Context, tx TxRepository, balance Balance, qty float64, lot string, destination int64) (keep int64, err error) {
+// the answer is a *QualityHoldError, for a stock take, which goes on. The holds without are not asked.
+func (s *Service) checkHold(ctx context.Context, tx TxRepository, balance Balance, qty float64, lot string, destination int64, without ...int64) (keep int64, err error) {
 	if s.holds == nil {
 		return 0, nil
 	}
@@ -161,6 +162,7 @@ func (s *Service) checkHold(ctx context.Context, tx TxRepository, balance Balanc
 	if err != nil {
 		return 0, fmt.Errorf("inventory: check quality hold: %w", err)
 	}
+	holds = slices.DeleteFunc(holds, func(h HeldGoods) bool { return slices.Contains(without, h.HoldID) })
 	if len(holds) == 0 {
 		return 0, nil
 	}

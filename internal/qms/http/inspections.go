@@ -181,7 +181,7 @@ func (h *Handler) unitsOf(ctx context.Context, inspection qms.Inspection) (furth
 
 // decide carries out what somebody has decided about goods that failed.
 func (h *Handler) decide(ctx context.Context, r *http.Request, id int64) error {
-	in := qms.Decision{By: by(r), InspectionID: id, HoldID: parseInt64(r.PostFormValue("goods")), What: r.PostFormValue("decision"), Quantity: r.PostFormValue("quantity"), Reason: r.PostFormValue("reason"), ReceiptID: parseInt64(r.PostFormValue("receipt")), Seen: r.PostFormValue("waiting")}
+	in := qms.Decision{By: by(r), InspectionID: id, HoldID: parseInt64(r.PostFormValue("goods")), WarehouseID: parseInt64(r.PostFormValue("warehouse")), Lot: r.PostFormValue("lot"), What: r.PostFormValue("decision"), Quantity: r.PostFormValue("quantity"), Reason: r.PostFormValue("reason"), ReceiptID: parseInt64(r.PostFormValue("receipt")), Seen: r.PostFormValue("waiting")}
 	for _, piece := range r.PostForm["serial"] {
 		in.Serials = append(in.Serials, parseInt64(piece))
 	}

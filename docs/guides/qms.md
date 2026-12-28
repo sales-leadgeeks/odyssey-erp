@@ -180,18 +180,24 @@ the way, such as a closed month, does nothing at all. The rest stays on hold.
 | Decision | What happens |
 | --- | --- |
 | Use as it is | The goods are free. |
-| Scrap | They leave the stock from their lot, with the journal of a stock adjustment, dated today. At a step of production they are taken from its good pieces and counted as scrap. |
+| Scrap | They leave the stock from their lot, with the journal of a stock adjustment, dated today. At a step of production they are taken from its good pieces and counted as scrap; finished goods of the order that were received already leave the stock from their lot as well. |
 | Send back to the supplier | A goods return against the receipt that is chosen, made and confirmed. Its page asks for the debit note, also when the supplier has sent the bill already. Offered are receipts in the same warehouse that brought these goods and can still be returned; for the inspection of a receipt, that one only. |
 | Make again | At a step only: its good pieces are fewer, the step is open once more, and what is reported then is inspected again. Not once the step after it has begun or goods were received. Goods in a warehouse cannot be made again here. |
 
 The quantity is in the base unit; a [further unit](units.md) of the product can be chosen beside it. Serial numbers of pieces that
-leave can be named, and never more than leave; without them the page of lots does it later, as for any movement. An order goes on
-when all pieces of the step are decided. With the last decision the inspection is closed. A decision neither needs a nonconformity
+leave can be named, and never more than leave; without them the page of lots does it later, as for any movement. An order goes on,
+and its finished goods are free, when all pieces of the step are decided. With the last decision the inspection is closed. A decision neither needs a nonconformity
 report nor changes one.
 
 Goods that a count did not find are written off by the count. If nobody expects them any more, the same person says so on that
 page, with a reason: the hold stops waiting for them, and nothing is posted a second time. Otherwise they are on hold again as soon
 as a count finds them.
+
+After the inspection of a step, pieces can be at the step and, if the order had gone on, in warehouses; each place has its own form.
+Pieces that are in neither, for example because they were sold before the inspection failed, are given up in the same way.
+
+If another hold keeps the goods too, the decision says which: release that one first. Goods that a count has taken out of their
+lot are counted into it again before they can go back to the supplier.
 
 If two people decide about the same goods at once, the second is told that they have changed. `qms_goods_decisions` keeps who
 decided what, when and why, and the page shows it.

@@ -700,8 +700,9 @@ type Querier interface {
 	GoodsOfDeliveries(ctx context.Context, arg GoodsOfDeliveriesParams) ([]GoodsOfDeliveriesRow, error)
 	// What an inspection is about, by names for people.
 	GoodsOfInspection(ctx context.Context, arg GoodsOfInspectionParams) (GoodsOfInspectionRow, error)
-	// What of a failed inspection waits for a decision, where it is: each part of its hold, or the pieces of a step. missing is
-	// what a count did not find; the hold itself remembers it.
+	// What of a failed inspection waits for a decision in warehouses: each part of its hold, or, after the inspection of a step,
+	// the finished goods that the hold on their order keeps. whole says that the hold does not count them. missing is what a
+	// count did not find; the hold itself remembers it. came_lot is the lot that was inspected.
 	GoodsToDecide(ctx context.Context, arg GoodsToDecideParams) ([]GoodsToDecideRow, error)
 	GrantAllPermissionsToRole(ctx context.Context, roleID int64) error
 	// Single-company, company-wide (no branch) assignment starting now; idempotent
@@ -1418,6 +1419,9 @@ type Querier interface {
 	// The serial numbers of a product in a warehouse, of one lot or without one.
 	PiecesOfGoods(ctx context.Context, arg PiecesOfGoodsParams) ([]PiecesOfGoodsRow, error)
 	PiecesOfMovements(ctx context.Context, arg PiecesOfMovementsParams) ([]PiecesOfMovementsRow, error)
+	// How many pieces of an inspected step nobody has decided about, and how many of them are still at the step: its good ones
+	// that were not received, as long as somebody works on the order.
+	PiecesToDecide(ctx context.Context, arg PiecesToDecideParams) (PiecesToDecideRow, error)
 	PlaceDashboardWidget(ctx context.Context, arg PlaceDashboardWidgetParams) (int64, error)
 	PlanCriteria(ctx context.Context, arg PlanCriteriaParams) ([]PlanCriteriaRow, error)
 	PlanVersions(ctx context.Context, arg PlanVersionsParams) ([]PlanVersionsRow, error)

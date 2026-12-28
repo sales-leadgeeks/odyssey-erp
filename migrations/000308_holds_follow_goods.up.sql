@@ -1,6 +1,6 @@
 -- Goods of a whole lot, a receipt or a work order on hold that are in another lot now, or without one, are a part of that hold
 -- with a quantity. held_goods is that of 000257, but those parts are goods of their own: they are no longer among what the hold
--- itself is on, so their quantities add up.
+-- itself is on, so their quantities add up. Finished goods without a lot that somebody has scrapped do not count any more.
 SET lock_timeout = '5s';
 CREATE OR REPLACE FUNCTION held_goods(warehouse BIGINT, product BIGINT) RETURNS TABLE (hold_id BIGINT, document TEXT, lot TEXT, qty NUMERIC) LANGUAGE sql STABLE AS $$
     WITH holds AS MATERIALIZED (
@@ -22,12 +22,13 @@ CREATE OR REPLACE FUNCTION held_goods(warehouse BIGINT, product BIGINT) RETURNS 
     GROUP BY 1, 2, 3
     UNION ALL
     -- What a work order made is in the movements of its receipts.
-    SELECT h.id, h.document, COALESCE(l.lot_number, ''), CASE WHEN l.id IS NULL THEN SUM(m.qty) END
+    SELECT h.id, h.document, COALESCE(l.lot_number, ''), CASE WHEN l.id IS NULL THEN SUM(m.qty) - COALESCE(MAX(gone.qty), 0) END
     FROM holds h JOIN mrp_work_orders o ON o.id = h.reference_id AND o.company_id = h.company_id AND o.product_id = product
         JOIN mrp_production_events e ON e.company_id = o.company_id AND e.work_order_id = o.id
         -- one by one through the index on the code, however many there are
         CROSS JOIN LATERAL (SELECT x.id, x.warehouse_id FROM inventory_tx x WHERE x.code = 'MRP-RECEIPT-' || o.id || '-' || e.id AND x.created_at >= COALESCE(h.since, '-infinity') OFFSET 0) t JOIN inventory_tx_lines m ON m.tx_id = t.id AND m.product_id = product LEFT JOIN inventory_lots l ON l.id = m.lot_id
+        LEFT JOIN LATERAL (SELECT SUM(d.quantity) AS qty FROM qms_goods_decisions d WHERE d.company_id = h.company_id AND d.hold_id = h.id AND d.decision = 'SCRAP' AND d.warehouse_id = warehouse AND d.lot_number = '') gone ON l.id IS NULL
     WHERE h.product_id IS NULL AND h.reference_module = 'WORK_ORDER' AND (l.id IS NOT NULL OR t.warehouse_id = warehouse)
-    GROUP BY 1, 2, 3, l.id;
+    GROUP BY 1, 2, 3, l.id HAVING l.id IS NOT NULL OR SUM(m.qty) > COALESCE(MAX(gone.qty), 0);
 $$;
 RESET lock_timeout;
