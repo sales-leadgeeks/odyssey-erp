@@ -205,7 +205,7 @@ func (p *Pages) page(w http.ResponseWriter, r *http.Request, status int, shown m
 	for _, name := range slices.Concat(r.PostForm["scope"], r.PostForm["event"]) {
 		chosen[name] = true
 	}
-	data := map[string]any{"Chosen": chosen, "Keys": keys, "Webhooks": webhooks, "Deliveries": deliveries, "Scopes": Scopes, "Events": EventsFor(rights), "Form": r.PostForm, "Sealed": p.api.vault != nil}
+	data := map[string]any{"Chosen": chosen, "Keys": keys, "Webhooks": webhooks, "Deliveries": deliveries, "Scopes": Scopes, "Kinds": kinds, "Events": EventsFor(rights), "Form": r.PostForm, "Sealed": p.api.vault != nil}
 	for name, value := range shown {
 		data[name] = value
 	}

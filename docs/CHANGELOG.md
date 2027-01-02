@@ -36,6 +36,14 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   does that by itself. Before, tax and ledger then differed in two months, and neither could be locked. "Rebuild from posted
   sources" on the tax page puts right what was voided later. An invoice of an earlier month whose tax is not recorded yet cannot be
   voided before it is. In all profiles.
+- `full` only: programs with a key read orders, deliveries, invoices, credit notes, payments, purchase orders, receipts, products,
+  customers and suppliers under `/api/v2`, one with its lines, or a list of what has changed since they last asked. See
+  [Reading documents](guides/integrations.md#reading-documents). Keys need one of the new scopes, and read only what the person who made
+  them may see. Existing keys read nothing new. Three things change for what there is: new subscriptions to events of credit notes need
+  `finance.ar.credit_note.view`, as the page of notes does; `/api/v1/projects` and `/api/v2/projects` answer 404 in a company that has
+  switched projects off; and a change of the units of a product is announced as `product.changed`.
+- Migration `000309` gives twelve tables of documents and master data the time of their last change, in all profiles. The tables are
+  locked until it ends, for one and a half seconds with a million invoices.
 - A product can have further units besides its base unit, such as a carton of 12 or a third of a kilo, on its page. Requests,
   orders, requests for quotation, receipts, returns and supplier invoices take them, and quotations, sales orders, deliveries,
   their returns, invoices and credit notes, the till and price lists; stock, planning and reports stay in the base unit (`full` and `v0.11-finance`,

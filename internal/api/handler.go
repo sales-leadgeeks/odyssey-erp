@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -112,6 +114,12 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Post("/webhooks", h.createWebhook)
 		r.Get("/webhooks", h.listWebhooks)
 		r.Post("/webhooks/{id}/replay", h.replayWebhook)
+		for _, k := range kinds {
+			if k.list != "" {
+				r.Get(k.Path, h.readList(k))
+			}
+			r.Get(k.Path+"/{id}", h.readOne(k))
+		}
 	})
 }
 
@@ -141,21 +149,23 @@ func (h *Handler) openapiV1(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) openapiV2(w http.ResponseWriter, r *http.Request) {
+	paths, schemas := described()
+	maps.Copy(paths, map[string]any{
+		"/api/v2/me":       map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "Authenticated integration"}}}},
+		"/api/v2/projects": map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "Company projects"}}}, "post": map[string]any{"parameters": []map[string]any{{"name": "Idempotency-Key", "in": "header", "required": true}}, "responses": map[string]any{"201": map[string]string{"description": "Created project"}}}},
+		"/api/v2/keys":     map[string]any{"post": map[string]any{"description": "A name, scopes that this key has itself, and expires_at, at the latest when this key ends. Revoking a key revokes those that it has made.", "responses": map[string]any{"201": map[string]string{"description": "Created API key; plaintext returned once"}}}},
+		"/api/v2/webhooks": map[string]any{"post": map[string]any{"description": webhookHelp(), "responses": map[string]any{"201": map[string]string{"description": "Created webhook subscription"}}}},
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"openapi": "3.1.0",
 		"info": map[string]string{
 			"title":       "Odyssey Public API v2",
 			"version":     "2.0.0",
-			"description": "Rate-limited Odyssey ERP API.",
+			"description": "Rate-limited Odyssey ERP API. Money and quantities are text, because JSON has no exact numbers.",
 		},
 		"security":   []map[string][]string{{"apiKey": {}}},
-		"components": map[string]any{"securitySchemes": map[string]any{"apiKey": map[string]string{"type": "apiKey", "in": "header", "name": "X-API-Key"}}},
-		"paths": map[string]any{
-			"/api/v2/me":       map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "Authenticated integration"}}}},
-			"/api/v2/projects": map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "Company projects"}}}, "post": map[string]any{"parameters": []map[string]any{{"name": "Idempotency-Key", "in": "header", "required": true}}, "responses": map[string]any{"201": map[string]string{"description": "Created project"}}}},
-			"/api/v2/keys":     map[string]any{"post": map[string]any{"description": "A name, scopes that this key has itself, and expires_at, at the latest when this key ends. Revoking a key revokes those that it has made.", "responses": map[string]any{"201": map[string]string{"description": "Created API key; plaintext returned once"}}}},
-			"/api/v2/webhooks": map[string]any{"post": map[string]any{"description": webhookHelp(), "responses": map[string]any{"201": map[string]string{"description": "Created webhook subscription"}}}},
-		},
+		"components": map[string]any{"schemas": schemas, "securitySchemes": map[string]any{"apiKey": map[string]string{"type": "apiKey", "in": "header", "name": "X-API-Key"}}},
+		"paths":      paths,
 	})
 }
 
@@ -200,6 +210,11 @@ func apiError(w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, shared.ErrNotFound), errors.Is(err, errNoProjects):
+		status = http.StatusNotFound
+	case errors.Is(err, errNotNow):
+		w.Header().Set("Retry-After", "10")
+		status = http.StatusServiceUnavailable
 	case errors.Is(err, ErrUnauthorized):
 		status = http.StatusUnauthorized
 	case errors.Is(err, ErrForbidden):
@@ -215,6 +230,9 @@ func apiError(w http.ResponseWriter, err error) {
 		publicErr = shared.ErrForbidden
 	case status == http.StatusBadRequest:
 		publicErr = shared.ErrInvalidInput
+	}
+	if status == http.StatusInternalServerError {
+		slog.Error("public API", slog.Any("error", err))
 	}
 	writeJSON(w, status, map[string]any{"error": map[string]string{"code": http.StatusText(status), "message": shared.UserSafeMessage(publicErr)}})
 }
@@ -306,6 +324,9 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 	key, err := h.authenticate(r, "projects.read")
+	if err == nil {
+		err = h.usesProjects(r.Context(), key.CompanyID)
+	}
 	if err != nil {
 		apiError(w, err)
 		return
@@ -349,6 +370,9 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 	key, err := h.authenticate(r, "projects.write")
+	if err == nil {
+		err = h.usesProjects(r.Context(), key.CompanyID)
+	}
 	if err != nil {
 		apiError(w, err)
 		return

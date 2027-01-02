@@ -15,6 +15,14 @@
         {{ with .Data.NewSecret }}<div class="alert alert--info" role="status"><p>Rahasia untuk memeriksa tanda tangan. Salin sekarang; ia tidak dapat ditampilkan lagi. / The secret with which signatures are checked. Copy it now; it cannot be shown again.</p><p><code data-verbatim>{{ . }}</code></p></div>{{ end }}
         <section class="card" aria-labelledby="keys">
             <h2 class="card__title" id="keys">Kunci API / API keys</h2>
+            <p class="text-muted">Program membaca dokumen dengan hak orang yang membuat kuncinya: bila orang itu kehilangan haknya atau keluar, kuncinya tidak membaca dokumen lagi. / Programs read documents with the rights of the person who made the key: when that person loses them or leaves, the key reads no documents any more.</p>
+            <details class="mt-4"><summary>Cara membaca dokumen / How to read documents</summary>
+                <p class="mt-4">Satu dokumen, dan yang berubah sejak suatu waktu. Simpan next dari jawabannya dan lanjutkan dengan cursor. / One document, and what has changed since some time. Keep next of the answer and go on with cursor.</p>
+                <p><code data-verbatim>curl -H "X-API-Key: …" https://…/api/v2/invoices/7</code></p>
+                <p><code data-verbatim>curl -H "X-API-Key: …" "https://…/api/v2/invoices?changed_since=2026-12-31T00:00:00%2B07:00"</code></p>
+                <p><span>Yang dapat dibaca / What can be read</span>: {{ range .Data.Kinds }}<code data-verbatim>{{ .Path }}</code> {{ end }}</p>
+                <p><a href="/api/v2/openapi.json">Semua alamat dan isinya / All addresses and what they have</a></p>
+            </details>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="keys">
                 <thead><tr><th scope="col">Nama / Name</th><th scope="col">Boleh / May</th><th scope="col">Dibuat / Made</th><th scope="col">Terakhir dipakai / Last used</th><th scope="col">Berakhir / Ends</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
                 <tbody>{{ range .Data.Keys }}<tr>

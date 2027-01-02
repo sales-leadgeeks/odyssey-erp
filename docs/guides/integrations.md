@@ -8,7 +8,7 @@ sequencing, and acceptance gates are defined in the [External Integrations Plan]
 
 | Integration | Status | Boundary |
 |---|---|---|
-| Public REST API | Partial | `/api/v1` and `/api/v2`; API keys with a page, scopes, authenticated `/me`, projects, readings of devices. Documents cannot be read through it yet |
+| Public REST API | Partial | `/api/v1` and `/api/v2`; API keys with a page, scopes, authenticated `/me`, projects, readings of devices, and [reading documents](#reading-documents). It creates projects only |
 | Devices | Implemented | Sensors of machines and test equipment send what they measure to `/api/v1`, see [Devices](#devices). No protocol of a machine (MQTT, OPC UA, Modbus) is spoken: a gateway has to translate |
 | Webhooks | Implemented | [Others are told](#webhooks) of orders, deliveries, invoices, payments and master data; signed, repeated, delivered to public addresses only |
 | SMTP/email | Implemented | Worker-owned SMTP delivery for transactional email; credentials remain environment configuration |
@@ -95,7 +95,116 @@ Somebody with `api.manage` makes keys under `/settings/api`: a name, what the ke
 there is one. The key is shown once. Give each device its own, so that revoking it stops one of them only. The page shows
 when a key was last used. A program that has a key with the scope `api.manage` can do the same with `POST /api/v1/keys`
 and `POST /api/v1/keys/{id}/revoke`. A key that it makes has at most its own scopes, ends when it ends, and is revoked with
-it. Closing the account of a person does not revoke the keys that they have made: the page shows whose they are.
+it. Closing the account of a person does not revoke the keys that they have made, but these
+[read no documents](#reading-documents) any more: the page shows whose they are.
+
+## Reading documents
+
+A program that was told of something by a [webhook](#webhooks) reads the rest under `/api/v2`: `aggregate.id` of the event is the id
+in the address. Each kind also has a list of what has changed. Only `full` serves it, and it only reads.
+
+| Address | Events | Scope of the key | Right of the person |
+|---|---|---|---|
+| `/sales-orders` | `sales_order` | `sales.read` | `sales.order.view` |
+| `/deliveries` | `delivery` | `sales.read` | `delivery.order.view` |
+| `/invoices` | `invoice` | `receivables.read` | `finance.ar.view` |
+| `/credit-notes` | `credit_note` | `receivables.read` | `finance.ar.credit_note.view` |
+| `/payments` | `payment` | `receivables.read` | `finance.ar.view` |
+| `/purchase-orders` | `purchase_order` | `purchasing.read` | `procurement.view` |
+| `/goods-receipts` | `goods_receipt` | `purchasing.read` | `procurement.view` |
+| `/supplier-invoices` | `supplier_invoice` | `payables.read` | `finance.ap.view` |
+| `/supplier-payments` | `supplier_payment` | `payables.read` | `finance.ap.view` |
+| `/products` | `product` | `masterdata.read` | `master.view` |
+| `/customers` | `customer` | `masterdata.read` | `sales.customer.view` |
+| `/suppliers` | `supplier` | `masterdata.read` | `master.view` |
+| `/projects` | `project` | `projects.read` | `projects.view` |
+
+**Whose rights count:** those of the person who made the key, in the company of the key, at every call. When that person loses
+the right or leaves, the key reads nothing any more, although it is still valid for other things: let somebody who stays make
+another one. Roles that are limited to a branch do not count.
+
+All fields are described in `/api/v2/openapi.json`. One invoice:
+
+```http
+GET /api/v2/invoices/7
+X-API-Key: odk_…
+```
+
+```json
+{"data": {
+  "id": 7, "number": "INV-2701-00007", "status": "POSTED", "changed_at": "2027-01-02T10:15:00.123456+07:00",
+  "customer": {"id": 3, "code": "C3", "name": "Toko Maju"},
+  "order": {"id": 4, "number": "SO-2701-0001"}, "delivery": {"id": 2, "number": "DO-202701-00001"},
+  "issued_on": "2027-01-02", "due_on": "2027-01-16", "currency": "IDR",
+  "subtotal": "26260.5000", "tax": "2888.6600", "total": "29149.16", "open": "9149.1600",
+  "opening": false, "posted_at": "2027-01-02T10:14:00.5+07:00", "voided_at": null, "void_reason": "",
+  "lines": [{
+    "product": {"id": 13, "sku": "BOLT", "name": "Bolt"}, "description": "Bolt",
+    "written": {"unit": "CTN", "quantity": "3.0000", "price": "8753.5000"}, "base": {"unit": "PCS", "quantity": "21.0000"},
+    "discount_percent": "0.00", "tax_percent": "11.00", "subtotal": "26260.5000", "tax": "2888.6600", "total": "29149.1600"}],
+  "payments": [{"id": 5, "number": "PAY-2701-00001", "amount": "20000.0000"}], "credit_notes": []}}
+```
+
+- **Money and quantities** are text with a point, as JSON has no exact numbers. Do not read them as binary floating point.
+- **`written`** is the line as it stands on the document, in the unit in which it was sold or bought, and `base` the same in the base unit
+  of the product, in which stock counts. `price` is for one of `unit`. See [units](units.md).
+- **`open`** is what is still owed, and zero for drafts and what was voided. A payment that was taken back is listed again, below zero.
+- **Links** have the id and the number. A document names those it was made from, and not what was made from it later: a delivery names
+  its order. What is missing is `null`. Documents from the opening balances have `"opening": true` and no lines.
+- **Received and billed** quantities in the lines of a purchase order are those of this moment. Receipts and supplier invoices change
+  them, and have lists of their own; the order does not count as changed by them.
+- **Personal data:** e-mail, telephone, address and tax number are only on `/customers` and `/suppliers`. A delivery names its driver.
+
+What has changed, here the payments of customers:
+
+```http
+GET /api/v2/payments?changed_since=2026-12-31T00:00:00%2B07:00
+X-API-Key: odk_…
+```
+
+```json
+{"data": [{
+  "id": 5, "number": "PAY-2701-00001", "changed_at": "2027-01-02T10:15:00.123456+07:00",
+  "customer": {"id": 3, "code": "C3", "name": "Toko Maju"}, "order": null,
+  "paid_on": "2027-01-02", "method": "TRANSFER", "note": "", "currency": "IDR", "amount": "20000.00", "unused": "0.00",
+  "advance": false, "opening": false, "reverses": null, "reversed_by": null, "refunds": null}],
+ "next": "1798862400123456-0", "more": false}
+```
+
+1. Begin without anything, which gives all there is, or with `changed_since`.
+2. Store what is in `data` by its `id`, and then `next`. Lines are not in the list; ask for the document if you need them.
+3. Ask again with `?cursor=` and that `next`: at once if `more` is true, otherwise whenever you like. `next` is also there when the
+   list is empty. Do not put one together yourself.
+
+- **The order** is that in which they have changed, a change of a line or of what was paid included, and nothing else can be
+  chosen. What changes while a program reads moves to the end. So it may come twice, and nothing is missed.
+- **`status`** limits the list: `?status=POSTED,PAID`. Payments have none. A document that gets another status is no longer on such a list, and
+  nothing says so; leave `status` out to hear of it. `limit` is 1 to 100, and 100 if it is left out.
+- **Drafts** are on the lists, too. Products, customers and suppliers are `ACTIVE` or `INACTIVE`. Products and suppliers that
+  all companies share are there for each of them.
+- **What is being written** at this moment comes later: a list ends before the oldest change that has not been finished, so a long
+  import holds back what came after it until it is through.
+- **Deleted** is almost nothing here. Only opening balances that somebody withdraws take their invoices and payments with them. No
+  list tells of that, and their id is not found.
+- **`/projects`** is older: its list has `limit` and `offset`, and asks for no right of the person.
+
+Answers other than 200 have a reason:
+
+```json
+{"error": {"code": "Not Found", "message": "The requested item was not found."}}
+```
+
+| Status | Why |
+|---|---|
+| 400 | A parameter that does not exist or cannot be read |
+| 401 | The key is missing, was revoked or has ended |
+| 403 | The key does not have the scope, or the person who made it does not have the right |
+| 404 | The company of the key has nothing with this id, or does not use the module |
+| 429 | More than 60 calls a minute from one address, for all keys together. Wait for the next minute |
+| 503 | Somebody changes the database with another user than that of the program, so the end of the list is not known. Ask again after `Retry-After` |
+
+If 503 stays, somebody has left a transaction open in the database. Should such users be at work all the time, give the one of the program
+`GRANT pg_read_all_stats`; then a list only ends before their change.
 
 ## Webhooks
 
@@ -104,8 +213,9 @@ payments, purchase orders, receipts, products, customers, suppliers and projects
 `/api/v1/openapi.json`. Whatever makes it happen, a page, the worker or an import, the event is written down in the same
 transaction (migration 000252), so what is rolled back is not announced and nothing is forgotten.
 
-People can only send elsewhere what they may see here: invoices need `finance.ar.view`, customers `sales.customer.view`, and
+People can only send elsewhere what they may see here: invoices need `finance.ar.view`, credit notes `finance.ar.credit_note.view`, customers `sales.customer.view`, and
 so on. For a subscription that a program makes, the rights of the person who made its key count.
+An event has the head of a document; its lines can be [read](#reading-documents).
 
 The worker sends each event within a minute, as JSON with `POST`:
 
