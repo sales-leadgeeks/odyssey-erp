@@ -64,6 +64,24 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Post("/workspace/{id}/milestones", h.addMilestone)
 		r.Post("/workspace/{id}/milestones/{milestoneID}", h.setMilestone)
 	})
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(shared.PermProjectsScheduleView, shared.PermProjectsScheduleManage, shared.PermProjectsScheduleOverride))
+		r.Get("/workspace/{id}/schedule", h.timetable)
+		r.Get("/workspace/{id}/schedule/baselines/{baseID}", h.baseline)
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(shared.PermProjectsScheduleManage))
+		r.Post("/workspace/{id}/schedule", h.setCalendar)
+		r.Get("/workspace/{id}/schedule/tasks/{taskID}", h.planPage)
+		r.Post("/workspace/{id}/schedule/tasks/{taskID}", h.planTask)
+		r.Post("/workspace/{id}/schedule/tasks/{taskID}/links", h.addLink)
+		r.Post("/workspace/{id}/schedule/links/{linkID}/remove", h.removeLink)
+		r.Post("/workspace/{id}/schedule/baselines", h.takeBaseline)
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(shared.PermProjectsScheduleOverride))
+		r.Post("/workspace/{id}/schedule/baselines/{baseID}/activate", h.activateBaseline)
+	})
 	// Whoever is the manager of a project decides about its hours, see decides.
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermProjectsManage, shared.PermProjectsTime, shared.PermProjectsView))
@@ -144,17 +162,11 @@ func (h *Handler) outcome(w http.ResponseWriter, r *http.Request, path, success 
 	http.Redirect(w, r, path, http.StatusSeeOther)
 }
 
-func (h *Handler) manages(r *http.Request) bool {
+func (h *Handler) manages(r *http.Request) bool { return h.may(r, shared.PermProjectsManage) }
+
+func (h *Handler) may(r *http.Request, permissions ...string) bool {
 	granted, err := h.rbac.Granted(r)
-	if err != nil {
-		return false
-	}
-	for _, permission := range granted {
-		if permission == shared.PermProjectsManage {
-			return true
-		}
-	}
-	return false
+	return err == nil && slices.ContainsFunc(permissions, func(permission string) bool { return slices.Contains(granted, permission) })
 }
 
 // ---------------------------------------------------------------- pages
@@ -203,7 +215,7 @@ func (h *Handler) project(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	data := map[string]any{"Project": project, "Next": Next(project.Status), "Ended": ended(project.Status), "Manage": h.manages(r), "TaskStatuses": TaskStatuses}
+	data := map[string]any{"Project": project, "Next": Next(project.Status), "Ended": ended(project.Status), "Manage": h.manages(r), "TaskStatuses": TaskStatuses, "Schedule": h.seesSchedule(r)}
 	load := func(name string, get func() (any, error)) {
 		if err == nil {
 			data[name], err = get()
@@ -263,8 +275,12 @@ func (h *Handler) task(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) saveTask(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r, "id"), shared.StillAsSeen(r.Context())
 	if err == nil {
+		var duration *string
+		if text := r.PostFormValue("duration_days"); r.PostForm.Has("duration_days") {
+			duration = &text
+		}
 		_, err = h.service.SaveTask(r.Context(), actorOf(r), id, pathID(r, "taskID"), TaskEntry{Code: r.PostFormValue("code"), Name: r.PostFormValue("name"), Status: r.PostFormValue("status"),
-			Assignee: optionalID(r.PostFormValue("assignee_id")), Starts: r.PostFormValue("starts_on"), Ends: r.PostFormValue("ends_on"), Estimate: r.PostFormValue("estimated_hours")})
+			Assignee: optionalID(r.PostFormValue("assignee_id")), Starts: r.PostFormValue("starts_on"), Ends: r.PostFormValue("ends_on"), Duration: duration, Estimate: r.PostFormValue("estimated_hours")})
 	}
 	path := projectPath(id)
 	if err != nil && pathID(r, "taskID") != 0 {
@@ -302,7 +318,7 @@ func (h *Handler) gantt(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	data := map[string]any{"Projects": projects}
+	data := map[string]any{"Projects": projects, "Calculated": h.seesSchedule(r)}
 	id, _ := strconv.ParseInt(r.URL.Query().Get("project"), 10, 64)
 	if id == 0 && len(projects) > 0 {
 		id = projects[0].ID

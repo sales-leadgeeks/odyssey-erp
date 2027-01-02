@@ -26,6 +26,10 @@ const (
 	PermProjectsView   = "projects.view"
 	PermProjectsManage = "projects.manage"
 	PermProjectsTime   = "projects.time"
+	// Planning is a right of its own, and so is another baseline in the place of the active one.
+	PermProjectsScheduleView     = "projects.schedule.view"
+	PermProjectsScheduleManage   = "projects.schedule.manage"
+	PermProjectsScheduleOverride = "projects.schedule.override"
 
 	// PermSystemOperationsView opens the job queue and metrics pages.
 	PermSystemOperationsView = "system.operations.view"
@@ -56,6 +60,9 @@ func OperationsScopes() []string {
 		PermProjectsView,
 		PermProjectsManage,
 		PermProjectsTime,
+		PermProjectsScheduleView,
+		PermProjectsScheduleManage,
+		PermProjectsScheduleOverride,
 		PermSystemOperationsView,
 	}
 }

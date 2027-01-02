@@ -295,7 +295,7 @@ like, stands in `internal/access/duties.go` and `templates.go`; how both are use
 | Quality manager | Running production, and verifying their own actions | `inventory.view`, `mrp.view`, `mrp.quality.approve`, `qms.specification.view`, `qms.specification.manage`, `qms.inspection.view`, `qms.ncr.view`, `qms.ncr.manage`, `qms.hold.view`, `qms.hold.manage`, `qms.goods.decide`, `qms.capa.view`, `qms.capa.create`, `qms.capa.manage`, `qms.complaint.view`, `qms.complaint.manage`, `qms.audit.view`, `qms.audit.manage`, `qms.supplier_quality.view`, `qms.supplier_quality.manage`, `documents.view`, `approvals.inbox` |
 | Maintenance planner | Carrying out work orders | `inventory.view`, `cmms.asset.view`, `cmms.asset.manage`, `cmms.plan.view`, `cmms.plan.manage`, `cmms.request.create`, `cmms.request.triage`, `cmms.work_order.view`, `cmms.work_order.release`, `cmms.work_order.close`, `cmms.cost.view`, `cmms.cost.approve`, `approvals.inbox` |
 | Technician | Closing work orders and approving their cost | `inventory.view`, `cmms.asset.view`, `cmms.plan.view`, `cmms.request.create`, `cmms.work_order.view`, `cmms.work_order.execute` |
-| Project manager | Ledger and purchasing | `projects.view`, `projects.manage`, `projects.time`, `sales.customer.view`, `approvals.inbox` |
+| Project manager | Ledger and purchasing | `projects.view`, `projects.manage`, `projects.schedule.view`, `projects.schedule.manage`, `projects.time`, `sales.customer.view`, `approvals.inbox` |
 | Project member | Budgets and members | `projects.time` |
 | Store manager | Changing stock and the ledger | `master.view`, `inventory.view`, `pos.view`, `pos.sell`, `pos.manage` |
 | Cashier | Terminals, and tills of others | `pos.sell` |

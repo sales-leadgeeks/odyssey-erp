@@ -37,6 +37,14 @@ var (
 	ErrApprover     = errors.New("projects: another person decides about these hours")
 	ErrManager      = errors.New("projects: person is the manager")
 	ErrNothing      = errors.New("projects: nothing chosen")
+	ErrCircle       = errors.New("projects: links go in a circle")
+	ErrThree        = errors.New("projects: start, end and duration")
+	ErrWeek         = errors.New("projects: no working day")
+	ErrSelf         = errors.New("projects: task waits for itself")
+	ErrLinked       = errors.New("projects: link exists")
+	ErrNoPlan       = errors.New("projects: nothing planned")
+	ErrActive       = errors.New("projects: baseline is active")
+	ErrNotYet       = errors.New("projects: has not happened")
 )
 
 func init() {
@@ -57,6 +65,14 @@ func init() {
 		ErrApprover:     "Jam kerja ini diputuskan oleh manajer proyek; pilih manajer lain bila ia tidak bisa / The manager of the project decides about these hours; choose another manager if they cannot",
 		ErrManager:      "Pilih manajer lain dahulu / Choose another manager first",
 		ErrNothing:      "Pilih setidaknya satu baris / Choose at least one row",
+		ErrCircle:       "Tugas itu sudah menunggu tugas ini, langsung atau melalui tugas lain / That task already waits for this one, directly or through others",
+		ErrThree:        "Isi paling banyak dua dari mulai, selesai dan lama; yang ketiga dihitung / Fill in at most two of start, end and duration; the third is calculated",
+		ErrWeek:         "Pilih setidaknya satu hari kerja / Choose at least one working day",
+		ErrSelf:         "Tugas tidak dapat menunggu dirinya sendiri / A task cannot wait for itself",
+		ErrLinked:       "Hubungan ini sudah ada / This link is there already",
+		ErrNoPlan:       "Belum ada tugas dengan tanggal, lama atau hubungan / No task has a date, a duration or a link yet",
+		ErrActive:       "Rencana acuan ini sudah berlaku / This baseline is active already",
+		ErrNotYet:       "Yang belum terjadi tidak dapat dicatat; tugas selesai bila statusnya DONE / What has not happened cannot be recorded; a task has ended when its status is DONE",
 	} {
 		shared.RegisterUserSafeMessage(err, text)
 	}
@@ -112,6 +128,10 @@ type Task struct {
 	Starts, Ends       *time.Time `json:",omitempty"`
 	Estimate           string     `json:",omitempty"`
 	Spent              string     `json:"-"` // approved hours
+	// Of start, end and duration at most two are entered; the timetable has the rest. Duration is in working days.
+	Duration          *int       `json:",omitempty"`
+	MilestoneID       *int64     `json:",omitempty"`
+	Started, Finished *time.Time `json:",omitempty"` // when it really did
 }
 
 // Member works on a project at a rate.
@@ -240,6 +260,8 @@ func known(err error) error {
 		return ErrNotFound
 	case errors.As(err, &pg) && pg.Code == "23505":
 		return ErrCode
+	case errors.As(err, &pg) && pg.ConstraintName == "project_tasks_two_of_three_check":
+		return ErrThree
 	case errors.As(err, &pg) && slices.Contains([]string{"22001", "22003", "22007", "22008", "22P02", "23514"}, pg.Code):
 		return ErrInvalid
 	}

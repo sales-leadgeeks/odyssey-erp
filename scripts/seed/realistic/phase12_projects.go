@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -166,13 +168,41 @@ func seedPhase12Projects(ctx context.Context, sctx *SeedContext) error {
 				VALUES ($1, $2, $3, $4)
 				ON CONFLICT (project_id, code) DO UPDATE SET
 					name = EXCLUDED.name,
-					status = EXCLUDED.status
+					status = EXCLUDED.status,
+					finished_on = NULL
 				RETURNING id`,
 				prjID, t.code, t.name, t.status).Scan(&tskID)
 			if err != nil {
 				return fmt.Errorf("upsert project_task %q for project %q: %w", t.code, t.prjCode, err)
 			}
 			taskIDMap[t.code] = tskID
+		}
+
+		// The plan of each project: how long its tasks take, when work began and ended, and what waits for what.
+		if _, err := tx.Exec(ctx, `
+			UPDATE project_tasks t SET duration_days = v.days, starts_on = NULL, ends_on = NULL, started_on = v.started::date, finished_on = v.finished::date
+			FROM (VALUES
+				('TSK-ENG-01', 15, '2026-03-16', '2026-04-03'), ('TSK-ENG-02', 20, '2026-03-30', '2026-04-24'),
+				('TSK-ENG-03', 25, '2026-04-22', NULL), ('TSK-ENG-04', 40, '2026-05-20', NULL),
+				('TSK-ENG-05', 30, NULL, NULL), ('TSK-ENG-06', 20, NULL, NULL),
+				('TSK-PLN-01', 10, '2026-07-20', '2026-07-31'), ('TSK-PLN-02', 15, '2026-08-03', NULL),
+				('TSK-PLN-03', 30, NULL, NULL), ('TSK-PLN-04', 25, NULL, NULL)
+			) v(code, days, started, finished)
+			WHERE t.code = v.code AND t.project_id = ANY($1)`, slices.Collect(maps.Values(projectIDMap))); err != nil {
+			return fmt.Errorf("plan project tasks: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO project_task_dependencies (company_id, project_id, before_id, after_id, kind, lag_days, created_by)
+			SELECT p.company_id, p.id, a.id, b.id, v.kind, v.lag, $2
+			FROM (VALUES
+				('TSK-ENG-01', 'TSK-ENG-03', 'FS', 0), ('TSK-ENG-02', 'TSK-ENG-03', 'FS', -5), ('TSK-ENG-02', 'TSK-ENG-04', 'FS', 0),
+				('TSK-ENG-03', 'TSK-ENG-05', 'FS', 5), ('TSK-ENG-04', 'TSK-ENG-05', 'SS', 10), ('TSK-ENG-05', 'TSK-ENG-06', 'FF', 5),
+				('TSK-PLN-01', 'TSK-PLN-02', 'FS', 0), ('TSK-PLN-02', 'TSK-PLN-03', 'FS', 5), ('TSK-PLN-03', 'TSK-PLN-04', 'SS', 15)
+			) v(before, after, kind, lag)
+			JOIN project_tasks a ON a.code = v.before JOIN project_tasks b ON b.code = v.after AND b.project_id = a.project_id
+			JOIN projects p ON p.id = a.project_id
+			WHERE p.id = ANY($1) ON CONFLICT DO NOTHING`, slices.Collect(maps.Values(projectIDMap)), adminID); err != nil {
+			return fmt.Errorf("link project tasks: %w", err)
 		}
 
 		// -------------------------------------------------------------------------

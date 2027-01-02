@@ -22,7 +22,7 @@
                     <tbody>
                         {{ range .Data.Projects }}
                         <tr>
-                            <td><a href="/projects/workspace/{{ .ID }}">{{ .Code }} — {{ .Name }}</a></td>
+                            <td><a href="/projects/workspace/{{ .ID }}" data-verbatim>{{ .Code }} — {{ .Name }}</a></td>
                             <td>{{ or .Manager "-" }}</td>
                             <td><span class="badge">{{ .Status }}</span></td>
                             <td>{{ if .Ends }}{{ formatDateInput .Ends }}{{ else }}-{{ end }}</td>

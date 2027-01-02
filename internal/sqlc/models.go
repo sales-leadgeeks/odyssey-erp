@@ -5910,15 +5910,66 @@ type ProductUnit struct {
 }
 
 type Project struct {
-	ID        int64              `json:"id"`
-	CompanyID int64              `json:"company_id"`
-	Code      string             `json:"code"`
-	Name      string             `json:"name"`
-	Currency  string             `json:"currency"`
-	Status    string             `json:"status"`
-	ManagerID pgtype.Int8        `json:"manager_id"`
-	CreatedBy int64              `json:"created_by"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
+	Code         string             `json:"code"`
+	Name         string             `json:"name"`
+	Currency     string             `json:"currency"`
+	Status       string             `json:"status"`
+	ManagerID    pgtype.Int8        `json:"manager_id"`
+	CreatedBy    int64              `json:"created_by"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	WorkDays     []int16            `json:"work_days"`
+	PlanStartsOn pgtype.Date        `json:"plan_starts_on"`
+}
+
+type ProjectBaseline struct {
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	ProjectID   int64              `json:"project_id"`
+	Number      int32              `json:"number"`
+	Name        string             `json:"name"`
+	CountedFrom pgtype.Date        `json:"counted_from"`
+	EndsOn      pgtype.Date        `json:"ends_on"`
+	WorkDays    []int16            `json:"work_days"`
+	Holidays    []pgtype.Date      `json:"holidays"`
+	TakenBy     int64              `json:"taken_by"`
+	TakenAt     pgtype.Timestamptz `json:"taken_at"`
+}
+
+type ProjectBaselineActivation struct {
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	ProjectID   int64              `json:"project_id"`
+	BaselineID  int64              `json:"baseline_id"`
+	ReplacesID  pgtype.Int8        `json:"replaces_id"`
+	Reason      string             `json:"reason"`
+	ActivatedBy int64              `json:"activated_by"`
+	ActivatedAt pgtype.Timestamptz `json:"activated_at"`
+}
+
+type ProjectBaselineMilestone struct {
+	CompanyID   int64       `json:"company_id"`
+	ProjectID   int64       `json:"project_id"`
+	BaselineID  int64       `json:"baseline_id"`
+	MilestoneID int64       `json:"milestone_id"`
+	Name        string      `json:"name"`
+	DueOn       pgtype.Date `json:"due_on"`
+	ExpectedOn  pgtype.Date `json:"expected_on"`
+}
+
+type ProjectBaselineTask struct {
+	CompanyID    int64       `json:"company_id"`
+	ProjectID    int64       `json:"project_id"`
+	BaselineID   int64       `json:"baseline_id"`
+	TaskID       int64       `json:"task_id"`
+	Code         string      `json:"code"`
+	Name         string      `json:"name"`
+	StartsOn     pgtype.Date `json:"starts_on"`
+	EndsOn       pgtype.Date `json:"ends_on"`
+	DurationDays int32       `json:"duration_days"`
+	FloatDays    pgtype.Int4 `json:"float_days"`
+	Critical     bool        `json:"critical"`
 }
 
 type ProjectExpense struct {
@@ -5969,6 +6020,22 @@ type ProjectTask struct {
 	StartsOn       pgtype.Date    `json:"starts_on"`
 	EndsOn         pgtype.Date    `json:"ends_on"`
 	EstimatedHours pgtype.Numeric `json:"estimated_hours"`
+	DurationDays   pgtype.Int4    `json:"duration_days"`
+	MilestoneID    pgtype.Int8    `json:"milestone_id"`
+	StartedOn      pgtype.Date    `json:"started_on"`
+	FinishedOn     pgtype.Date    `json:"finished_on"`
+}
+
+type ProjectTaskDependency struct {
+	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
+	ProjectID int64              `json:"project_id"`
+	BeforeID  int64              `json:"before_id"`
+	AfterID   int64              `json:"after_id"`
+	Kind      string             `json:"kind"`
+	LagDays   int32              `json:"lag_days"`
+	CreatedBy int64              `json:"created_by"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type QmsAteIntegration struct {
