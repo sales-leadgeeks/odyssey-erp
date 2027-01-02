@@ -51,9 +51,14 @@ notes use a negative ledger sign. Withholding from suppliers is described below.
 
 Tax documents, withholding records, ledger rows, correction events, and export
 records reject update/delete operations in PostgreSQL. Cancellation and
-replacement append an event and a reversing ledger row, dated today like the
-journal; both that tax period and the original one have to be open. The original
-record is never rewritten. Migration `000187` corrected documents of foreign
+replacement append an event and a reversing ledger row, dated like the journal
+that takes the document back; both that tax period and the original one have to
+be open. The original record is never rewritten. Voiding an invoice does this by
+itself. Nobody can cancel the record of a document that stands: its journal would
+stay, and the month could never be locked. What earlier releases allowed is put
+right when such an invoice is voided, or by "Rebuild from posted sources" if it
+was already. An invoice of another month whose tax is not recorded yet cannot be
+voided before it is: the page of taxes lists what is missing. Migration `000187` corrected documents of foreign
 invoices that had been recorded with their amounts as if they were rupiah, by a
 row in `tax_document_corrections` and a second ledger entry; those in locked
 periods stay, and its header has the query that lists them. Reversing a supplier payment takes back what was withheld with

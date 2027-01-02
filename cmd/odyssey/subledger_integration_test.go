@@ -475,13 +475,6 @@ func TestAVoidTakesTheTaxDocumentAlong(t *testing.T) {
 	require.Equal(t, "VOID CANCELLED 0 0", state("ar", sale))
 	require.Equal(t, "VOID CANCELLED 0 0", state("ap", purchase))
 
-	// One that was cancelled by hand before does not stand in the way.
-	corrected := receivable("D")
-	document := f.id(`SELECT id FROM tax_documents WHERE source_type='AR_INVOICE' AND source_id=$1`, corrected)
-	c.do(http.MethodPost, fmt.Sprintf("/tax/documents/%d/cancel", document), url.Values{"reason": {"x"}}, nil)
-	press("ar", corrected, "void")
-	require.Equal(t, "VOID CANCELLED 0 0", state("ar", corrected))
-
 	// The worker finds nothing to do for a voided one, and catches up the rest.
 	service := tax.NewService(tax.NewRepository(f.pool), nil)
 	f.exec(`UPDATE tax_capture_outbox SET available_at=NOW(), completed_at=CASE WHEN source_type='AR_INVOICE' AND source_id IN (SELECT id FROM ar_invoices WHERE customer_id=$1) THEN NULL ELSE NOW() END`, customer)

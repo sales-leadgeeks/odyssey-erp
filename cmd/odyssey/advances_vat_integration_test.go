@@ -392,7 +392,7 @@ func TestAVoidFreesTheAdvances(t *testing.T) {
 		v.carla.do(http.MethodPost, invoice+"/post", nil, nil)
 		v.recorded(s)
 		document := v.id(`SELECT id FROM tax_documents WHERE source_type=$1 AND source_id=$2::bigint`, strings.ToUpper(s.name)+"_INVOICE", idOf(invoice))
-		require.NoError(t, v.taxes.Cancel(t.Context(), v.company, document, v.user, "x"))
+		v.cancelledByHand(document, v.today)
 		v.refuses(v.carla, advance+"/invoices/"+idOf(invoice)+"/release", url.Values{"note": {"x"}}, "was cancelled or replaced")
 		v.refuses(v.carla, advance+"/settle", url.Values{"invoice_id": {idOf(invoice)}, "amount": {"111000"}}, "was cancelled or replaced")
 		void(invoice)

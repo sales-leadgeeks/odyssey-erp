@@ -130,6 +130,9 @@ func (s *Service) BuildPeriod(ctx context.Context, companyID, periodID, actorID 
 	if err := s.store.QueueTickets(ctx, companyID, periodID, actorID); err != nil {
 		return err
 	}
+	if err := s.store.CorrectVoided(ctx, companyID); err != nil {
+		return err
+	}
 	sources, err := s.store.ListPostedSources(ctx, companyID, periodID)
 	if err != nil {
 		return err

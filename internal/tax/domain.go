@@ -28,6 +28,11 @@ var (
 	ErrNoNumber      = errors.New("tax: output invoices have no number")
 	ErrPeriodNotOver = errors.New("tax: period is not over")
 	ErrNotIssued     = errors.New("tax: document is cancelled or replaced")
+	// ErrStands refuses to take back the tax of a document whose journal stays.
+	ErrStands        = errors.New("tax: the document itself is not voided")
+	ErrNoReplacement = errors.New("tax: the replacing document is not one of the company")
+	// ErrNotRecordedYet refuses to void a document of another month whose tax has no record.
+	ErrNotRecordedYet = errors.New("tax: document has no tax record yet")
 	// ErrStillRecording says that the worker goes on with a long list.
 	ErrStillRecording = errors.New("tax: sales at the till are still being recorded")
 )
@@ -42,6 +47,9 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrPeriodNotOver, "Periode ini belum berakhir / This period is not over yet")
 	shared.RegisterUserSafeMessage(ErrStillRecording, "Dokumen lain sudah dicatat; penjualan kasir masih dicatat di latar belakang. Lihat lagi beberapa menit lagi. / Other documents are recorded; sales at the till are still being recorded in the background. Look again in a few minutes.")
 	shared.RegisterUserSafeMessage(ErrNotIssued, "Dokumen pajak ini sudah dibatalkan atau diganti / This tax document has been cancelled or replaced already")
+	shared.RegisterUserSafeMessage(ErrStands, "Dokumennya sendiri belum dibatalkan, jadi pajaknya tetap ada di buku besar. Batalkan dokumennya, dan catatan pajaknya ikut; atau buat nota kredit atau debit / The document itself is not voided, so its tax stays in the ledger. Void the document, and its tax record goes with it; or write a credit or debit note")
+	shared.RegisterUserSafeMessage(ErrNoReplacement, "Dokumen pajak pengganti ini tidak ada / There is no such replacing tax document")
+	shared.RegisterUserSafeMessage(ErrNotRecordedYet, "Dokumen ini dari bulan lain dan pajaknya belum tercatat. Lengkapi yang kurang, seperti nomor pajak kedua pihak (lihat daftar di halaman pajak), tunggu sampai tercatat, lalu batalkan / This document is of another month and its tax is not recorded yet. Complete what is missing, such as the tax numbers of both parties (see the list on the tax page), wait until it is recorded, and void it then")
 	shared.RegisterUserSafeMessage(ErrReconciliation, "The tax ledger does not agree with the general ledger.")
 }
 
@@ -62,6 +70,7 @@ type Document struct {
 	TaxableBase, VATAmount, GrossAmount              Money
 	Sign                                             int
 	Status                                           string
+	Voided                                           bool // the document it is of; only for the list
 }
 
 // OfAdvance says whether it follows an advance, and is changed there.
@@ -135,6 +144,7 @@ type Store interface {
 	CaptureAdvance(ctx context.Context, companyID int64, side string, id, actorID int64) (Document, error)
 	CaptureAdvanceUse(ctx context.Context, companyID int64, side string, id, actorID int64) (Document, error)
 	QueueTickets(ctx context.Context, companyID, periodID, actorID int64) error
+	CorrectVoided(ctx context.Context, companyID int64) error
 	RetailSales(ctx context.Context, companyID, periodID int64) ([]RetailDay, error)
 	CaptureAPPayment(ctx context.Context, companyID, id, actorID int64) ([]Withholding, error)
 	CancelDocument(ctx context.Context, companyID, documentID, actorID int64, reason string) error

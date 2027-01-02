@@ -208,22 +208,29 @@ func (r *Repository) captureOnce(ctx context.Context, companyID, sourceID, actor
 	return result, err
 }
 
-// today returns the tax period in which something is taken back: that of the journal which does
+// voidedOn is the day on which the document of d, a tax document, was voided and its journal taken back; NULL while it stands.
+const voidedOn = `(CASE d.source_type
+	WHEN 'AR_INVOICE' THEN (SELECT COALESCE(i.voided_at,NOW())::date FROM ar_invoices i WHERE i.id=d.source_id AND i.status='VOID')
+	WHEN 'AP_INVOICE' THEN (SELECT COALESCE(i.voided_at,NOW())::date FROM ap_invoices i WHERE i.id=d.source_id AND i.status='VOID')
+	WHEN 'AR_CREDIT_NOTE' THEN (SELECT COALESCE(n.voided_at,NOW())::date FROM ar_credit_notes n WHERE n.id=d.source_id AND n.status='VOID')
+	WHEN 'AP_DEBIT_NOTE' THEN (SELECT COALESCE(n.voided_at,NOW())::date FROM ap_debit_notes n WHERE n.id=d.source_id AND n.status='VOID') END)`
+
+// takenBack returns the tax period in which something is taken back: that of the journal which does
 // so in the ledger. original is the period it was recorded in, and has to be open as well: what
 // was reported is corrected by a document of its own.
-func today(ctx context.Context, tx pgx.Tx, companyID, original int64) (period int64, day time.Time, err error) {
-	day = time.Now()
-	if period, err = ensurePeriod(ctx, tx, companyID, day); err != nil {
-		return 0, day, err
+func takenBack(ctx context.Context, tx pgx.Tx, companyID, original int64, day time.Time) (int64, error) {
+	period, err := ensurePeriod(ctx, tx, companyID, day)
+	if err != nil {
+		return 0, err
 	}
 	var locked bool
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(BOOL_OR(status='LOCKED'),FALSE) FROM (SELECT status FROM tax_periods WHERE id=ANY($1) ORDER BY id FOR SHARE) p`, []int64{original, period}).Scan(&locked); err != nil {
-		return 0, day, err
+		return 0, err
 	}
 	if locked {
-		return 0, day, ErrPeriodLocked
+		return 0, ErrPeriodLocked
 	}
-	return period, day, nil
+	return period, nil
 }
 
 // ensurePeriod returns the tax period of a company for the month of a date. It hangs on the closing
@@ -244,8 +251,8 @@ func ensurePeriod(ctx context.Context, tx pgx.Tx, companyID int64, date time.Tim
 	return id, err
 }
 
-func scanDocument(row pgx.Row, d *Document) error {
-	return row.Scan(&d.ID, &d.CompanyID, &d.PeriodID, &d.SourceID, &d.RuleVersionID, &d.SourceType, &d.SourceNumber, &d.Kind, &d.Direction, &d.TaxNumber, &d.CounterpartyName, &d.CounterpartyTaxID, &d.IssueDate, &d.TaxableBase, &d.VATAmount, &d.GrossAmount, &d.Sign, &d.Status)
+func scanDocument(row pgx.Row, d *Document, more ...any) error {
+	return row.Scan(append([]any{&d.ID, &d.CompanyID, &d.PeriodID, &d.SourceID, &d.RuleVersionID, &d.SourceType, &d.SourceNumber, &d.Kind, &d.Direction, &d.TaxNumber, &d.CounterpartyName, &d.CounterpartyTaxID, &d.IssueDate, &d.TaxableBase, &d.VATAmount, &d.GrossAmount, &d.Sign, &d.Status}, more...)...)
 }
 
 func (r *Repository) CaptureAPPayment(ctx context.Context, companyID, paymentID, actorID int64) ([]Withholding, error) {
@@ -326,6 +333,8 @@ func lockInvoices(ctx context.Context, tx pgx.Tx, companyID int64, documents ...
 	return err
 }
 
+// cancelDocument takes back what was recorded of a document that was voided, on the day of the void. While it stands, its journal
+// does as well, and the tax could never agree with the ledger again.
 func cancelDocument(ctx context.Context, tx pgx.Tx, companyID, documentID, actorID int64, reason string) error {
 	if err := lockInvoices(ctx, tx, companyID, documentID); err != nil {
 		return err
@@ -335,7 +344,8 @@ func cancelDocument(ctx context.Context, tx pgx.Tx, companyID, documentID, actor
 	var category string
 	var base, amount Money
 	var sign int
-	if err := tx.QueryRow(ctx, `SELECT d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1 AND d.company_id=$2 AND d.status='ISSUED'`, documentID, companyID).Scan(&periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign); errors.Is(err, pgx.ErrNoRows) {
+	var voided *time.Time
+	if err := tx.QueryRow(ctx, `SELECT d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign,`+voidedOn+` FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1 AND d.company_id=$2 AND d.status='ISSUED'`, documentID, companyID).Scan(&periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign, &voided); errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotIssued
 	} else if err != nil {
 		return err
@@ -343,7 +353,10 @@ func cancelDocument(ctx context.Context, tx pgx.Tx, companyID, documentID, actor
 	if ofAdvance(sourceType) {
 		return ErrOfAdvance
 	}
-	periodID, day, err := today(ctx, tx, companyID, periodID)
+	if voided == nil {
+		return ErrStands
+	}
+	periodID, err := takenBack(ctx, tx, companyID, periodID, *voided)
 	if err != nil {
 		return err
 	}
@@ -353,7 +366,7 @@ func cancelDocument(ctx context.Context, tx pgx.Tx, companyID, documentID, actor
 	if _, err := tx.Exec(ctx, `INSERT INTO tax_audit_events(company_id,entity_type,entity_id,action,actor_id,details) VALUES($1,'TAX_DOCUMENT',$2,'CANCELLED',$3,jsonb_build_object('reason',$4::text))`, companyID, documentID, actorID, reason); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,tax_document_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign) VALUES($1,$2,$3,$4,$5,$6,$4,$10,$7,$8,$9)`, companyID, periodID, category, documentID, accountID, sourceType+"_CANCEL", base, amount, -sign, day); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,tax_document_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign) VALUES($1,$2,$3,$4,$5,$6,$4,$10,$7,$8,$9)`, companyID, periodID, category, documentID, accountID, sourceType+"_CANCEL", base, amount, -sign, *voided); err != nil {
 		return err
 	}
 	if sourceType == "AR_INVOICE" {
@@ -364,27 +377,95 @@ func cancelDocument(ctx context.Context, tx pgx.Tx, companyID, documentID, actor
 }
 
 // CancelSource implements Store. The caller holds the lock on the document, for
-// which capture waits.
+// which capture waits, and has voided it.
 func (r *Repository) CancelSource(ctx context.Context, tx pgx.Tx, sourceType string, sourceID, actorID int64, reason string) error {
+	// Its VAT stays in the ledger of another month. Without a record nothing in the tax of that month would say so.
+	var unrecorded bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM (SELECT 'AR_INVOICE' AS source_type,id,company_id,tax_amount,COALESCE(posted_at,created_at)::date AS day,voided_at::date AS voided,opening_id FROM ar_invoices
+			UNION ALL SELECT 'AP_INVOICE',i.id,COALESCE(i.company_id,s.company_id),i.tax_amount,COALESCE(i.posted_at,i.created_at)::date,i.voided_at::date,i.opening_id FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id) i
+		JOIN company_tax_identities t ON t.company_id=i.company_id AND t.effective_from<=i.day AND (t.effective_to IS NULL OR t.effective_to>=i.day)
+		WHERE i.source_type=$1 AND i.id=$2 AND i.tax_amount<>0 AND i.opening_id IS NULL AND date_trunc('month',i.day)<>date_trunc('month',i.voided)
+			AND NOT EXISTS (SELECT 1 FROM tax_documents d WHERE d.source_type=$1 AND d.source_id=$2))`, sourceType, sourceID).Scan(&unrecorded); err != nil {
+		return err
+	}
+	if unrecorded {
+		return ErrNotRecordedYet
+	}
 	if _, err := tx.Exec(ctx, `UPDATE tax_capture_outbox SET completed_at=NOW(),updated_at=NOW() WHERE source_type=$1 AND source_id=$2 AND completed_at IS NULL`, sourceType, sourceID); err != nil {
 		return err
 	}
 	var id, companyID int64
-	err := tx.QueryRow(ctx, `SELECT id,company_id FROM v_tax_document_status WHERE source_type=$1 AND source_id=$2 AND status='ISSUED'`, sourceType, sourceID).Scan(&id, &companyID)
+	var issued bool
+	err := tx.QueryRow(ctx, `SELECT id,company_id,status='ISSUED' FROM v_tax_document_status WHERE source_type=$1 AND source_id=$2`, sourceType, sourceID).Scan(&id, &companyID, &issued)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // never recorded, or corrected by hand already
+		return nil // never recorded
 	}
 	if err != nil {
 		return err
 	}
-	if err := cancelDocument(ctx, tx, companyID, id, actorID, reason); err != nil || sourceType != "AP_INVOICE" {
+	if issued {
+		err = cancelDocument(ctx, tx, companyID, id, actorID, reason)
+	} else {
+		err = correctedLater(ctx, tx, companyID, id)
+	}
+	if err != nil || sourceType != "AP_INVOICE" {
 		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,withholding_record_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign)
 		SELECT l.company_id,c.tax_period_id,l.category,l.withholding_record_id,l.account_id,'AP_INVOICE_WITHHOLDING_CANCEL',l.source_id,c.source_date,l.taxable_base,l.tax_amount,-l.sign
-		FROM tax_ledger_entries l JOIN tax_withholding_records w ON w.id=l.withholding_record_id JOIN tax_ledger_entries c ON c.tax_document_id=$2 AND c.source_type='AP_INVOICE_CANCEL'
+		FROM tax_ledger_entries l JOIN tax_withholding_records w ON w.id=l.withholding_record_id JOIN LATERAL (SELECT e.tax_period_id,e.source_date FROM tax_ledger_entries e
+			WHERE e.tax_document_id=$2 AND e.source_type IN ('AP_INVOICE_CANCEL','AP_INVOICE_REPLACE','AP_INVOICE_VOID') ORDER BY e.id DESC LIMIT 1) c ON TRUE
 		WHERE w.ap_invoice_id=$1 AND l.source_type='AP_INVOICE_WITHHOLDING'`, sourceID, id)
 	return err
+}
+
+// correctedLater moves what was taken back of a document by hand, as earlier releases allowed while it stood, to the day on which
+// the document was voided and the ledger followed. Within one month nothing is out of place.
+func correctedLater(ctx context.Context, tx pgx.Tx, companyID, documentID int64) error {
+	var entry, period int64
+	var voided time.Time
+	err := tx.QueryRow(ctx, `SELECT l.id,l.tax_period_id,`+voidedOn+` FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type IN (d.source_type||'_CANCEL',d.source_type||'_REPLACE')
+		WHERE d.id=$1 AND d.company_id=$2 AND `+voidedOn+` IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tax_ledger_entries v WHERE v.tax_document_id=d.id AND v.source_type=d.source_type||'_VOID')`, documentID, companyID).Scan(&entry, &period, &voided)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	later, err := takenBack(ctx, tx, companyID, period, voided)
+	if err != nil || later == period {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,tax_document_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign)
+		SELECT l.company_id,x.period,l.category,l.tax_document_id,l.account_id,d.source_type||x.kind,l.source_id,x.day,l.taxable_base,l.tax_amount,l.sign*x.sign
+		FROM tax_ledger_entries l JOIN tax_documents d ON d.id=l.tax_document_id CROSS JOIN LATERAL (VALUES ('_BACK',l.tax_period_id,l.source_date,-1),('_VOID',$2::bigint,$3::date,1)) AS x(kind,period,day,sign)
+		WHERE l.id=$1`, entry, later, voided)
+	return err
+}
+
+// CorrectVoided does for invoices that an earlier release has voided what CancelSource does now.
+func (r *Repository) CorrectVoided(ctx context.Context, companyID int64) error {
+	rows, err := r.pool.Query(ctx, `SELECT d.id FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type IN (d.source_type||'_CANCEL',d.source_type||'_REPLACE') JOIN tax_periods p ON p.id=l.tax_period_id AND p.status='OPEN'
+		WHERE d.company_id=$1 AND d.status<>'ISSUED' AND date_trunc('month',l.source_date)<>date_trunc('month',`+voidedOn+`)
+			AND NOT EXISTS (SELECT 1 FROM tax_ledger_entries v WHERE v.tax_document_id=d.id AND v.source_type=d.source_type||'_VOID') ORDER BY d.id`, companyID)
+	if err != nil {
+		return err
+	}
+	documents, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	for _, id := range documents {
+		if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+			if err := lockInvoices(ctx, tx, companyID, id); err != nil {
+				return err
+			}
+			return correctedLater(ctx, tx, companyID, id)
+		}); err != nil && !errors.Is(err, ErrPeriodLocked) {
+			return err
+		}
+	}
+	return nil
 }
 
 // CancelPayment implements Store. The caller holds the lock on the payment.
@@ -472,7 +553,8 @@ func (r *Repository) ReplaceDocument(ctx context.Context, companyID, originalID,
 		var category, sourceType string
 		var base, amount Money
 		var sign int
-		err := tx.QueryRow(ctx, `SELECT d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1 AND d.company_id=$2 AND d.status='ISSUED'`, originalID, companyID).Scan(&periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign)
+		var voided *time.Time
+		err := tx.QueryRow(ctx, `SELECT d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign,`+voidedOn+` FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1 AND d.company_id=$2 AND d.status='ISSUED'`, originalID, companyID).Scan(&periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign, &voided)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotIssued
 		}
@@ -486,10 +568,13 @@ func (r *Repository) ReplaceDocument(ctx context.Context, companyID, originalID,
 		if ofAdvance(sourceType) || ofAdvance(replacement) {
 			return ErrOfAdvance
 		}
-		if replacement == "" {
-			return ErrInvalidInput
+		if voided == nil {
+			return ErrStands
 		}
-		periodID, day, err := today(ctx, tx, companyID, periodID)
+		if replacement == "" {
+			return ErrNoReplacement
+		}
+		periodID, err = takenBack(ctx, tx, companyID, periodID, *voided)
 		if err != nil {
 			return err
 		}
@@ -498,7 +583,7 @@ func (r *Repository) ReplaceDocument(ctx context.Context, companyID, originalID,
 		if _, err = tx.Exec(ctx, `INSERT INTO tax_document_events(tax_document_id,event_type,reason,replacement_document_id,actor_id) VALUES($1,'REPLACED',$2,$3,$4)`, originalID, reason, replacementID, actorID); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,tax_document_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign) VALUES($1,$2,$3,$4,$5,$6,$4,$10,$7,$8,$9)`, companyID, periodID, category, originalID, accountID, sourceType+"_REPLACE", base, amount, -sign, day); err != nil {
+		if _, err = tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,tax_document_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign) VALUES($1,$2,$3,$4,$5,$6,$4,$10,$7,$8,$9)`, companyID, periodID, category, originalID, accountID, sourceType+"_REPLACE", base, amount, -sign, *voided); err != nil {
 			return err
 		}
 		if _, err = tx.Exec(ctx, `INSERT INTO tax_audit_events(company_id,entity_type,entity_id,action,actor_id,details) VALUES($1,'TAX_DOCUMENT',$2,'REPLACED',$3,jsonb_build_object('replacement_document_id',$4::bigint,'reason',$5::text))`, companyID, originalID, actorID, replacementID, reason); err != nil {
@@ -515,7 +600,7 @@ func (r *Repository) ReplaceDocument(ctx context.Context, companyID, originalID,
 }
 
 func (r *Repository) ListDocuments(ctx context.Context, companyID, periodID int64) ([]Document, error) {
-	rows, err := r.pool.Query(ctx, `SELECT `+documentColumns+` FROM v_tax_document_status WHERE company_id=$1 AND ($2=0 OR tax_period_id=$2) AND source_type NOT IN ('POS_TICKET','POS_REFUND') ORDER BY issue_date,id`, companyID, periodID)
+	rows, err := r.pool.Query(ctx, `SELECT `+documentColumns+`,`+voidedOn+` IS NOT NULL FROM v_tax_document_status d WHERE company_id=$1 AND ($2=0 OR tax_period_id=$2) AND source_type NOT IN ('POS_TICKET','POS_REFUND') ORDER BY issue_date,id`, companyID, periodID)
 	if err != nil {
 		return nil, err
 	}
@@ -523,7 +608,7 @@ func (r *Repository) ListDocuments(ctx context.Context, companyID, periodID int6
 	var out []Document
 	for rows.Next() {
 		var d Document
-		if err = scanDocument(rows, &d); err != nil {
+		if err = scanDocument(rows, &d, &d.Voided); err != nil {
 			return nil, err
 		}
 		out = append(out, d)

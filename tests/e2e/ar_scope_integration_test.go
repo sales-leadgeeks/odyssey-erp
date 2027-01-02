@@ -141,7 +141,7 @@ func TestARScopeInvoiceInvisibleToOtherCompany(t *testing.T) {
 	require.Equal(t, "DRAFT", status(draftID), "B must not void A's invoice")
 
 	rec = doB(http.MethodPost, "/finance/ar/payments", url.Values{
-		"ar_invoice_id": {strconv.FormatInt(postedID, 10)}, "amount": {"100"}, "paid_at": {"2026-10-01"}, "method": {"transfer"},
+		"ar_invoice_id": {strconv.FormatInt(postedID, 10)}, "amount": {"100"}, "paid_at": {time.Now().Format(time.DateOnly)}, "method": {"transfer"},
 	})
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Zero(t, allocations(postedID), "B must not pay A's invoice")
@@ -160,7 +160,7 @@ func TestARScopeInvoiceInvisibleToOtherCompany(t *testing.T) {
 	require.Equal(t, "POSTED", status(draftID))
 
 	rec = doA(http.MethodPost, "/finance/ar/payments", url.Values{
-		"ar_invoice_id": {strconv.FormatInt(postedID, 10)}, "amount": {"100"}, "paid_at": {"2026-10-01"}, "method": {"transfer"},
+		"ar_invoice_id": {strconv.FormatInt(postedID, 10)}, "amount": {"100"}, "paid_at": {time.Now().Format(time.DateOnly)}, "method": {"transfer"},
 	})
 	require.Equal(t, http.StatusSeeOther, rec.Code, rec.Body.String())
 	require.Equal(t, 1, allocations(postedID))
