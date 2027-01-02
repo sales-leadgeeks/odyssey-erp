@@ -72,7 +72,7 @@ var Templates = []Template{
 	{"technician", "Teknisi / Technician", "Menutup perintah kerja dan menyetujui biaya / Closing work orders and approving their cost",
 		rights("inventory.view cmms.asset.view cmms.plan.view cmms.request.create cmms.work_order.view cmms.work_order.execute")},
 	{"project-manager", "Manajer proyek / Project manager", "Buku besar dan pembelian / Ledger and purchasing",
-		rights("projects.view projects.manage projects.time sales.customer.view approvals.inbox")},
+		rights("projects.view projects.manage projects.schedule.view projects.schedule.manage projects.time sales.customer.view approvals.inbox")},
 	{"project-member", "Anggota proyek / Project member", "Anggaran dan anggota / Budgets and members",
 		rights("projects.time")},
 	{"store-manager", "Manajer toko / Store manager", "Mengubah stok dan buku besar / Changing stock and the ledger",

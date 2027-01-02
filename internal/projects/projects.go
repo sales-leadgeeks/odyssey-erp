@@ -3,10 +3,13 @@ package projects
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 const pageSize = 50
@@ -152,9 +155,9 @@ func (s *Service) SetStatus(ctx context.Context, actor Actor, id int64, to, reas
 
 // TaskEntry is what a form says about a task.
 type TaskEntry struct {
-	Code, Name, Status     string
-	Assignee               *int64
-	Starts, Ends, Estimate string
+	Code, Name, Status               string
+	Assignee                         *int64
+	Starts, Ends, Duration, Estimate string
 }
 
 // SaveTask adds a task to a project, or changes one when task is not zero.
@@ -166,15 +169,8 @@ func (s *Service) SaveTask(ctx context.Context, actor Actor, project, task int64
 	if saved.Code == "" || saved.Name == "" || len(saved.Code) > 50 || len(saved.Name) > 300 || !slices.Contains(TaskStatuses, saved.Status) {
 		return Task{}, ErrInvalid
 	}
-	var err error
-	if saved.Starts, err = day(in.Starts); err != nil {
+	if err := saved.takeDates(in.Starts, in.Ends, in.Duration); err != nil {
 		return Task{}, err
-	}
-	if saved.Ends, err = day(in.Ends); err != nil {
-		return Task{}, err
-	}
-	if saved.Starts != nil && saved.Ends != nil && saved.Ends.Before(*saved.Starts) {
-		return Task{}, ErrDates
 	}
 	estimate, err := amount(in.Estimate, 2)
 	if err != nil {
@@ -194,24 +190,63 @@ func (s *Service) SaveTask(ctx context.Context, actor Actor, project, task int64
 		var row pgx.Row
 		if task == 0 {
 			action = "project.task_added"
-			row = tx.QueryRow(ctx, `INSERT INTO project_tasks(project_id,code,name,status,assignee_id,starts_on,ends_on,estimated_hours) VALUES($1,$2,$3,$4,$5,$6,$7,$8::numeric) RETURNING id`,
-				project, saved.Code, saved.Name, saved.Status, saved.AssigneeID, saved.Starts, saved.Ends, estimate)
+			row = tx.QueryRow(ctx, `INSERT INTO project_tasks(project_id,code,name,assignee_id,starts_on,ends_on,duration_days,estimated_hours) VALUES($1,$2,$3,$4,$5,$6,$7,$8::numeric) RETURNING id`,
+				project, saved.Code, saved.Name, saved.AssigneeID, saved.Starts, saved.Ends, saved.Duration, estimate)
 		} else {
-			row = tx.QueryRow(ctx, `UPDATE project_tasks SET code=$3,name=$4,status=$5,assignee_id=$6,starts_on=$7,ends_on=$8,estimated_hours=$9::numeric WHERE project_id=$1 AND id=$2 RETURNING id`,
-				project, task, saved.Code, saved.Name, saved.Status, saved.AssigneeID, saved.Starts, saved.Ends, estimate)
+			row = tx.QueryRow(ctx, `UPDATE project_tasks SET code=$3,name=$4,assignee_id=$5,starts_on=$6,ends_on=$7,duration_days=$8,estimated_hours=$9::numeric WHERE project_id=$1 AND id=$2 RETURNING id`,
+				project, task, saved.Code, saved.Name, saved.AssigneeID, saved.Starts, saved.Ends, saved.Duration, estimate)
 		}
 		if err := row.Scan(&saved.ID); err != nil {
 			return err
 		}
-		return s.record(ctx, tx, actor, action, "project", project, map[string]any{"task_id": saved.ID, "code": saved.Code, "status": saved.Status, "assignee_id": saved.AssigneeID, "starts": in.Starts, "ends": in.Ends})
+		if err := moveTask(ctx, tx, saved.ID, saved.Status); err != nil {
+			return err
+		}
+		return s.record(ctx, tx, actor, action, "project", project, map[string]any{"task_id": saved.ID, "code": saved.Code, "status": saved.Status, "assignee_id": saved.AssigneeID, "starts": in.Starts, "ends": in.Ends, "duration": in.Duration})
 	})
 	return saved, err
 }
 
+// takeDates reads when a task is planned, of which the timetable calculates what is blank.
+func (t *Task) takeDates(starts, ends, duration string) (err error) {
+	if t.Starts, err = day(starts); err != nil {
+		return err
+	}
+	if t.Ends, err = day(ends); err != nil {
+		return err
+	}
+	if duration = strings.TrimSpace(duration); duration != "" {
+		days, err := strconv.Atoi(duration)
+		if err != nil || days < 1 || days > 2000 {
+			return ErrInvalid
+		}
+		t.Duration = &days
+	}
+	switch {
+	case t.Starts != nil && t.Ends != nil && t.Duration != nil:
+		return ErrThree
+	case t.Starts != nil && t.Ends != nil && t.Ends.Before(*t.Starts):
+		return ErrDates
+	}
+	return nil
+}
+
+// moveTask gives a task another status, and keeps the days on which the work began and ended. One that is opened again
+// has not ended, but has begun; a cancelled one keeps both. The caller holds the project.
+func moveTask(ctx context.Context, tx pgx.Tx, task int64, status string) error {
+	_, err := tx.Exec(ctx, `UPDATE project_tasks SET status=$2,started_on=CASE $2 WHEN 'IN_PROGRESS' THEN COALESCE(started_on,$3) ELSE started_on END,
+		finished_on=CASE $2 WHEN 'DONE' THEN COALESCE(finished_on,GREATEST($3,started_on)) WHEN 'CANCELLED' THEN finished_on END WHERE id=$1 AND status<>$2`, task, status, shared.BusinessToday())
+	return err
+}
+
 // Tasks lists the tasks of a project, by date.
 func (s *Service) Tasks(ctx context.Context, company, project int64) ([]Task, error) {
-	rows, err := s.pool.Query(ctx, `SELECT t.id,t.project_id,t.code,t.name,t.status,t.assignee_id,COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=t.assignee_id),''),t.starts_on,t.ends_on,COALESCE(TRIM_SCALE(t.estimated_hours)::text,''),
-			(SELECT TRIM_SCALE(COALESCE(SUM(h.hours),0))::text FROM timesheets h WHERE h.task_id=t.id AND h.status IN ('APPROVED','LOCKED'))
+	return tasksOf(ctx, s.pool, company, project)
+}
+
+func tasksOf(ctx context.Context, db querier, company, project int64) ([]Task, error) {
+	rows, err := db.Query(ctx, `SELECT t.id,t.project_id,t.code,t.name,t.status,t.assignee_id,COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=t.assignee_id),''),t.starts_on,t.ends_on,COALESCE(TRIM_SCALE(t.estimated_hours)::text,''),
+			(SELECT TRIM_SCALE(COALESCE(SUM(h.hours),0))::text FROM timesheets h WHERE h.task_id=t.id AND h.status IN ('APPROVED','LOCKED')),t.duration_days,t.milestone_id,t.started_on,t.finished_on
 		FROM project_tasks t JOIN projects p ON p.id=t.project_id WHERE p.company_id=$1 AND p.id=$2 ORDER BY t.starts_on NULLS LAST,t.code,t.id`, company, project)
 	if err != nil {
 		return nil, err
@@ -277,7 +312,11 @@ func (s *Service) RemoveMember(ctx context.Context, actor Actor, project, user i
 
 // Milestones lists the milestones of a project.
 func (s *Service) Milestones(ctx context.Context, company, project int64) ([]Milestone, error) {
-	rows, err := s.pool.Query(ctx, `SELECT m.id,m.project_id,m.name,COALESCE(m.description,''),COALESCE(m.due_date::text,''),m.status FROM project_milestones m JOIN projects p ON p.id=m.project_id
+	return milestonesOf(ctx, s.pool, company, project)
+}
+
+func milestonesOf(ctx context.Context, db querier, company, project int64) ([]Milestone, error) {
+	rows, err := db.Query(ctx, `SELECT m.id,m.project_id,m.name,COALESCE(m.description,''),COALESCE(m.due_date::text,''),m.status FROM project_milestones m JOIN projects p ON p.id=m.project_id
 		WHERE p.company_id=$1 AND p.id=$2 ORDER BY m.due_date NULLS LAST,m.id`, company, project)
 	if err != nil {
 		return nil, err
@@ -413,8 +452,7 @@ func Plan(tasks []Task, milestones []Milestone, today time.Time) Schedule {
 	if plan.From.IsZero() {
 		return plan
 	}
-	days := int(plan.Until.Sub(plan.From)/day24) + 1
-	place := func(date time.Time) int { return int(date.Sub(plan.From)/day24) * 1000 / days }
+	place := plan.frame(today)
 	for i := range plan.Bars {
 		bar := &plan.Bars[i]
 		bar.Place = place(*bar.Starts)
@@ -425,6 +463,14 @@ func Plan(tasks []Task, milestones []Milestone, today time.Time) Schedule {
 			plan.Days = append(plan.Days, Mark{Date: due.Format(time.DateOnly), Name: milestone.Name, Place: place(due)})
 		}
 	}
+	return plan
+}
+
+// frame puts the months and today between the first and the last day of a schedule, and returns what places other days.
+func (plan *Schedule) frame(today time.Time) func(time.Time) int {
+	days := int(plan.Until.Sub(plan.From)/day24) + 1
+	place := func(date time.Time) int { return int(date.Sub(plan.From)/day24) * 1000 / days }
+	plan.Today = -1
 	if !today.Before(plan.From) && !today.After(plan.Until) {
 		plan.Today = place(today)
 	}
@@ -441,5 +487,5 @@ func Plan(tasks []Task, milestones []Milestone, today time.Time) Schedule {
 	for mark := first; !mark.After(plan.Until); mark = mark.AddDate(0, step, 0) {
 		plan.Months = append(plan.Months, Mark{Date: mark.Format(time.DateOnly), Place: place(mark)})
 	}
-	return plan
+	return place
 }

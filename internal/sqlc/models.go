@@ -5910,15 +5910,17 @@ type ProductUnit struct {
 }
 
 type Project struct {
-	ID        int64              `json:"id"`
-	CompanyID int64              `json:"company_id"`
-	Code      string             `json:"code"`
-	Name      string             `json:"name"`
-	Currency  string             `json:"currency"`
-	Status    string             `json:"status"`
-	ManagerID pgtype.Int8        `json:"manager_id"`
-	CreatedBy int64              `json:"created_by"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
+	Code         string             `json:"code"`
+	Name         string             `json:"name"`
+	Currency     string             `json:"currency"`
+	Status       string             `json:"status"`
+	ManagerID    pgtype.Int8        `json:"manager_id"`
+	CreatedBy    int64              `json:"created_by"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	WorkDays     []int16            `json:"work_days"`
+	PlanStartsOn pgtype.Date        `json:"plan_starts_on"`
 }
 
 type ProjectExpense struct {
@@ -5969,6 +5971,22 @@ type ProjectTask struct {
 	StartsOn       pgtype.Date    `json:"starts_on"`
 	EndsOn         pgtype.Date    `json:"ends_on"`
 	EstimatedHours pgtype.Numeric `json:"estimated_hours"`
+	DurationDays   pgtype.Int4    `json:"duration_days"`
+	MilestoneID    pgtype.Int8    `json:"milestone_id"`
+	StartedOn      pgtype.Date    `json:"started_on"`
+	FinishedOn     pgtype.Date    `json:"finished_on"`
+}
+
+type ProjectTaskDependency struct {
+	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
+	ProjectID int64              `json:"project_id"`
+	BeforeID  int64              `json:"before_id"`
+	AfterID   int64              `json:"after_id"`
+	Kind      string             `json:"kind"`
+	LagDays   int32              `json:"lag_days"`
+	CreatedBy int64              `json:"created_by"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type QmsAteIntegration struct {
