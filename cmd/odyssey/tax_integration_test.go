@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -498,7 +499,16 @@ func TestPaymentsAndReversalsAtOnce(t *testing.T) {
 // TestTaxIsSetUpOnAPage: from nothing to an invoice with its tax record, without SQL. Rules are
 // made by one person and hold once another has reviewed them.
 func TestTaxIsSetUpOnAPage(t *testing.T) {
+	// Written in 2026. The next rule has not begun yet.
+	year := func(from int) string { return fmt.Sprintf("%d-", time.Now().Year()+from) }
+	at := strings.NewReplacer("2026-12-31", year(0)+"12-31", "2025-", year(-2), "2026-", year(-1), "2027-", year(1), "2028-", year(2)).Replace
 	f := newHTTPSuiteFor(t, "v0.11-finance")
+	// Rules are the installation's. Other suites need those that were there, for days of last year, too.
+	before := f.text(`SELECT COALESCE(JSONB_AGG(JSONB_BUILD_OBJECT('id',id,'until',effective_to)),'[]')::text FROM tax_rule_versions WHERE reviewed_at IS NOT NULL`)
+	t.Cleanup(func() {
+		f.exec(`UPDATE tax_rule_versions SET reviewed_at=NULL,reviewed_by=NULL WHERE reviewed_at IS NOT NULL AND id NOT IN (SELECT (b->>'id')::bigint FROM JSONB_ARRAY_ELEMENTS($1::jsonb) b)`, before)
+		f.exec(`UPDATE tax_rule_versions r SET effective_to=(b->>'until')::date FROM JSONB_ARRAY_ELEMENTS($1::jsonb) b WHERE r.id=(b->>'id')::bigint AND r.effective_to IS DISTINCT FROM (b->>'until')::date`, before)
+	})
 	f.exec(`UPDATE tax_rule_versions SET effective_to=effective_from WHERE reviewed_at IS NOT NULL`) // of other tests
 	company, customer, _ := f.company("A")
 	other, _, _ := f.company("B")
@@ -528,7 +538,7 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 		w := c.do(http.MethodPost, page+path, form, nil)
 		require.Equal(t, http.StatusSeeOther, w.Code, w.Body.String())
 	}
-	identity := url.Values{"legal_name": {"PT Satu"}, "npwp": {"01.234.567.8-901.234"}, "nitku": {"0123456789012345000000"}, "address": {"Jakarta"}, "identity_from": {"2026-01-01"}}
+	identity := url.Values{"legal_name": {"PT Satu"}, "npwp": {"01.234.567.8-901.234"}, "nitku": {"0123456789012345000000"}, "address": {"Jakarta"}, "identity_from": {at("2026-01-01")}}
 	with := func(form url.Values, name, value string) url.Values {
 		changed := url.Values{}
 		for key, values := range form {
@@ -541,10 +551,10 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 	refused("/identity", "The NITKU has 22 digits", with(identity, "nitku", "PT"))
 	refused("/identity", "cannot be right", with(identity, "identity_from", "0026-01-01"))
 	saved("/identity", identity)
-	saved("/identity", with(with(identity, "legal_name", "PT Dua"), "identity_from", "2026-07-01"))
+	saved("/identity", with(with(identity, "legal_name", "PT Dua"), "identity_from", at("2026-07-01")))
 	refused("/identity", "from that day on or later", identity)
-	saved("/identity", with(with(identity, "legal_name", "PT Tiga"), "identity_from", "2026-07-01"))
-	require.Equal(t, "PT Satu 012345678901234 2026-01-01 2026-06-30,PT Tiga 012345678901234 2026-07-01 -", f.text(`SELECT STRING_AGG(CONCAT_WS(' ',legal_name,npwp,effective_from,COALESCE(effective_to::text,'-')),',' ORDER BY effective_from) FROM company_tax_identities WHERE company_id=$1`, company))
+	saved("/identity", with(with(identity, "legal_name", "PT Tiga"), "identity_from", at("2026-07-01")))
+	require.Equal(t, at("PT Satu 012345678901234 2026-01-01 2026-06-30,PT Tiga 012345678901234 2026-07-01 -"), f.text(`SELECT STRING_AGG(CONCAT_WS(' ',legal_name,npwp,effective_from,COALESCE(effective_to::text,'-')),',' ORDER BY effective_from) FROM company_tax_identities WHERE company_id=$1`, company))
 
 	// A year too far ahead is taken back, and the one before goes on.
 	saved("/identity", with(identity, "identity_from", "2062-01-01"))
@@ -555,7 +565,7 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 	refused(fmt.Sprintf("/identity/%d/remove", f.id(`SELECT MAX(id) FROM company_tax_identities WHERE company_id=$1`, company)), "holds already", nil)
 
 	account := func(category string, id int64) url.Values {
-		return url.Values{"category": {category}, "account_id": {fmt.Sprint(id)}, "account_from": {"2026-01-01"}}
+		return url.Values{"category": {category}, "account_id": {fmt.Sprint(id)}, "account_from": {at("2026-01-01")}}
 	}
 	revenue := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'x','REVENUE') RETURNING id`, "REV"+f.suffix[8:])
 	refused("/accounts", "Choose an active account", account("VAT_OUTPUT", revenue))
@@ -570,7 +580,7 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 	require.Contains(t, show(c), "The account for VAT_OUTPUT is not that of the account mapping, GRIR")
 	f.exec(`UPDATE account_mappings SET account_id=$1 WHERE key='ar.invoice.tax'`, ledger["TAX"])
 
-	numbers := url.Values{"prefix": {"010." + f.suffix + "."}, "range_start": {"1"}, "range_end": {"99"}, "range_from": {"2026-01-01"}}
+	numbers := url.Values{"prefix": {"010." + f.suffix + "."}, "range_start": {"1"}, "range_end": {"99"}, "range_from": {at("2026-01-01")}}
 	refused("/ranges", "at least the first one", with(numbers, "range_end", "0"))
 	refused("/ranges", "digits only", with(numbers, "range_end", "1.000"))
 	saved("/ranges", numbers)
@@ -610,12 +620,12 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 		w := c.sendAs(parts.FormDataContentType(), http.MethodPost, page+"/rules", sent.String())
 		return w.Code, w.Body.String()
 	}
-	vat := url.Values{"kind": {"VAT"}, "version": {"PPN-" + f.suffix}, "rule_from": {"2026-01-01"}, "source_url": {"https://jdih.example.test/ppn"}, "line_code": {"PPN"}, "line_name": {"PPN"}, "line_percent": {"11"}, "line_article": {""}, "line_object": {""}}
+	vat := url.Values{"kind": {"VAT"}, "version": {"PPN-" + f.suffix}, "rule_from": {at("2026-01-01")}, "source_url": {"https://jdih.example.test/ppn"}, "line_code": {"PPN"}, "line_name": {"PPN"}, "line_percent": {"11"}, "line_article": {""}, "line_object": {""}}
 	for says, wrong := range map[string]url.Values{
 		"at least one rate":     with(vat, "line_name", ""),
 		"between 0 and 100":     with(vat, "line_percent", "11.005"),
 		"https:// address":      with(vat, "source_url", "javascript:alert(1)"),
-		"Check the days":        with(vat, "rule_until", "2025-01-01"),
+		"Check the days":        with(vat, "rule_until", at("2025-01-01")),
 		"code for the version":  with(vat, "version", " "),
 		"Line 1: choose the ar": with(vat, "kind", "WITHHOLDING"),
 	} {
@@ -649,41 +659,41 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 	require.Contains(t, show(c), "Everything that VAT needs is there")
 
 	// The next one ends it, and one in between is refused.
-	next := with(with(vat, "version", "PPN2-"+f.suffix), "rule_from", "2027-01-01")
+	next := with(with(vat, "version", "PPN2-"+f.suffix), "rule_from", at("2027-01-01"))
 	rule(c, with(next, "line_percent", "12"), "text")
-	between := with(with(vat, "version", "PPN3-"+f.suffix), "rule_from", "2026-06-01")
+	between := with(with(vat, "version", "PPN3-"+f.suffix), "rule_from", at("2026-06-01"))
 	rule(c, between, "text")
 	id = f.id(`SELECT id FROM tax_rule_versions WHERE version_code=$1`, "PPN2-"+f.suffix)
 	reviews := f.signIn("reviewer")
 	require.Equal(t, http.StatusSeeOther, reviews.do(http.MethodPost, fmt.Sprintf("%s/rules/%d/review", page, id), nil, nil).Code)
-	require.Equal(t, "2026-12-31", f.text(`SELECT effective_to::text FROM tax_rule_versions WHERE version_code=$1`, "PPN-"+f.suffix))
+	require.Equal(t, at("2026-12-31"), f.text(`SELECT effective_to::text FROM tax_rule_versions WHERE version_code=$1`, "PPN-"+f.suffix))
 	saved(fmt.Sprintf("/rules/%d/delete", id), nil)
 	require.Equal(t, "-", f.text(`SELECT COALESCE(effective_to::text,'-') FROM tax_rule_versions WHERE version_code=$1`, "PPN-"+f.suffix), "the next one had not begun, and is gone")
-	f.exec(`UPDATE tax_rule_versions SET effective_to='2027-06-30' WHERE version_code=$1`, "PPN-"+f.suffix)
+	f.exec(at(`UPDATE tax_rule_versions SET effective_to='2027-06-30' WHERE version_code=$1`), "PPN-"+f.suffix)
 	rule(c, next, "text")
 	id = f.id(`SELECT id FROM tax_rule_versions WHERE version_code=$1`, "PPN2-"+f.suffix)
 	reviews.do(http.MethodPost, fmt.Sprintf("%s/rules/%d/review", page, id), nil, nil)
 	saved(fmt.Sprintf("/rules/%d/delete", id), nil)
-	require.Equal(t, "2027-06-30", f.text(`SELECT effective_to::text FROM tax_rule_versions WHERE version_code=$1`, "PPN-"+f.suffix), "the end that somebody had entered for it")
+	require.Equal(t, at("2027-06-30"), f.text(`SELECT effective_to::text FROM tax_rule_versions WHERE version_code=$1`, "PPN-"+f.suffix), "the end that somebody had entered for it")
 	// Two of the next, taken back in both orders: the first goes on until what is still there, and in the end as
 	// long as it was meant to.
 	endOfFirst := func() string {
 		return f.text(`SELECT COALESCE(effective_to::text,'-') FROM tax_rule_versions WHERE version_code=$1`, "PPN-"+f.suffix)
 	}
-	for _, end := range []string{"-", "2028-12-31"} {
+	for _, end := range []string{"-", at("2028-12-31")} {
 		for _, order := range [][]string{{"LATE", "EARLY"}, {"EARLY", "LATE"}} {
 			f.exec(`UPDATE tax_rule_versions SET effective_to=NULLIF($2,'-')::date WHERE version_code=$1`, "PPN-"+f.suffix, end)
 			ids := map[string]int64{}
-			for name, days := range map[string][2]string{"LATE": {"2027-07-01", ""}, "EARLY": {"2027-04-01", "2027-06-30"}} {
+			for name, days := range map[string][2]string{"LATE": {at("2027-07-01"), ""}, "EARLY": {at("2027-04-01"), at("2027-06-30")}} {
 				rule(c, with(with(with(next, "version", name+"-"+f.suffix), "rule_from", days[0]), "rule_until", days[1]), "text")
 				ids[name] = f.id(`SELECT id FROM tax_rule_versions WHERE version_code=$1`, name+"-"+f.suffix)
 			}
 			for _, name := range []string{"LATE", "EARLY"} {
 				require.Equal(t, http.StatusSeeOther, reviews.do(http.MethodPost, fmt.Sprintf("%s/rules/%d/review", page, ids[name]), nil, nil).Code)
 			}
-			require.Equal(t, "2027-03-31", endOfFirst())
+			require.Equal(t, at("2027-03-31"), endOfFirst())
 			saved(fmt.Sprintf("/rules/%d/delete", ids[order[0]]), nil)
-			require.Equal(t, map[string]string{"LATE": "2027-03-31", "EARLY": "2027-06-30"}[order[0]], endOfFirst())
+			require.Equal(t, map[string]string{"LATE": at("2027-03-31"), "EARLY": at("2027-06-30")}[order[0]], endOfFirst())
 			saved(fmt.Sprintf("/rules/%d/delete", ids[order[1]]), nil)
 			require.Equal(t, end, endOfFirst(), "%v", order)
 		}
@@ -702,7 +712,7 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 	invoice := f.id(`SELECT id FROM ar_invoices WHERE number=$1`, "S"+f.suffix)
 	c.do(http.MethodPost, fmt.Sprintf("/finance/ar/invoices/%d/post", invoice), nil, nil)
 	require.Equal(t, "010."+f.suffix+".01", f.text(`SELECT faktur_number FROM ar_invoices WHERE id=$1`, invoice))
-	withhold := url.Values{"kind": {"WITHHOLDING"}, "version": {"PPH-" + f.suffix}, "rule_from": {"2026-01-01"}, "source_url": {"https://jdih.example.test/pph"}, "line_code": {"JASA", "SEWA"}, "line_name": {"Jasa " + f.suffix, "Sewa " + f.suffix}, "line_percent": {"2", "10"}, "line_article": {"PPh23", "PPh4(2)"}, "line_object": {"24-104-01", ""},
+	withhold := url.Values{"kind": {"WITHHOLDING"}, "version": {"PPH-" + f.suffix}, "rule_from": {at("2026-01-01")}, "source_url": {"https://jdih.example.test/pph"}, "line_code": {"JASA", "SEWA"}, "line_name": {"Jasa " + f.suffix, "Sewa " + f.suffix}, "line_percent": {"2", "10"}, "line_article": {"PPh23", "PPh4(2)"}, "line_object": {"24-104-01", ""},
 		"line_percent_without": {"4", ""}, "line_event": {"INVOICE", "PAYMENT"}}
 	code, body = rule(c, with(withhold, "line_percent_without", "1.5"), "text")
 	require.Equal(t, http.StatusBadRequest, code)
@@ -719,7 +729,7 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 	require.Equal(t, []string{"JASA 200 400 INVOICE PPh23", "SEWA 1000 PAYMENT PPh4(2)"}, lines)
 	require.Contains(t, show(c), "Without a tax number <span>4%</span>")
 	require.Contains(t, show(c), "Withheld with the invoice</div>")
-	withhold = url.Values{"kind": {"WITHHOLDING"}, "version": {"PPH2-" + f.suffix}, "rule_from": {"2027-01-01"}, "source_url": {"https://jdih.example.test/pph"}, "line_code": {"SEWA"}, "line_name": {"Sewa"}, "line_percent": {"10"}, "line_article": {"PPh4(2)"}, "line_object": {""}}
+	withhold = url.Values{"kind": {"WITHHOLDING"}, "version": {"PPH2-" + f.suffix}, "rule_from": {at("2027-01-01")}, "source_url": {"https://jdih.example.test/pph"}, "line_code": {"SEWA"}, "line_name": {"Sewa"}, "line_percent": {"10"}, "line_article": {"PPh4(2)"}, "line_object": {""}}
 	code, body = rule(c, withhold, "text")
 	require.Equal(t, http.StatusSeeOther, code, body)
 	require.Contains(t, show(reviews), "<strong>Mengakhiri / Ends</strong> <span>JASA</span>")

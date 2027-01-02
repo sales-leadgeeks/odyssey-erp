@@ -898,12 +898,12 @@ func seedAccounting(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 	}
 
-	// Periods for current year
-	year := time.Now().Year()
-	for month := 1; month <= 12; month++ {
-		startDate := time.Date(year, time.Month(month), 1, 0, 0, 0, 0, time.UTC)
+	// The months of this year and of the last one: in January there is still a December to work on.
+	first := time.Date(time.Now().Year()-1, time.January, 1, 0, 0, 0, 0, time.UTC)
+	for month := range 24 {
+		startDate := first.AddDate(0, month, 0)
 		endDate := startDate.AddDate(0, 1, -1)
-		code := fmt.Sprintf("%d-%02d", year, month)
+		code := startDate.Format("2006-01")
 
 		_, err := tx.Exec(ctx, `
 			INSERT INTO periods (code, start_date, end_date, status)

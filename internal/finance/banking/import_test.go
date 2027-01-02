@@ -134,6 +134,9 @@ func TestTheYearMayStandInFront(t *testing.T) {
 			t.Errorf("%s is taken for another day", text)
 		}
 		other := day.AddDate(0, 0, 10-day.Day()) // no year begins with 10
+		if other.After(time.Now()) {
+			other = other.AddDate(0, -1, 0)
+		}
 		require.Equal(t, other.Format(time.DateOnly)+" 1 Imported bank statement ", read(t, "s.csv", "date,amount\n"+other.Format("02/01/06")+",1\n"))
 	}
 }

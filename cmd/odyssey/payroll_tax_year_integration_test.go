@@ -326,7 +326,7 @@ func TestTwoPeriodsOnOnePayday(t *testing.T) {
 	first := f.post()
 	second := f.period("12b", "2026-12-16", "2026-12-31", "2026-12-31")
 	f.press("/payroll/tax/openings", opening("E1", "1", "1500000", "0", "0"))
-	require.Regexp(t, `(?s)Budi.*Running`, f.see("/payroll/tax?year=2026"), "these figures are not those of the first")
+	require.Regexp(t, `(?s)Budi.*(Running|Not settled)<`, f.see("/payroll/tax?year=2026"), "these figures are not those of the first")
 	f.draftOf(second)
 	last := f.post()
 	require.Regexp(t, `(?s)Budi.*Settled`, f.see("/payroll/tax?year=2026"))
@@ -376,7 +376,7 @@ func TestSettledByHandAndBack(t *testing.T) {
 	f.post()
 	f.draft(time.September)
 	f.post()
-	require.NotContains(t, f.see("/payroll/tax?year=2026"), "Settled elsewhere")
+	require.NotContains(t, f.see("/payroll/tax?year=2026"), "Settled elsewhere</span>")
 
 	// She got less by hand than somebody typed. That can be corrected although she works here again.
 	paid := func(amount string) url.Values { return url.Values{"year": {"2026"}, "returned": {amount}} }

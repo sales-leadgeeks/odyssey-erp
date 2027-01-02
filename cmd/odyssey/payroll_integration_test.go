@@ -627,6 +627,7 @@ func (f *payrollSuite) post() int64 {
 func TestAYearInWhichPeopleComeAndGo(t *testing.T) {
 	f := newPayrollSuite(t)
 	f.pay = time.Date(2026, 3, 31, 0, 0, 0, 0, time.UTC)
+	f.books(f.pay)
 	f.setUp()
 	f.user("second", f.company, "payroll.policy.admin")
 	march := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
@@ -718,6 +719,7 @@ func TestAYearInWhichPeopleComeAndGo(t *testing.T) {
 func TestTheTaxOfAYearPaidInArrears(t *testing.T) {
 	f := newPayrollSuite(t)
 	f.pay = time.Date(2026, 3, 31, 0, 0, 0, 0, time.UTC)
+	f.books(f.pay)
 	f.setUp()
 	f.press(fmt.Sprintf("/payroll/settings/periods/%d/remove", f.id(`SELECT id FROM payroll_periods WHERE company_id=$1`, f.company)), nil)
 	f.user("second", f.company, "payroll.policy.admin")
@@ -801,7 +803,7 @@ func TestMonthsThatWerePaidElsewhere(t *testing.T) {
 
 	// Somebody has settled it with her by hand; then again they have not.
 	settled := fmt.Sprintf("/payroll/tax/settled/%d", cici)
-	f.refused(fmt.Sprintf("/payroll/tax/settled/%d", dewi), url.Values{"year": {"2026"}, "settled_reason": {"x"}}, "Only for somebody who has left")
+	f.refused(fmt.Sprintf("/payroll/tax/settled/%d", dewi), url.Values{"year": {fmt.Sprint(time.Now().Year())}, "settled_reason": {"x"}}, "Only for somebody who has left")
 	f.press(settled, url.Values{"year": {"2026"}, "settled_reason": {"dibayar tunai"}})
 	f.press(path+"/calculate", nil)
 	require.NotContains(t, page(), "Cici")
