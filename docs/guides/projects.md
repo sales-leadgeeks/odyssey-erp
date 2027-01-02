@@ -13,7 +13,8 @@ calculated schedule), `/projects/gantt` (the dates that were entered), `/project
 | `projects.view` | See every project of the company and its schedule, without rates; as the manager of a project also the hours booked on it, with theirs |
 | `projects.manage` | Create and change projects, tasks, members, rates and milestones; decide about hours |
 | `projects.schedule.view` | See the calculated schedule; the way there is the page of the project, which takes `projects.view` |
-| `projects.schedule.manage` | Plan: durations, fixed dates, links, milestones of tasks, when work really started and ended, the working week |
+| `projects.schedule.manage` | Plan: durations, fixed dates, links, milestones of tasks, when work really started and ended, the working week; keep baselines |
+| `projects.schedule.override` | Put another baseline in the place of the active one. `000310` gives it to administrators only |
 | `projects.time` | Book own hours on open projects of which one is a member |
 
 Migration `000310` gives `projects.schedule.view` to roles that see or manage projects, and
@@ -37,7 +38,7 @@ decides about its hours with any of the three.
 ## Schedule
 
 The schedule is calculated whenever its page opens (`Calculate` in
-`internal/projects/timetable.go`), and nothing of it is stored. Two thousand tasks with four
+`internal/projects/timetable.go`), and nothing of it is stored but in baselines. Two thousand tasks with four
 thousand links take some hundredths of a second.
 
 - **Working days** are the days of the week chosen for the project, Monday to Friday unless
@@ -71,6 +72,19 @@ thousand links take some hundredths of a second.
   its duration or its date.
 - A task with one date and no duration, or only with links, counts as one day and says so. One
   without dates, duration and links is listed below the schedule and does not count.
+
+## Baselines
+
+A baseline keeps the schedule as it was on a day: dates, duration and float of each task, the
+milestones, and the calendar with which it was calculated (the working week, the holidays in
+between and the day from which it counted). The database refuses to change or delete one, so
+a project that has baselines cannot be deleted either (`000311`).
+
+The first baseline of a project is active at once. The schedule shows it below each bar, and
+by how many working days each task, milestone and the project end later or earlier now, as
+the calendar of the project counts them today. Another baseline takes its place only on its
+own page, by somebody with `projects.schedule.override`, with a reason; the page lists which
+was active when, who decided and why. Nobody else has to approve it.
 
 ## Hours
 

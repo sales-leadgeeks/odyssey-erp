@@ -15,7 +15,10 @@ type Row struct {
 	Waits         []Wait
 	Conflict      bool
 	Place, Length int
-	Spare         int // the length of the float behind it
+	Spare         int    // the length of the float behind it
+	Was           *Moved // in the active baseline
+	WasPlace      int
+	WasLength     int
 }
 
 // Wait is what a task waits for, by the name of the other.
@@ -28,7 +31,9 @@ type Wait struct {
 type Point struct {
 	Expected
 	Conflict       bool
-	Place, OnPlace int // when it is due, and expected; -1 without a date
+	Place, OnPlace int    // when it is due, and expected; -1 without a date
+	Was            *Moved // in the active baseline
+	WasPlace       int
 }
 
 // Chart is a timetable as a page shows it.
@@ -53,8 +58,8 @@ func (in Basis) waits() map[int64][]Wait {
 	return waits
 }
 
-// draw places a timetable between its first and its last day.
-func draw(table Timetable, in Basis) Chart {
+// draw places a timetable between its first and its last day, with the active baseline if there is one.
+func draw(table Timetable, in Basis, active *Comparison) Chart {
 	chart := Chart{Timetable: table}
 	include := func(dates ...*time.Time) {
 		for _, date := range dates {
@@ -75,6 +80,17 @@ func draw(table Timetable, in Basis) Chart {
 	for _, milestone := range table.Milestones {
 		include(milestone.Due, milestone.On)
 	}
+	tasks, milestones := map[int64]*Moved{}, map[int64]*Moved{}
+	if active != nil {
+		for i, was := range active.Tasks {
+			include(was.From, was.Until)
+			tasks[was.ID] = &active.Tasks[i]
+		}
+		for i, was := range active.Milestones {
+			include(was.Until)
+			milestones[was.ID] = &active.Milestones[i]
+		}
+	}
 	if chart.Schedule.From.IsZero() {
 		return chart
 	}
@@ -94,6 +110,13 @@ func draw(table Timetable, in Basis) Chart {
 		if !task.Over && task.Float > 0 {
 			row.Spare = max(place(task.LateUntil.Add(day24))-row.Place-row.Length, 0)
 		}
+		if was := tasks[task.ID]; was != nil {
+			row.Was = was
+			if was.From != nil {
+				row.WasPlace = place(*was.From)
+				row.WasLength = max(place(was.Until.Add(day24))-row.WasPlace, 4)
+			}
+		}
 		if task.Critical {
 			chart.Critical++
 		}
@@ -106,6 +129,9 @@ func draw(table Timetable, in Basis) Chart {
 		}
 		if milestone.On != nil {
 			point.OnPlace = place(*milestone.On)
+		}
+		if was := milestones[milestone.ID]; was != nil && was.Until != nil {
+			point.Was, point.WasPlace = was, place(*was.Until)
 		}
 		chart.Points = append(chart.Points, point)
 	}
@@ -156,7 +182,12 @@ func (h *Handler) timetable(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.render(w, r, "pages/projects/schedule.html", "Jadwal / Schedule "+project.Code, map[string]any{"Project": project, "Chart": draw(table, in), "StartsOn": in.StartsOn, "Week": week(in.WorkDays),
+	baselines, active, err := h.baselines(r, table, in)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	h.render(w, r, "pages/projects/schedule.html", "Jadwal / Schedule "+project.Code, map[string]any{"Project": project, "Chart": draw(table, in, active), "Baselines": baselines, "Active": active, "StartsOn": in.StartsOn, "Week": week(in.WorkDays),
 		"Plans": h.may(r, shared.PermProjectsScheduleManage), "Opens": h.may(r, shared.PermProjectsView, shared.PermProjectsManage), "Ended": ended(project.Status)})
 }
 
@@ -225,4 +256,72 @@ func (h *Handler) removeLink(w http.ResponseWriter, r *http.Request) {
 		path = planPath(id, task)
 	}
 	h.outcome(w, r, path, "Hubungan dihapus / Link removed", err)
+}
+
+// baselines lists the baselines of a project, and holds the active one against the timetable.
+func (h *Handler) baselines(r *http.Request, table Timetable, in Basis) ([]Baseline, *Comparison, error) {
+	company := actorOf(r).CompanyID
+	list, err := h.service.Baselines(r.Context(), company, pathID(r, "id"))
+	if err != nil {
+		return nil, nil, err
+	}
+	i := slices.IndexFunc(list, func(b Baseline) bool { return b.Active })
+	if i < 0 {
+		return list, nil, nil
+	}
+	active, err := h.service.Compare(r.Context(), company, list[i], table, in)
+	return list, &active, err
+}
+
+func baselinePath(project, baseline int64) string {
+	return schedulePath(project) + "/baselines/" + strconv.FormatInt(baseline, 10)
+}
+
+func (h *Handler) baseline(w http.ResponseWriter, r *http.Request) {
+	project, table, in, ok := h.planned(w, r)
+	if !ok {
+		return
+	}
+	ctx, company := r.Context(), actorOf(r).CompanyID
+	list, err := h.service.Baselines(ctx, company, project.ID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	i := slices.IndexFunc(list, func(b Baseline) bool { return b.ID == pathID(r, "baseID") })
+	if i < 0 {
+		h.fail(w, r, ErrNotFound)
+		return
+	}
+	shown, err := h.service.Compare(ctx, company, list[i], table, in)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	history, err := h.service.Activations(ctx, company, project.ID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	data := map[string]any{"Project": project, "Baseline": shown, "Ends": table.Ends, "Week": week(shown.WorkDays), "History": history, "Replaces": h.may(r, shared.PermProjectsScheduleOverride) && !ended(project.Status)}
+	if i := slices.IndexFunc(list, func(b Baseline) bool { return b.Active }); i >= 0 {
+		data["Active"] = list[i]
+	}
+	h.render(w, r, "pages/projects/baseline.html", "Rencana acuan / Baseline "+strconv.Itoa(shown.Number), data)
+}
+
+func (h *Handler) takeBaseline(w http.ResponseWriter, r *http.Request) {
+	id, name := pathID(r, "id"), r.PostFormValue("name")
+	baseline, err := h.service.TakeBaseline(shared.OnceOnly(r, "project baseline"), actorOf(r), id, name)
+	path := schedulePath(id)
+	if err == nil {
+		path = baselinePath(id, baseline)
+	}
+	h.outcome(w, r, path, "Rencana acuan disimpan / Baseline taken", err)
+}
+
+func (h *Handler) activateBaseline(w http.ResponseWriter, r *http.Request) {
+	id, baseline := pathID(r, "id"), pathID(r, "baseID")
+	seen, _ := strconv.ParseInt(r.PostFormValue("replaces_id"), 10, 64)
+	h.outcome(w, r, baselinePath(id, baseline), "Rencana acuan ini sekarang berlaku / This baseline is active now", h.service.ActivateBaseline(r.Context(), actorOf(r), id, baseline, seen, r.PostFormValue("reason")))
 }

@@ -255,6 +255,101 @@ func TestTwoHalvesOfACircle(t *testing.T) {
 	require.Equal(t, http.StatusOK, f.planner.do(http.MethodGet, f.schedule, nil, nil).Code)
 }
 
+// TestABaselineAgainstThePlan: what was kept stays as it was, whatever happens to the plan, and another takes its place
+// only with the right to do so and a reason.
+func TestABaselineAgainstThePlan(t *testing.T) {
+	f := newPlanSuite(t, "full")
+	f.exec(`INSERT INTO hr_holidays(company_id,holiday_date,name) VALUES($1,'2027-01-05','x'),($1,'2027-03-01','later')`, f.company)
+	_, _ = f.planner.tell(f.schedule, fields("plan_starts_on", "2027-01-04", "work_days", "1", "work_days", "2", "work_days", "3", "work_days", "4", "work_days", "5"))
+	take := func(c *sweepClient, name string, more ...string) string {
+		_, page := c.tell(f.schedule+"/baselines", fields(append([]string{"name", name}, more...)...))
+		return page
+	}
+	require.Contains(t, take(f.planner, "Too early"), "No task has a date")
+	a, b := f.task("A", "duration_days", "3"), f.task("B", "duration_days", "2")
+	gone := f.task("C", "duration_days", "1")
+	require.Contains(t, f.link(a, b, "FS", "0"), "Link added")
+	_, _ = f.planner.tell(f.home+"/milestones", fields("name", "Open", "due_date", "2027-02-01"))
+	require.Contains(t, f.plan(b, "duration_days", "2", "milestone_id", f.text(`SELECT id::text FROM project_milestones WHERE project_id=$1`, f.project)), "saved")
+	require.NotContains(t, f.planner.do(http.MethodGet, f.schedule, nil, nil).Body.String(), "From baseline")
+
+	page := take(f.planner, "First / Pertama", "once", "one")
+	require.Contains(t, page, "Baseline taken")
+	require.Contains(t, take(f.planner, "First / Pertama", "once", "one"), "already", "the same form twice")
+	require.Contains(t, take(f.planner, " "), "not valid")
+	first := f.id(`SELECT id FROM project_baselines WHERE project_id=$1`, f.project)
+	path := func(baseline int64) string { return fmt.Sprintf("%s/baselines/%d", f.schedule, baseline) }
+	kept := func(baseline int64) string {
+		return f.text(`SELECT b::text||(SELECT STRING_AGG(t::text,'' ORDER BY t.task_id) FROM project_baseline_tasks t WHERE t.baseline_id=b.id)||(SELECT STRING_AGG(m::text,'') FROM project_baseline_milestones m WHERE m.baseline_id=b.id) FROM project_baselines b WHERE id=$1`, baseline)
+	}
+	before := kept(first)
+	require.Contains(t, before, "2027-01-11", "three days from Monday 4 without the holiday, and two more, over the weekend")
+	require.Contains(t, page, `<span data-verbatim>First / Pertama</span>`)
+	require.Regexp(t, `Holidays</span>: 2027-01-05</p>`, page, "only those that counted")
+	require.Regexp(t, `Counted from</span>: 2027-01-04</p>`, page)
+	require.Contains(t, f.row("B"), " 0", "nothing has moved")
+
+	// The plan goes on: A takes two days longer, C is cancelled, D is new, and the week has another day.
+	f.plan(a, "duration_days", "5")
+	_, _ = f.planner.tell(fmt.Sprintf("%s/tasks/%d", f.home, gone), fields("code", "C", "name", "Task C", "status", "CANCELLED"))
+	f.task("D", "duration_days", "1")
+	require.Regexp(t, `A FS \+2$`, f.row("B"))
+	require.Regexp(t, `New$`, f.row("D"))
+	_, page = f.planner.tell(f.schedule, fields("plan_starts_on", "2027-01-05", "work_days", "6", "work_days", "1", "work_days", "2", "work_days", "3", "work_days", "4", "work_days", "5"))
+	require.Regexp(t, `From baseline</span> 1: 2 <span>[^<]*working days later`, page, "until Wed 13, and Saturday counts now")
+	require.Equal(t, before, kept(first))
+	page = f.planner.do(http.MethodGet, path(first), nil, nil).Body.String()
+	require.Regexp(t, `(?s)C — Task C.*Not planned any more`, page)
+	require.Regexp(t, `Counted from</span>: 2027-01-04</p>`, page, "the calendar of that day")
+	require.NotContains(t, page, "Saturday")
+	require.NotContains(t, page, "/activate")
+
+	// Another one does not take its place by itself.
+	require.Contains(t, take(f.planner, "Second"), "Baseline taken")
+	second := f.id(`SELECT MAX(id) FROM project_baselines WHERE project_id=$1`, f.project)
+	active := func() string {
+		return f.text(`SELECT STRING_AGG(b.number||COALESCE('<'||r.number||' '||a.reason,''),', ' ORDER BY a.id) FROM project_baseline_activations a JOIN project_baselines b ON b.id=a.baseline_id LEFT JOIN project_baselines r ON r.id=a.replaces_id WHERE a.project_id=$1`, f.project)
+	}
+	require.Equal(t, "1", active())
+	form := fields("reason", "New scope", "replaces_id", fmt.Sprint(first))
+	require.Equal(t, http.StatusForbidden, f.planner.do(http.MethodPost, path(second)+"/activate", form, nil).Code)
+	f.user("owner", f.company, "projects.schedule.override")
+	f.user("reader", f.company, "projects.schedule.view")
+	f.user("away", f.other, "projects.schedule.view", "projects.schedule.manage", "projects.schedule.override")
+	owner, reader, away := f.signIn("owner"), f.signIn("reader"), f.signIn("away")
+	require.Equal(t, http.StatusForbidden, owner.do(http.MethodPost, f.schedule+"/baselines", fields("name", "x"), nil).Code)
+	require.Equal(t, http.StatusForbidden, reader.do(http.MethodPost, f.schedule+"/baselines", fields("name", "x"), nil).Code)
+	require.Equal(t, http.StatusForbidden, reader.do(http.MethodPost, path(second)+"/activate", form, nil).Code)
+	require.Equal(t, http.StatusOK, reader.do(http.MethodGet, path(second), nil, nil).Code)
+	require.Equal(t, http.StatusNotFound, away.do(http.MethodGet, path(second), nil, nil).Code)
+	require.Equal(t, http.StatusNotFound, away.do(http.MethodPost, path(second)+"/activate", form, nil).Code)
+	require.Equal(t, http.StatusNotFound, away.do(http.MethodPost, f.schedule+"/baselines", fields("name", "x"), nil).Code)
+	// The address of another project of the company does not open it either.
+	other := f.id(`INSERT INTO projects(company_id,code,name,created_by) VALUES($1,'Q','Q',$2) RETURNING id`, f.company, f.boss)
+	require.Equal(t, http.StatusNotFound, reader.do(http.MethodGet, fmt.Sprintf("/projects/workspace/%d/schedule/baselines/%d", other, second), nil, nil).Code)
+	_, page = owner.tell(fmt.Sprintf("/projects/workspace/%d/schedule/baselines/%d/activate", other, second), form)
+	require.Contains(t, page, "Not Found", "there is no such page to go back to")
+	require.Equal(t, "1", active())
+
+	activate := func(baseline int64, more ...string) string {
+		_, page := owner.tell(path(baseline)+"/activate", fields(more...))
+		return page
+	}
+	require.Contains(t, owner.do(http.MethodGet, path(second), nil, nil).Body.String(), "/activate")
+	require.Contains(t, activate(second, "reason", " ", "replaces_id", fmt.Sprint(first)), "Enter the reason")
+	require.Contains(t, activate(first, "reason", "x", "replaces_id", fmt.Sprint(first)), "active already")
+	require.Equal(t, "1", active())
+	f.atOnce("owner", path(second)+"/activate", form)
+	require.Equal(t, "1, 2<1 New scope", active(), "once, however often it is sent")
+	require.Contains(t, activate(first, "reason", "Back", "replaces_id", fmt.Sprint(first)), "has been changed since", "the page showed another one as active")
+	page = activate(first, "reason", "Back", "replaces_id", fmt.Sprint(second))
+	require.Contains(t, page, "is active now")
+	require.Regexp(t, `(?s)in the place of</span> 2 .*Back.*in the place of</span> 1 .*New scope`, page)
+	require.Equal(t, "1, 2<1 New scope, 1<2 Back", active())
+	require.Equal(t, before, kept(first))
+	require.EqualValues(t, 4, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='project' AND entity_id=$1::text AND action IN ('project.baseline_taken','project.baseline_activated')`, fmt.Sprint(f.project)))
+}
+
 // TestTheSmallestReleaseHasNoSchedule: it draws the dates that were entered, and leads nowhere else.
 func TestTheSmallestReleaseHasNoSchedule(t *testing.T) {
 	f := newHTTPSuiteFor(t, "v0.10-core")

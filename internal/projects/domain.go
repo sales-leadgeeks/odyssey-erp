@@ -42,6 +42,8 @@ var (
 	ErrWeek         = errors.New("projects: no working day")
 	ErrSelf         = errors.New("projects: task waits for itself")
 	ErrLinked       = errors.New("projects: link exists")
+	ErrNoPlan       = errors.New("projects: nothing planned")
+	ErrActive       = errors.New("projects: baseline is active")
 	ErrNotYet       = errors.New("projects: has not happened")
 )
 
@@ -68,6 +70,8 @@ func init() {
 		ErrWeek:         "Pilih setidaknya satu hari kerja / Choose at least one working day",
 		ErrSelf:         "Tugas tidak dapat menunggu dirinya sendiri / A task cannot wait for itself",
 		ErrLinked:       "Hubungan ini sudah ada / This link is there already",
+		ErrNoPlan:       "Belum ada tugas dengan tanggal, lama atau hubungan / No task has a date, a duration or a link yet",
+		ErrActive:       "Rencana acuan ini sudah berlaku / This baseline is active already",
 		ErrNotYet:       "Yang belum terjadi tidak dapat dicatat; tugas selesai bila statusnya DONE / What has not happened cannot be recorded; a task has ended when its status is DONE",
 	} {
 		shared.RegisterUserSafeMessage(err, text)

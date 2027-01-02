@@ -48,6 +48,17 @@
     stroke-dasharray: 3 3;
 }
 
+rect.schedule-bar__was {
+    fill: var(--text-muted);
+}
+
+line.schedule-bar__was {
+    stroke: var(--text-muted);
+    stroke-width: 8px;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+}
+
 /* No length, but round ends: a dot, however wide the cell is. */
 .schedule-bar__point {
     stroke: var(--text-primary);
@@ -61,7 +72,14 @@
 }
 
 .schedule-table tbody th {
-    min-width: 11rem;
+    min-width: 10rem;
+}
+
+/* Many columns, and the bar needs the room. */
+.schedule-table thead th,
+.schedule-table tbody th,
+.schedule-table tbody td {
+    padding-inline: var(--space-2);
 }
 
 /* As wide as one date; the second goes below it. */

@@ -216,6 +216,7 @@ var pathRecords = map[string]string{
 	"/projects/hours/{sheetID}":                             ownedBy("timesheets"),
 	"/projects/workspace/{id}":                              ownedBy("projects"),
 	"/projects/workspace/{id}/tasks/{taskID}":               ownedThrough("project_tasks", "project_id", "projects"),
+	"/projects/workspace/{id}/schedule/baselines/{baseID}":  ownedBy("project_baselines"),
 	"/projects/workspace/{id}/schedule/links/{linkID}":      ownedBy("project_task_dependencies"),
 	"/projects/workspace/{id}/schedule/tasks/{taskID}":      ownedThrough("project_tasks", "project_id", "projects"),
 	"/projects/workspace/{id}/milestones/{milestoneID}":     ownedThrough("project_milestones", "project_id", "projects"),
@@ -579,6 +580,7 @@ var recordForms = []recordForm{
 		"employee_id":  ownedBy("hr_employees"),
 		"milestone_id": ownedThrough("project_milestones", "project_id", "projects"),
 		"project_id":   ownedBy("projects"),
+		"replaces_id":  ownedBy("project_baselines"),
 		"task_id":      ownedThrough("project_tasks", "project_id", "projects"),
 	}},
 	{"/qms", []string{"qms/http"}, map[string]string{

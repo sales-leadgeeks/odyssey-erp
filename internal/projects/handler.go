@@ -67,6 +67,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermProjectsScheduleView, shared.PermProjectsScheduleManage, shared.PermProjectsScheduleOverride))
 		r.Get("/workspace/{id}/schedule", h.timetable)
+		r.Get("/workspace/{id}/schedule/baselines/{baseID}", h.baseline)
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermProjectsScheduleManage))
@@ -75,6 +76,11 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Post("/workspace/{id}/schedule/tasks/{taskID}", h.planTask)
 		r.Post("/workspace/{id}/schedule/tasks/{taskID}/links", h.addLink)
 		r.Post("/workspace/{id}/schedule/links/{linkID}/remove", h.removeLink)
+		r.Post("/workspace/{id}/schedule/baselines", h.takeBaseline)
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(shared.PermProjectsScheduleOverride))
+		r.Post("/workspace/{id}/schedule/baselines/{baseID}/activate", h.activateBaseline)
 	})
 	// Whoever is the manager of a project decides about its hours, see decides.
 	r.Group(func(r chi.Router) {

@@ -12,7 +12,7 @@ import (
 // earlier release finds its tasks again.
 func TestScheduleBeforeAndAfter000310(t *testing.T) {
 	const name = "000310_project_schedule"
-	tx, run := rewind(t, name)
+	tx, run := rewind(t, "000311_project_baselines", name)
 	exec := func(query string) {
 		t.Helper()
 		_, err := tx.Exec(t.Context(), query)
@@ -80,4 +80,50 @@ func TestScheduleBeforeAndAfter000310(t *testing.T) {
 	require.Equal(t, "0", text(`SELECT COUNT(*)::text FROM permissions WHERE name LIKE 'projects.schedule.%'`))
 	require.NoError(t, run(name+".up.sql"))
 	require.Equal(t, before, tasks())
+}
+
+// TestBaselinesNeverChange000311: a project has one active baseline, which another replaces only with a reason, and nobody
+// changes what was kept.
+func TestBaselinesNeverChange000311(t *testing.T) {
+	const name = "000311_project_baselines"
+	tx, run := rewind(t, name)
+	require.NoError(t, run(name+".up.sql"))
+	exec := func(query string) {
+		t.Helper()
+		_, err := tx.Exec(t.Context(), query)
+		require.NoError(t, err)
+	}
+	refused := func(why, query string) {
+		t.Helper()
+		exec(`SAVEPOINT before`)
+		_, err := tx.Exec(t.Context(), query)
+		require.ErrorContains(t, err, why)
+		exec(`ROLLBACK TO before`)
+	}
+	exec(`INSERT INTO companies(code,name) VALUES('PB311','x')`)
+	exec(`INSERT INTO projects(company_id,code,name,created_by) SELECT c.id,p.code,'x',(SELECT MIN(id) FROM users) FROM companies c,(VALUES('PB1'),('PB2')) p(code) WHERE c.code='PB311'`)
+	exec(`INSERT INTO project_tasks(project_id,code,name) SELECT id,'T','T' FROM projects WHERE code IN ('PB1','PB2')`)
+	exec(`INSERT INTO project_milestones(project_id,name) SELECT id,'M' FROM projects WHERE code='PB1'`)
+	exec(`INSERT INTO project_baselines(company_id,project_id,number,name,counted_from,ends_on,work_days,holidays,taken_by) SELECT p.company_id,p.id,n,'B','2027-01-04','2027-01-05','{1}','{}',p.created_by FROM projects p,generate_series(1,2) n WHERE p.code IN ('PB1','PB2')`)
+	line := func(baseline string) string {
+		return `INSERT INTO project_baseline_tasks(company_id,project_id,baseline_id,task_id,code,name,starts_on,ends_on,duration_days,critical) SELECT p.company_id,p.id,(SELECT b.id FROM project_baselines b JOIN projects o ON o.id=b.project_id WHERE b.number=1 AND o.code='` + baseline + `'),t.id,'T','T','2027-01-04','2027-01-05',2,TRUE FROM projects p JOIN project_tasks t ON t.project_id=p.id WHERE p.code='PB1'`
+	}
+	exec(line("PB1"))
+	refused("foreign key", line("PB2"))
+	exec(`INSERT INTO project_baseline_milestones(company_id,project_id,baseline_id,milestone_id,name) SELECT p.company_id,p.id,b.id,m.id,'M' FROM projects p JOIN project_baselines b ON b.project_id=p.id AND b.number=1 JOIN project_milestones m ON m.project_id=p.id WHERE p.code='PB1'`)
+	activate := func(number, replaces, reason string) string {
+		return `INSERT INTO project_baseline_activations(company_id,project_id,baseline_id,replaces_id,reason,activated_by) SELECT p.company_id,p.id,b.id,(SELECT id FROM project_baselines WHERE project_id=p.id AND number=` + replaces + `),'` + reason + `',p.created_by FROM projects p JOIN project_baselines b ON b.project_id=p.id AND b.number=` + number + ` WHERE p.code='PB1'`
+	}
+	exec(activate("1", "0", ""))
+	refused("activations_first", activate("2", "0", "x"))
+	refused("check", activate("2", "1", " "))
+	refused("check", activate("2", "2", "x"))
+	exec(activate("2", "1", "x"))
+	for _, table := range []string{"project_baselines", "project_baseline_tasks", "project_baseline_milestones", "project_baseline_activations"} {
+		refused("never changes", `UPDATE `+table+` SET company_id=company_id WHERE company_id=(SELECT id FROM companies WHERE code='PB311')`)
+		refused("never changes", `DELETE FROM `+table+` WHERE company_id=(SELECT id FROM companies WHERE code='PB311')`)
+	}
+	refused("foreign key", `DELETE FROM projects WHERE code='PB1'`)
+	require.NoError(t, run(name+".down.sql"))
+	require.NoError(t, run(name+".up.sql"))
 }
