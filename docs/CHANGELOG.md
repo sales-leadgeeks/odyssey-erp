@@ -34,8 +34,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   `company_module_features` by hand are set to in use, as nothing has read them so far.
 - The tax record of an invoice or note can only be cancelled or replaced by hand once the document itself is voided; voiding it
   does that by itself. Before, tax and ledger then differed in two months, and neither could be locked. "Rebuild from posted
-  sources" on the tax page puts right what was voided later. An invoice of an earlier month whose tax is not recorded yet cannot be
-  voided before it is. In all profiles.
+  sources" on the tax page puts right what was cancelled by hand and voided in a later month; what was voided in a later month
+  before it had any record stays as it is. An invoice of an earlier month whose tax waits for a tax number or a number range is
+  not voided before it is recorded. In all profiles.
 - A product can have further units besides its base unit, such as a carton of 12 or a third of a kilo, on its page. Requests,
   orders, requests for quotation, receipts, returns and supplier invoices take them, and quotations, sales orders, deliveries,
   their returns, invoices and credit notes, the till and price lists; stock, planning and reports stay in the base unit (`full` and `v0.11-finance`,

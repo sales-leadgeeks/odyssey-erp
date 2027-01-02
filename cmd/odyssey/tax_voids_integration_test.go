@@ -118,6 +118,18 @@ func TestTaxGoesWithItsDocument(t *testing.T) {
 		void(waiting)
 		require.Equal(t, "VOID", v.status(waiting))
 		v.recorded(s)
+
+		// What can never be recorded is voided as before: in dollars only, or from before the accounts for tax were chosen.
+		dollars, untimely := v.julyBill(s), v.julyBill(s)
+		v.exec(`UPDATE `+s.name+`_invoices SET currency='USD',base_currency='USD' WHERE id=$1::bigint`, idOf(dollars))
+		void(dollars)
+		require.Equal(t, "VOID", v.status(dollars))
+		v.exec(`UPDATE tax_account_mappings SET effective_from='2025-08-01' WHERE company_id=$1`, v.company)
+		void(untimely)
+		v.exec(`UPDATE tax_account_mappings SET effective_from='2020-01-01' WHERE company_id=$1`, v.company)
+		require.Equal(t, "VOID", v.status(untimely))
+		v.exec(`UPDATE journal_entries SET date='2025-07-15',period_id=ledger_period_of($1,'2025-07-15') WHERE company_id=$1 AND source_module LIKE '%:REVERSAL' AND id>(SELECT MAX(id)-2 FROM journal_entries WHERE company_id=$1)`, v.company) // so that July can be locked below
+		v.hasTaxNumbers(s)
 	}
 	for _, month := range []string{"2025-07-01", lastYear + "09-01", lastYear + "11-01"} {
 		require.NoError(t, v.taxes.Lock(t.Context(), v.company, v.month(month), v.user), month)
