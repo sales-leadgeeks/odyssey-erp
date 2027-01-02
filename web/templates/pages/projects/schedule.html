@@ -1,0 +1,95 @@
+{{ define "pages/projects/schedule.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $p := .Data.Project }}{{ $c := .Data.Chart }}{{ $plans := .Data.Plans }}{{ $home := printf "/projects/workspace/%d/schedule" $p.ID }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title"><span>Jadwal / Schedule</span> <span data-verbatim>{{ $p.Code }} {{ $p.Name }}</span></h1>
+            <p class="page-subtitle"><span>Dihitung dari / Counted from</span> {{ formatDateInput $c.Timetable.From }}, {{ if eq $c.FromWhat "plan" }}<span>yang ditetapkan untuk proyek ini / set for this project</span>{{ else if eq $c.FromWhat "task" }}<span>tanggal pertama pada tugas / the first date on a task</span>{{ else }}<span>hari proyek ini dibuat / the day this project was created</span>{{ end }}.
+                {{ if $c.Rows }}<span>Selesai / Ends</span> {{ formatDateInput $c.Ends }}, <span>tugas kritis / critical tasks</span>: {{ $c.Critical }}.{{ end }}</p>
+        </div>
+        <div class="page-header__actions">{{ if .Data.Opens }}<a class="btn btn--secondary" href="/projects/workspace/{{ $p.ID }}">Buka proyek / Open project</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        {{ with $c.Conflicts }}
+        <section class="alert alert--warning mb-6" aria-labelledby="schedule-conflicts">
+            <div>
+                <h2 class="card__title" id="schedule-conflicts">Tidak cocok dengan tanggal tetap / Does not go with fixed dates</h2>
+                <p>Tanggal yang diisi orang tidak dipindahkan. Ubah tanggalnya, hubungannya atau tugas sebelumnya. / Dates that somebody has entered are not moved. Change the date, the link or the task before.</p>
+                <ul class="list-disc list-inside">{{ range . }}<li>{{ template "partials/projects/schedule_conflict.html" . }}</li>{{ end }}</ul>
+            </div>
+        </section>
+        {{ end }}
+        <section class="card card-table mb-6">
+            {{ if or $c.Rows $c.Points }}
+            <div class="table-wrap">
+                <table class="table schedule-table" role="table" aria-label="Jadwal / Schedule">
+                    <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Tugas / Task</th><th scope="col" role="columnheader">Mulai – selesai / Start – end</th><th scope="col" role="columnheader" class="numeric-right">Hari kerja / Working days</th><th scope="col" role="columnheader">Paling lambat / At the latest</th><th scope="col" role="columnheader" class="numeric-right">Kelonggaran / Float</th><th scope="col" role="columnheader">Menunggu / Waits for</th>
+                        <th scope="col" role="columnheader" class="schedule-cell">{{ formatDateInput $c.Schedule.From }} – {{ formatDateInput $c.Until }}</th></tr></thead>
+                    <tbody role="rowgroup">
+                        {{ range $c.Rows }}
+                        <tr role="row">
+                            <th scope="row" role="rowheader">{{ if $plans }}<a href="{{ $home }}/tasks/{{ .ID }}" data-verbatim>{{ .Code }} — {{ .Name }}</a>{{ else }}<span data-verbatim>{{ .Code }} — {{ .Name }}</span>{{ end }}
+                                <div class="schedule-table__marks">{{ if eq .Status "DONE" }}<span class="badge badge--success">Selesai / Done</span>{{ else if eq .Status "IN_PROGRESS" }}<span class="badge badge--info">Dikerjakan / In progress</span>{{ end }}{{ if .Critical }}<span class="badge badge--warning">Kritis / Critical</span>{{ end }}{{ if .Late }}<span class="badge badge--error">Terlambat / Late</span>{{ end }}{{ if .Conflict }}<span class="badge badge--error">Bentrok / Conflict</span>{{ end }}{{ if .Fixed }}<span class="badge badge--neutral">Tanggal tetap / Fixed date</span>{{ end }}{{ if .NoDuration }}<span class="badge badge--neutral">Tanpa lama, dihitung sehari / No duration, counts as a day</span>{{ end }}</div></th>
+                            <td role="cell" class="schedule-table__dates"><span class="schedule-table__label" aria-hidden="true">Mulai – selesai / Start – end</span><span class="whitespace-nowrap">{{ formatDateInput .From }} –</span> <span class="whitespace-nowrap">{{ formatDateInput .Planned.Until }}</span></td>
+                            <td role="cell" class="numeric-right"><span class="schedule-table__label" aria-hidden="true">Hari kerja / Working days</span>{{ .Planned.Days }}</td>
+                            <td role="cell" class="schedule-table__dates"><span class="schedule-table__label" aria-hidden="true">Paling lambat / At the latest</span>{{ if .Over }}-{{ else }}<span class="whitespace-nowrap">{{ formatDateInput .LateFrom }} –</span> <span class="whitespace-nowrap">{{ formatDateInput .LateUntil }}</span>{{ end }}</td>
+                            <td role="cell" class="numeric-right"><span class="schedule-table__label" aria-hidden="true">Kelonggaran / Float</span>{{ if .Over }}-{{ else }}{{ .Float }}{{ end }}</td>
+                            <td role="cell"><span class="schedule-table__label" aria-hidden="true">Menunggu / Waits for</span>{{ range $i, $w := .Waits }}{{ if $i }}, {{ end }}{{ template "partials/projects/schedule_link.html" $w }}{{ else }}-{{ end }}</td>
+                            <td role="cell" class="schedule-cell">
+                                <svg class="schedule-bar" viewBox="0 0 1000 24" preserveAspectRatio="none" aria-hidden="true">
+                                    {{ range $c.Months }}<line class="schedule-bar__month" x1="{{ .Place }}" x2="{{ .Place }}" y1="0" y2="24"/>{{ end }}
+                                    {{ if .Spare }}<rect class="schedule-bar__spare" x="{{ .Place }}" y="10" width="{{ add .Length .Spare }}" height="4"/>{{ end }}
+                                    <rect class="schedule-bar__task{{ if .Over }} schedule-bar__task--done{{ else if .Late }} schedule-bar__task--late{{ else if .Critical }} schedule-bar__task--critical{{ end }}" x="{{ .Place }}" y="5" width="{{ .Length }}" height="14"/>
+                                    {{ if ge $c.Today 0 }}<line class="schedule-bar__today" x1="{{ $c.Today }}" x2="{{ $c.Today }}" y1="0" y2="24"/>{{ end }}
+                                </svg>
+                            </td>
+                        </tr>
+                        {{ end }}
+                        {{ range $c.Points }}
+                        <tr role="row">
+                            <th scope="row" role="rowheader"><span data-verbatim>{{ .Name }}</span>
+                                <div class="schedule-table__marks"><span class="badge badge--neutral">Tonggak / Milestone</span>{{ if eq .Status "COMPLETED" }}<span class="badge badge--success">Tercapai / Reached</span>{{ end }}{{ if .Conflict }}<span class="badge badge--error">Bentrok / Conflict</span>{{ end }}</div></th>
+                            <td role="cell" class="schedule-table__dates"><span class="schedule-table__label" aria-hidden="true">Mulai – selesai / Start – end</span>{{ if .On }}{{ formatDateInput .On }}{{ else }}-{{ end }}</td>
+                            <td role="cell" class="numeric-right"><span class="schedule-table__label" aria-hidden="true">Hari kerja / Working days</span>-</td>
+                            <td role="cell" class="schedule-table__dates"><span class="schedule-table__label" aria-hidden="true">Paling lambat / At the latest</span>{{ if .Due }}{{ formatDateInput .Due }}{{ else }}-{{ end }}</td>
+                            <td role="cell" class="numeric-right"><span class="schedule-table__label" aria-hidden="true">Kelonggaran / Float</span>-</td>
+                            <td role="cell"><span class="schedule-table__label" aria-hidden="true">Menunggu / Waits for</span>-</td>
+                            <td role="cell" class="schedule-cell">
+                                <svg class="schedule-bar" viewBox="0 0 1000 24" preserveAspectRatio="none" aria-hidden="true">
+                                    {{ range $c.Months }}<line class="schedule-bar__month" x1="{{ .Place }}" x2="{{ .Place }}" y1="0" y2="24"/>{{ end }}
+                                    {{ if ge .Place 0 }}<line class="schedule-bar__milestone" x1="{{ .Place }}" x2="{{ .Place }}" y1="2" y2="22"/>{{ end }}
+                                    {{ if ge .OnPlace 0 }}<line class="schedule-bar__point" x1="{{ .OnPlace }}" x2="{{ .OnPlace }}" y1="12" y2="12"/>{{ end }}
+                                    {{ if ge $c.Today 0 }}<line class="schedule-bar__today" x1="{{ $c.Today }}" x2="{{ $c.Today }}" y1="0" y2="24"/>{{ end }}
+                                </svg>
+                            </td>
+                        </tr>
+                        {{ end }}
+                    </tbody>
+                </table>
+            </div>
+            <p class="text-muted text-sm mt-4">Garis tipis: awal bulan; putus-putus: hari ini; ekor tipis: kelonggaran; garis tebal: tenggat tonggak; titik: saat tugas-tugasnya selesai. Kritis: bila terlambat, akhir proyek atau tanggal tetap ikut bergeser. / Thin lines: first days of months; dashed: today; thin tail: float; thick line: a milestone is due; dot: when its tasks end. Critical: a delay moves the end of the project or a fixed date.</p>
+            <p class="text-muted text-sm">{{ template "partials/projects/schedule_kinds.html" }}</p>
+            {{ else }}<p class="table-empty">Belum ada tugas dengan tanggal, lama atau hubungan. / No task has a date, a duration or a link yet.</p>{{ end }}
+            {{ with $c.Timetable.Unplanned }}
+            <h2 class="card__title mt-6">Tanpa tanggal / Without dates</h2>
+            <p class="text-muted text-sm">Tidak ikut dihitung sampai mempunyai tanggal, lama atau hubungan. / They do not count until they have a date, a duration or a link.</p>
+            <ul>{{ range . }}<li>{{ if $plans }}<a href="{{ $home }}/tasks/{{ .ID }}" data-verbatim>{{ .Code }} — {{ .Name }}</a>{{ else }}<span data-verbatim>{{ .Code }} — {{ .Name }}</span>{{ end }}</li>{{ end }}</ul>
+            {{ end }}
+        </section>
+        <section class="card mb-6">
+            <div class="card__header"><h2 class="card__title">Hari kerja proyek / Working days of the project</h2></div>
+            {{ if and $plans (not .Data.Ended) }}
+            <form class="form-grid" method="post" action="{{ $home }}">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="seen" value="{{ .Seen }}">
+                <fieldset class="form-group"><legend class="form-label">Hari kerja / Working days</legend><div class="schedule-week">{{ range .Data.Week }}<label class="check"><input class="check__input" type="checkbox" name="work_days" value="{{ .Day }}"{{ if .Chosen }} checked{{ end }}><span>{{ template "partials/mrp/weekday.html" .Name }}</span></label>{{ end }}</div></fieldset>
+                <label class="form-group"><span class="form-label">Dihitung dari / Counted from</span><input class="form-input" type="date" name="plan_starts_on" value="{{ formatDateInput .Data.StartsOn }}"></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Simpan / Save</button></div>
+            </form>
+            {{ else }}<p>{{ $first := true }}{{ range .Data.Week }}{{ if .Chosen }}{{ if not $first }}, {{ end }}{{ $first = false }}<span>{{ template "partials/mrp/weekday.html" .Name }}</span>{{ end }}{{ end }}</p>{{ end }}
+            <p class="text-muted text-sm mt-4">Hari libur perusahaan tidak dihitung. Tanpa tanggal, hitungan mulai dari tanggal pertama pada tugas, atau dari hari proyek dibuat. / Holidays of the company do not count. Without a date, it counts from the first date on a task, or from the day the project was created.</p>
+        </section>
+    </div>
+</div>
+{{ end }}

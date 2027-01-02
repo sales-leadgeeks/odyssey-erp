@@ -6,9 +6,9 @@
     <header class="page-header">
         <div class="page-header__content">
             <h1 class="page-title">{{ .Title }}</h1>
-            {{ with .Data.Project }}<p class="page-subtitle">{{ .Code }} {{ .Name }} · {{ .Status }}</p>{{ end }}
+            {{ with .Data.Project }}<p class="page-subtitle"><span data-verbatim>{{ .Code }} {{ .Name }}</span> · {{ .Status }}</p>{{ end }}
         </div>
-        <div class="page-header__actions">{{ if and .Data.Project (pathAllowed "/projects/workspace") }}<a class="btn btn--secondary" href="/projects/workspace/{{ .Data.Project.ID }}">Buka proyek / Open project</a>{{ end }}</div>
+        <div class="page-header__actions">{{ if and .Data.Project .Data.Calculated (pathAllowed "/projects/workspace") }}<a class="btn btn--secondary" href="/projects/workspace/{{ .Data.Project.ID }}/schedule">Jadwal dengan hubungan / Schedule with links</a>{{ end }}{{ if and .Data.Project (pathAllowed "/projects/workspace") }}<a class="btn btn--secondary" href="/projects/workspace/{{ .Data.Project.ID }}">Buka proyek / Open project</a>{{ end }}</div>
     </header>
     <div class="page-content">
         <section class="card card-table">
@@ -26,8 +26,8 @@
                     <tbody>
                         {{ range $s.Bars }}
                         <tr>
-                            <td>{{ .Code }} — {{ .Name }}</td>
-                            <td>{{ or .Assignee "-" }}</td>
+                            <td data-verbatim>{{ .Code }} — {{ .Name }}</td>
+                            <td data-verbatim>{{ or .Assignee "-" }}</td>
                             <td><span class="badge">{{ .Status }}</span>{{ if .Late }} <span class="badge badge--danger">Terlambat / Late</span>{{ end }}</td>
                             <td>{{ formatDateInput .Starts }}</td>
                             <td>{{ formatDateInput .Ends }}</td>
@@ -44,10 +44,10 @@
                     </tbody>
                 </table>
             </div>
-            {{ if $s.Bars }}<p class="text-muted text-sm mt-4">Garis tipis: awal bulan; garis putus-putus: hari ini; garis tebal: tonggak. / Thin lines: first days of months; dashed line: today; thick lines: milestones.</p>{{ with $s.Days }}<ul class="text-sm">{{ range . }}<li>{{ .Date }} {{ .Name }}</li>{{ end }}</ul>{{ end }}{{ end }}
+            {{ if $s.Bars }}<p class="text-muted text-sm mt-4">Garis tipis: awal bulan; garis putus-putus: hari ini; garis tebal: tonggak. / Thin lines: first days of months; dashed line: today; thick lines: milestones.</p>{{ with $s.Days }}<ul class="text-sm">{{ range . }}<li data-verbatim>{{ .Date }} {{ .Name }}</li>{{ end }}</ul>{{ end }}{{ end }}
             {{ with $s.Unplanned }}
             <h2 class="card__title mt-6">Tanpa tanggal / Without dates</h2>
-            <ul>{{ range . }}<li>{{ .Code }} — {{ .Name }} ({{ .Status }})</li>{{ end }}</ul>
+            <ul>{{ range . }}<li data-verbatim>{{ .Code }} — {{ .Name }} ({{ .Status }})</li>{{ end }}</ul>
             {{ end }}
             {{ else }}<p class="table-empty">Belum ada proyek. / No projects yet.</p>{{ end }}
         </section>

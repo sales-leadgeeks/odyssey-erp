@@ -178,8 +178,10 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/hr/performance/reviews/{pid}/goals/{gid}/update": {"hr_performance_goals", `WITH c AS (INSERT INTO hr_performance_cycles(company_id,name,period_start,period_end,self_review_due,manager_review_due,status) VALUES($1,'Edited',CURRENT_DATE,CURRENT_DATE+30,CURRENT_DATE+40,CURRENT_DATE+50,'ACTIVE') RETURNING id),
 			p AS (INSERT INTO hr_performance_participants(company_id,cycle_id,employee_id) SELECT $1,c.id,(SELECT MAX(id) FROM hr_employees WHERE company_id=$1 AND status='ACTIVE') FROM c RETURNING id)
 			INSERT INTO hr_performance_goals(company_id,participant_id,seq,title,weight) SELECT $1,p.id,1,'Goal',100 FROM p RETURNING id`, "title"},
-		"/projects/workspace/{id}":                {"projects", of("projects", "company_id=$1"), "name"},
-		"/projects/workspace/{id}/tasks/{taskID}": {"project_tasks", of("project_tasks", "project_id=(SELECT MAX(p.id) FROM projects p WHERE company_id=$1 AND EXISTS (SELECT 1 FROM project_tasks WHERE project_id=p.id))"), "name"},
+		"/projects/workspace/{id}":                         {"projects", of("projects", "company_id=$1"), "name"},
+		"/projects/workspace/{id}/schedule":                {"projects", of("projects", "company_id=$1"), "plan_starts_on"},
+		"/projects/workspace/{id}/schedule/tasks/{taskID}": {"project_tasks", of("project_tasks", "project_id=(SELECT MAX(p.id) FROM projects p WHERE company_id=$1 AND EXISTS (SELECT 1 FROM project_tasks WHERE project_id=p.id))"), "duration_days"},
+		"/projects/workspace/{id}/tasks/{taskID}":          {"project_tasks", of("project_tasks", "project_id=(SELECT MAX(p.id) FROM projects p WHERE company_id=$1 AND EXISTS (SELECT 1 FROM project_tasks WHERE project_id=p.id))"), "name"},
 		"/finance/consol/groups/{id}": {"consol_groups", `WITH g AS (INSERT INTO consol_groups(name,reporting_currency) VALUES('Edited '||$1::bigint,'IDR') RETURNING id)
 			INSERT INTO consol_members(group_id,company_id) SELECT g.id,$1 FROM g RETURNING group_id`, "name"},
 		"/qms/objectives/{id}/edit": {"quality_objectives", `INSERT INTO quality_objectives(company_id,name,metric_type,target_value,frequency,owner_id,start_date) SELECT $1,'EDITED','FPY',98,'MONTHLY',(SELECT MAX(id) FROM users),CURRENT_DATE RETURNING id`, "name"},
@@ -190,6 +192,11 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/finance/forecasting/adjustments/{id}": {"forecast_adjustments", `WITH s AS (INSERT INTO forecast_scenarios(company_id,name) VALUES($1,'Adjusted') RETURNING id)
 			INSERT INTO forecast_adjustments(company_id,scenario_id,adjustment_type,description,amount,currency,expected_date) SELECT $1,s.id,'MANUAL','Rent',-5,'IDR',CURRENT_DATE FROM s RETURNING id`, "description"},
 		"/access/users/{id}": {"users", `INSERT INTO users(email,password_hash,name,is_active) VALUES('edited-'||$1::bigint||'@example.test','x','Edited',TRUE) RETURNING id`, "name"},
+	}
+	// Those that have no text to change: what the colleague does, and what is typed.
+	noText := map[string][2]string{
+		"/projects/workspace/{id}/schedule":                {"plan_starts_on='2031-03-03'", "2031-04-04"},
+		"/projects/workspace/{id}/schedule/tasks/{taskID}": {"duration_days=7,starts_on=NULL,ends_on=NULL", "11"},
 	}
 	const refused = "This has been changed since you opened the page"
 	watched := app.EditPages()
@@ -215,7 +222,9 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 				}
 				return strings.NewReplacer("{id}", fmt.Sprint(outer), "{pid}", fmt.Sprint(outer), "{taskID}", fmt.Sprint(id), "{gid}", fmt.Sprint(id)).Replace(pattern)
 			}
-			column := func() string { return f.text(`SELECT COALESCE(`+record[2]+`,'') FROM `+record[0]+` WHERE id=$1`, id) }
+			column := func() string {
+				return f.text(`SELECT COALESCE(`+record[2]+`::text,'') FROM `+record[0]+` WHERE id=$1`, id)
+			}
 			open := func() url.Values {
 				recorder := c.do(http.MethodGet, fill(page), nil, nil)
 				require.Equal(t, http.StatusOK, recorder.Code, fill(page))
@@ -225,18 +234,22 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 				require.Contains(t, form, record[2])
 				return form
 			}
+			theirs, mine := record[2]+`=COALESCE(`+record[2]+`,'')||' theirs'`, "Mine"
+			if other, found := noText[route]; found {
+				theirs, mine = other[0], other[1]
+			}
 			form := open()
-			f.exec(`UPDATE `+record[0]+` SET `+record[2]+`=COALESCE(`+record[2]+`,'')||' theirs' WHERE id=$1`, id)
+			f.exec(`UPDATE `+record[0]+` SET `+theirs+` WHERE id=$1`, id)
 			before := column()
-			form.Set(record[2], "Mine")
+			form.Set(record[2], mine)
 			status, said := c.tell(fill(route), form)
 			require.Contains(t, said, refused, "status %d", status)
 			require.Equal(t, before, column(), "what the colleague wrote stays")
 			if again, still := formTo(t, said, fill(route)); still && status >= 400 {
-				require.Equal(t, "Mine", again.Get(record[2]), "what was typed stays on the page")
+				require.Equal(t, mine, again.Get(record[2]), "what was typed stays on the page")
 			}
 			form = open()
-			form.Set(record[2], "Mine")
+			form.Set(record[2], mine)
 			if route == "/sales/orders/{id}/edit" { // from before there were several warehouses to choose from
 				for i := range form["fulfillment_warehouse_id"] {
 					form["fulfillment_warehouse_id"][i] = f.text(`SELECT MIN(w.id)::text FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE b.company_id=$1`, company)
@@ -244,7 +257,7 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 			}
 			_, said = c.tell(fill(route), form)
 			require.NotContains(t, said, refused)
-			require.Equal(t, "Mine", column(), said)
+			require.Equal(t, mine, column(), said)
 		})
 	}
 

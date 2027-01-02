@@ -22,6 +22,14 @@
     fill: var(--error-600);
 }
 
+.schedule-bar__task--critical {
+    fill: var(--warning-600);
+}
+
+.schedule-bar__spare {
+    fill: var(--border-strong);
+}
+
 .schedule-bar__month,
 .schedule-bar__milestone,
 .schedule-bar__today {
@@ -38,6 +46,93 @@
 .schedule-bar__today {
     stroke: var(--text-primary);
     stroke-dasharray: 3 3;
+}
+
+/* No length, but round ends: a dot, however wide the cell is. */
+.schedule-bar__point {
+    stroke: var(--text-primary);
+    stroke-width: 12px;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+}
+
+.schedule-table thead th {
+    white-space: normal;
+}
+
+.schedule-table tbody th {
+    min-width: 11rem;
+}
+
+/* As wide as one date; the second goes below it. */
+.schedule-table__dates {
+    min-width: 7.5rem;
+}
+
+.schedule-table .schedule-cell {
+    min-width: 12rem;
+    width: 35%;
+}
+
+.schedule-table__marks,
+.schedule-week {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+}
+
+.schedule-table__label {
+    display: none;
+}
+
+/* On a phone each row is a block, with its bar below. */
+@media (max-width: 720px) {
+    .schedule-table {
+        display: block;
+        min-width: 0;
+    }
+
+    .schedule-table thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+
+    .schedule-table tbody {
+        display: block;
+    }
+
+    .schedule-table tbody tr {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: var(--space-2) var(--space-4);
+        padding: var(--space-4);
+        border-bottom: 1px solid var(--table-border);
+    }
+
+    .schedule-table tbody th,
+    .schedule-table tbody td,
+    .schedule-table tbody td.numeric-right {
+        min-width: 0;
+        padding: 0;
+        border: 0;
+        text-align: left;
+    }
+
+    .schedule-table tbody th,
+    .schedule-table .schedule-cell {
+        grid-column: 1 / -1;
+        min-width: 0;
+        width: auto;
+    }
+
+    .schedule-table__label {
+        display: block;
+        color: var(--text-muted);
+        font-size: var(--text-xs);
+    }
 }
 
 /* A control chart: limits, warnings, target and the values. */

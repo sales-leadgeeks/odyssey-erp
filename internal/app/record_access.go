@@ -216,6 +216,8 @@ var pathRecords = map[string]string{
 	"/projects/hours/{sheetID}":                             ownedBy("timesheets"),
 	"/projects/workspace/{id}":                              ownedBy("projects"),
 	"/projects/workspace/{id}/tasks/{taskID}":               ownedThrough("project_tasks", "project_id", "projects"),
+	"/projects/workspace/{id}/schedule/links/{linkID}":      ownedBy("project_task_dependencies"),
+	"/projects/workspace/{id}/schedule/tasks/{taskID}":      ownedThrough("project_tasks", "project_id", "projects"),
 	"/projects/workspace/{id}/milestones/{milestoneID}":     ownedThrough("project_milestones", "project_id", "projects"),
 	"/qms/audits/{id}":                                      ownedBy("audits"),
 	"/reports/runs/{id}":                                    ownedBy("saved_report_runs"),
@@ -573,9 +575,11 @@ var recordForms = []recordForm{
 		"task_id":    ownedThrough("project_tasks", "project_id", "projects"),
 	}},
 	{"/projects", []string{"projects"}, map[string]string{
-		"employee_id": ownedBy("hr_employees"),
-		"project_id":  ownedBy("projects"),
-		"task_id":     ownedThrough("project_tasks", "project_id", "projects"),
+		"before_id":    ownedThrough("project_tasks", "project_id", "projects"),
+		"employee_id":  ownedBy("hr_employees"),
+		"milestone_id": ownedThrough("project_milestones", "project_id", "projects"),
+		"project_id":   ownedBy("projects"),
+		"task_id":      ownedThrough("project_tasks", "project_id", "projects"),
 	}},
 	{"/qms", []string{"qms/http"}, map[string]string{
 		"asset_id":     ownedBy("assets"),
