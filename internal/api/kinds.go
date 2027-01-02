@@ -344,9 +344,10 @@ const (
 	listed  = ` WHERE company_id=$1 AND ` + after + ` ORDER BY changed_at,id LIMIT $5) d `
 	inOrder = ` ORDER BY d.changed_at,d.id`
 	single  = ` WHERE company_id=$1 AND id=$2) d `
-	// Of master data, active is what the state is.
-	active   = ` AND ($6::text[] IS NULL OR CASE WHEN is_active THEN 'ACTIVE' ELSE 'INACTIVE' END=ANY($6)) ORDER BY changed_at,id LIMIT $5`
-	itsState = `CASE WHEN d.is_active THEN 'ACTIVE' ELSE 'INACTIVE' END AS status`
+	// The state of master data, as it is shown and as a list is limited to it.
+	productState = `CASE WHEN d.is_active AND d.deleted_at IS NULL THEN 'ACTIVE' ELSE 'INACTIVE' END`
+	partyState   = `CASE WHEN d.is_active THEN 'ACTIVE' ELSE 'INACTIVE' END`
+	inState      = `=ANY($6)) ORDER BY changed_at,id LIMIT $5`
 
 	customerOf  = `jsonb_build_object('id',c.id,'code',c.code,'name',c.name) AS customer`
 	supplierOf  = `jsonb_build_object('id',s.id,'code',s.code,'name',s.name) AS supplier`
@@ -363,7 +364,7 @@ const (
 )
 
 const (
-	orderHead = `SELECT d.id,d.changed_at,d.doc_number AS number,d.status::text,` + customerOf + `,CASE WHEN q.id IS NOT NULL THEN jsonb_build_object('id',q.id,'number',q.doc_number) END AS quotation,
+	orderHead = `d.id,d.changed_at,d.doc_number AS number,d.status::text,` + customerOf + `,CASE WHEN q.id IS NOT NULL THEN jsonb_build_object('id',q.id,'number',q.doc_number) END AS quotation,
 		d.order_date::text AS ordered_on,d.expected_delivery_date::text AS expected_on,d.currency,d.subtotal::text,d.tax_amount::text AS tax,d.total_amount::text AS total,
 		COALESCE(d.notes,'') AS notes,d.confirmed_at,d.cancelled_at,COALESCE(d.cancellation_reason,'') AS cancellation_reason`
 	orderLines = `,(SELECT COALESCE(jsonb_agg(jsonb_build_object(` + itemOf + `,'description',COALESCE(l.description,''),
@@ -373,7 +374,7 @@ const (
 	orderFrom  = ` FROM (SELECT * FROM sales_orders`
 	orderJoins = `JOIN customers c ON c.id=d.customer_id LEFT JOIN quotations q ON q.id=d.quotation_id`
 
-	deliveryHead = `SELECT d.id,d.changed_at,d.doc_number AS number,d.status::text,` + customerOf + `,` + orderOf + `,` + warehouseOf + `,d.delivery_date::text AS delivery_on,
+	deliveryHead = `d.id,d.changed_at,d.doc_number AS number,d.status::text,` + customerOf + `,` + orderOf + `,` + warehouseOf + `,d.delivery_date::text AS delivery_on,
 		COALESCE(d.driver_name,'') AS driver_name,COALESCE(d.vehicle_number,'') AS vehicle_number,COALESCE(d.tracking_number,'') AS tracking_number,COALESCE(d.notes,'') AS notes,d.confirmed_at,d.delivered_at`
 	deliveryLines = `,(SELECT COALESCE(jsonb_agg(jsonb_build_object(` + itemOf + `,'written',jsonb_build_object('unit',COALESCE(l.written_unit,l.uom),'quantity',COALESCE(l.written_qty,l.quantity_to_deliver)::text),
 			'base',jsonb_build_object('unit',COALESCE(u.code,''),'quantity',l.quantity_to_deliver::text),'notes',COALESCE(l.notes,'')) ORDER BY l.line_order,l.id),'[]')
@@ -381,7 +382,7 @@ const (
 	deliveryFrom  = ` FROM (SELECT * FROM delivery_orders`
 	deliveryJoins = `JOIN customers c ON c.id=d.customer_id JOIN sales_orders o ON o.id=d.sales_order_id JOIN warehouses w ON w.id=d.warehouse_id`
 
-	billedHead = `SELECT d.id,d.changed_at,d.number,d.status::text,d.due_at::date::text AS due_on,d.currency::text,d.subtotal::text,d.tax_amount::text AS tax,d.total::text,
+	billedHead = `d.id,d.changed_at,d.number,d.status::text,d.due_at::date::text AS due_on,d.currency::text,d.subtotal::text,d.tax_amount::text AS tax,d.total::text,
 		d.opening_id IS NOT NULL AS opening,d.posted_at,d.voided_at,COALESCE(d.void_reason,'') AS void_reason,`
 
 	invoiceHead = billedHead + `COALESCE(d.issued_on,COALESCE(d.posted_at,d.created_at)::date)::text AS issued_on,
@@ -402,14 +403,14 @@ const (
 	supplierInvoiceFrom  = ` FROM (SELECT * FROM ap_invoices`
 	supplierInvoiceJoins = `JOIN suppliers s ON s.id=d.supplier_id LEFT JOIN grns g ON g.id=d.grn_id LEFT JOIN pos o ON o.id=COALESCE(d.po_id,g.po_id)`
 
-	creditNoteHead = `SELECT d.id,d.changed_at,d.number,d.status::text,` + customerOf + `,jsonb_build_object('id',i.id,'number',i.number) AS invoice,
+	creditNoteHead = `d.id,d.changed_at,d.number,d.status::text,` + customerOf + `,jsonb_build_object('id',i.id,'number',i.number) AS invoice,
 		CASE WHEN r.id IS NOT NULL THEN jsonb_build_object('id',r.id,'number',r.number) END AS delivery_return,d.currency,d.subtotal::text,d.tax_amount::text AS tax,d.total::text,d.reason,
 		d.posted_at,d.voided_at,COALESCE(d.void_reason,'') AS void_reason`
 	creditNoteLines = `,(SELECT COALESCE(jsonb_agg(` + billLine + ` ORDER BY l.id),'[]') FROM ar_credit_note_lines l` + unitsOf + `WHERE l.ar_credit_note_id=d.id) AS lines`
 	creditNoteFrom  = ` FROM (SELECT * FROM ar_credit_notes`
 	creditNoteJoins = `JOIN customers c ON c.id=d.customer_id JOIN ar_invoices i ON i.id=d.ar_invoice_id LEFT JOIN return_delivery_orders r ON r.id=d.return_delivery_order_id`
 
-	paidHead = `SELECT d.id,d.changed_at,d.number,d.paid_at::date::text AS paid_on,d.method,d.note,COALESCE(d.currency,i.currency,'')::text AS currency,d.amount::text,
+	paidHead = `d.id,d.changed_at,d.number,d.paid_at::date::text AS paid_on,d.method,d.note,COALESCE(d.currency,i.currency,'')::text AS currency,d.amount::text,
 		d.advance_account_id IS NOT NULL AS advance,d.opening_id IS NOT NULL AS opening,
 		CASE WHEN x.id IS NOT NULL THEN jsonb_build_object('id',x.id,'number',x.number) END AS reverses,
 		CASE WHEN y.id IS NOT NULL THEN jsonb_build_object('id',y.id,'number',y.number) END AS reversed_by,
@@ -430,7 +431,7 @@ const (
 		JOIN suppliers s ON s.id=COALESCE(d.supplier_id,i.supplier_id) LEFT JOIN pos o ON o.id=d.purchase_order_id
 		LEFT JOIN ap_payments x ON x.id=d.reverses_id LEFT JOIN ap_payments y ON y.reverses_id=d.id LEFT JOIN ap_payments z ON z.id=d.refunds_id`
 
-	purchaseHead = `SELECT d.id,d.changed_at,d.number,d.status,` + supplierOf + `,` + warehouseOf + `,d.created_at::date::text AS ordered_on,d.expected_date::text AS expected_on,d.currency,
+	purchaseHead = `d.id,d.changed_at,d.number,d.status,` + supplierOf + `,` + warehouseOf + `,d.created_at::date::text AS ordered_on,d.expected_date::text AS expected_on,d.currency,
 		t.net::text AS subtotal,t.tax::text AS tax,(t.net+t.tax)::text AS total,d.is_service AS service,d.note,d.approved_at`
 	purchaseLines = `,(SELECT COALESCE(jsonb_agg(jsonb_build_object(` + itemOf + `,'note',l.note,
 			'written',jsonb_build_object('unit',COALESCE(l.written_unit,u.code),'quantity',COALESCE(l.written_qty,l.qty)::text,'price',COALESCE(l.written_price,l.price)::text),
@@ -443,7 +444,7 @@ const (
 		CROSS JOIN LATERAL (SELECT COALESCE(SUM(m.net),0::numeric(14,2)) AS net,COALESCE(SUM(ROUND(m.net*COALESCE(l.tax_rate,0)/100,2)),0::numeric(14,2)) AS tax
 			FROM po_lines l CROSS JOIN LATERAL (SELECT ROUND(COALESCE(l.written_qty*l.written_price,l.qty*l.price),2) AS net) m WHERE l.po_id=d.id) t`
 
-	receiptHead  = `SELECT d.id,d.changed_at,d.number,d.status,` + supplierOf + `,` + warehouseOf + `,` + purchaseOf + `,d.received_at::date::text AS received_on,o.currency,d.note`
+	receiptHead  = `d.id,d.changed_at,d.number,d.status,` + supplierOf + `,` + warehouseOf + `,` + purchaseOf + `,d.received_at::date::text AS received_on,o.currency,d.note`
 	receiptLines = `,(SELECT COALESCE(jsonb_agg(jsonb_build_object(` + itemOf + `,
 			'written',jsonb_build_object('unit',COALESCE(l.written_unit,u.code),'quantity',COALESCE(l.written_qty,l.qty)::text,'price',COALESCE(l.written_price,l.unit_cost)::text),
 			'base',jsonb_build_object('unit',u.code,'quantity',l.qty::text),'lot_number',COALESCE(l.lot_number,''),'expires_on',l.expiry_date,'serial_numbers',l.serial_numbers) ORDER BY l.id),'[]')
@@ -451,19 +452,19 @@ const (
 	receiptFrom  = ` FROM (SELECT * FROM grns`
 	receiptJoins = `JOIN suppliers s ON s.id=d.supplier_id JOIN warehouses w ON w.id=d.warehouse_id LEFT JOIN pos o ON o.id=d.po_id`
 
-	productHead  = `SELECT d.id,d.changed_at,d.sku,d.name,CASE WHEN d.is_active AND d.deleted_at IS NULL THEN 'ACTIVE' ELSE 'INACTIVE' END AS status,g.name AS category,u.code AS unit,d.price::text,t.code AS tax`
+	productHead  = `d.id,d.changed_at,d.sku,d.name,` + productState + ` AS status,g.name AS category,u.code AS unit,d.price::text,t.code AS tax`
 	productUnits = `,(SELECT COALESCE(jsonb_agg(jsonb_build_object('unit',v.code,'numerator',l.num,'denominator',l.den,'buys',l.buys,'sells',l.sells,'active',l.active) ORDER BY v.code),'[]')
 		FROM product_units l JOIN units v ON v.id=l.unit_id WHERE l.product_id=d.id) AS units`
 	productJoins = `JOIN units u ON u.id=d.unit_id JOIN categories g ON g.id=d.category_id LEFT JOIN taxes t ON t.id=d.tax_id`
 	// What no company has is shared by all of them. Each of the two comes in order from the index.
-	productList = ` FROM (SELECT * FROM ((SELECT * FROM products WHERE company_id=$1 AND ` + after + active + `) UNION ALL (SELECT * FROM products WHERE company_id IS NULL AND ` + after + active + `)) x ORDER BY changed_at,id LIMIT $5) d `
+	productList = ` FROM (SELECT * FROM ((SELECT * FROM products d WHERE company_id=$1 AND ` + after + ` AND ($6::text[] IS NULL OR ` + productState + inState + `) UNION ALL (SELECT * FROM products d WHERE company_id IS NULL AND ` + after + ` AND ($6::text[] IS NULL OR ` + productState + inState + `)) x ORDER BY changed_at,id LIMIT $5) d `
 
-	customerHead = `SELECT d.id,d.changed_at,d.code,d.name,` + itsState + `,COALESCE(d.email,'') AS email,COALESCE(d.phone,'') AS phone,COALESCE(d.tax_id,'') AS tax_id,
+	customerHead = `d.id,d.changed_at,d.code,d.name,` + partyState + ` AS status,COALESCE(d.email,'') AS email,COALESCE(d.phone,'') AS phone,COALESCE(d.tax_id,'') AS tax_id,
 		COALESCE(d.address_line1,'') AS address_line1,COALESCE(d.address_line2,'') AS address_line2,COALESCE(d.city,'') AS city,COALESCE(d.state,'') AS state,COALESCE(d.postal_code,'') AS postal_code,d.country,
 		d.payment_terms_days::bigint,d.credit_limit::text,COALESCE(d.notes,'') AS notes`
 
-	supplierHead = `SELECT d.id,d.changed_at,d.code,d.name,` + itsState + `,d.email,d.phone,d.tax_id,d.address`
-	supplierList = ` FROM (SELECT * FROM ((SELECT * FROM suppliers WHERE company_id=$1 AND ` + after + active + `) UNION ALL (SELECT * FROM suppliers WHERE company_id IS NULL AND ` + after + active + `)) x ORDER BY changed_at,id LIMIT $5) d `
+	supplierHead = `d.id,d.changed_at,d.code,d.name,` + partyState + ` AS status,d.email,d.phone,d.tax_id,d.address`
+	supplierList = ` FROM (SELECT * FROM ((SELECT * FROM suppliers d WHERE company_id=$1 AND ` + after + ` AND ($6::text[] IS NULL OR ` + partyState + inState + `) UNION ALL (SELECT * FROM suppliers d WHERE company_id IS NULL AND ` + after + ` AND ($6::text[] IS NULL OR ` + partyState + inState + `)) x ORDER BY changed_at,id LIMIT $5) d `
 )
 
 const projectsPath = "/projects"
@@ -474,32 +475,32 @@ var activity = []string{"ACTIVE", "INACTIVE"}
 // kinds are all that can be read. Routes, rights and the description of the API follow from them.
 var kinds = []kind{
 	kindOf[Order](kind{Path: "/sales-orders", Event: "sales_order", Name: "Sales orders", Scope: "sales.read", Statuses: []string{"DRAFT", "CONFIRMED", "PROCESSING", "COMPLETED", "CANCELLED"},
-		list: orderHead + orderFrom + stated + orderJoins + inOrder, one: orderHead + orderLines + orderFrom + single + orderJoins}),
+		list: `SELECT ` + orderHead + orderFrom + stated + orderJoins + inOrder, one: `SELECT ` + orderHead + orderLines + orderFrom + single + orderJoins}),
 	kindOf[Delivery](kind{Path: "/deliveries", Event: "delivery", Name: "Deliveries", Scope: "sales.read", Statuses: []string{"DRAFT", "CONFIRMED", "IN_TRANSIT", "DELIVERED", "CANCELLED"},
-		list: deliveryHead + deliveryFrom + stated + deliveryJoins + inOrder, one: deliveryHead + deliveryLines + deliveryFrom + single + deliveryJoins}),
+		list: `SELECT ` + deliveryHead + deliveryFrom + stated + deliveryJoins + inOrder, one: `SELECT ` + deliveryHead + deliveryLines + deliveryFrom + single + deliveryJoins}),
 	kindOf[Invoice](kind{Path: "/invoices", Event: "invoice", Name: "Invoices to customers", Scope: "receivables.read", Statuses: []string{"DRAFT", "POSTED", "PAID", "VOID"},
-		list: invoiceHead + invoiceFrom + stated + invoiceJoins + inOrder, one: invoiceHead + invoiceLines + invoiceFrom + single + invoiceJoins}),
+		list: `SELECT ` + invoiceHead + invoiceFrom + stated + invoiceJoins + inOrder, one: `SELECT ` + invoiceHead + invoiceLines + invoiceFrom + single + invoiceJoins}),
 	kindOf[CreditNote](kind{Path: "/credit-notes", Event: "credit_note", Name: "Credit notes", Scope: "receivables.read", Statuses: []string{"DRAFT", "POSTED", "VOID"},
-		list: creditNoteHead + creditNoteFrom + stated + creditNoteJoins + inOrder, one: creditNoteHead + creditNoteLines + creditNoteFrom + single + creditNoteJoins}),
+		list: `SELECT ` + creditNoteHead + creditNoteFrom + stated + creditNoteJoins + inOrder, one: `SELECT ` + creditNoteHead + creditNoteLines + creditNoteFrom + single + creditNoteJoins}),
 	kindOf[Payment](kind{Path: "/payments", Event: "payment", Name: "Payments of customers", Scope: "receivables.read",
-		list: paymentHead + paymentFrom + listed + paymentJoins + inOrder, one: paymentHead + paymentLines + paymentFrom + single + paymentJoins}),
+		list: `SELECT ` + paymentHead + paymentFrom + listed + paymentJoins + inOrder, one: `SELECT ` + paymentHead + paymentLines + paymentFrom + single + paymentJoins}),
 	kindOf[PurchaseOrder](kind{Path: "/purchase-orders", Event: "purchase_order", Name: "Purchase orders", Scope: "purchasing.read", Statuses: []string{"DRAFT", "APPROVAL", "APPROVED", "CLOSED", "CANCELLED"},
-		list: purchaseHead + purchaseFrom + stated + purchaseJoins + inOrder, one: purchaseHead + purchaseLines + purchaseFrom + single + purchaseJoins}),
+		list: `SELECT ` + purchaseHead + purchaseFrom + stated + purchaseJoins + inOrder, one: `SELECT ` + purchaseHead + purchaseLines + purchaseFrom + single + purchaseJoins}),
 	kindOf[GoodsReceipt](kind{Path: "/goods-receipts", Event: "goods_receipt", Name: "Goods receipts", Scope: "purchasing.read", Statuses: []string{"DRAFT", "POSTED", "CANCELLED"},
-		list: receiptHead + receiptFrom + stated + receiptJoins + inOrder, one: receiptHead + receiptLines + receiptFrom + single + receiptJoins}),
+		list: `SELECT ` + receiptHead + receiptFrom + stated + receiptJoins + inOrder, one: `SELECT ` + receiptHead + receiptLines + receiptFrom + single + receiptJoins}),
 	kindOf[SupplierInvoice](kind{Path: "/supplier-invoices", Event: "supplier_invoice", Name: "Supplier invoices", Scope: "payables.read", Statuses: []string{"DRAFT", "POSTED", "PAID", "VOID"},
-		list: supplierInvoiceHead + supplierInvoiceFrom + stated + supplierInvoiceJoins + inOrder, one: supplierInvoiceHead + supplierInvoiceLines + supplierInvoiceFrom + single + supplierInvoiceJoins}),
+		list: `SELECT ` + supplierInvoiceHead + supplierInvoiceFrom + stated + supplierInvoiceJoins + inOrder, one: `SELECT ` + supplierInvoiceHead + supplierInvoiceLines + supplierInvoiceFrom + single + supplierInvoiceJoins}),
 	kindOf[SupplierPayment](kind{Path: "/supplier-payments", Event: "supplier_payment", Name: "Supplier payments", Scope: "payables.read",
-		list: supplierPaymentHead + supplierPaymentFrom + listed + supplierPaymentJoins + inOrder, one: supplierPaymentHead + supplierPaymentLines + supplierPaymentFrom + single + supplierPaymentJoins}),
+		list: `SELECT ` + supplierPaymentHead + supplierPaymentFrom + listed + supplierPaymentJoins + inOrder, one: `SELECT ` + supplierPaymentHead + supplierPaymentLines + supplierPaymentFrom + single + supplierPaymentJoins}),
 	kindOf[Product](kind{Path: "/products", Event: "product", Name: "Products", Scope: "masterdata.read", Statuses: activity,
-		list: productHead + productList + productJoins + inOrder,
-		one:  productHead + productUnits + ` FROM (SELECT * FROM products WHERE (company_id=$1 OR company_id IS NULL) AND id=$2) d ` + productJoins}),
+		list: `SELECT ` + productHead + productList + productJoins + inOrder,
+		one:  `SELECT ` + productHead + productUnits + ` FROM (SELECT * FROM products WHERE (company_id=$1 OR company_id IS NULL) AND id=$2) d ` + productJoins}),
 	kindOf[Customer](kind{Path: "/customers", Event: "customer", Name: "Customers", Scope: "masterdata.read", Statuses: activity,
-		list: customerHead + ` FROM (SELECT * FROM customers WHERE company_id=$1 AND ` + after + active + `) d` + inOrder,
-		one:  customerHead + ` FROM customers d WHERE d.company_id=$1 AND d.id=$2`}),
+		list: `SELECT ` + customerHead + ` FROM (SELECT * FROM customers d WHERE company_id=$1 AND ` + after + ` AND ($6::text[] IS NULL OR ` + partyState + inState + `) d` + inOrder,
+		one:  `SELECT ` + customerHead + ` FROM customers d WHERE d.company_id=$1 AND d.id=$2`}),
 	kindOf[Supplier](kind{Path: "/suppliers", Event: "supplier", Name: "Suppliers", Scope: "masterdata.read", Statuses: activity,
-		list: supplierHead + supplierList + inOrder,
-		one:  supplierHead + ` FROM suppliers d WHERE (d.company_id=$1 OR d.company_id IS NULL) AND d.id=$2`}),
+		list: `SELECT ` + supplierHead + supplierList + inOrder,
+		one:  `SELECT ` + supplierHead + ` FROM suppliers d WHERE (d.company_id=$1 OR d.company_id IS NULL) AND d.id=$2`}),
 	kindOf[Project](kind{Path: projectsPath, Event: "project", Name: "Projects", Scope: "projects.read",
 		one: `SELECT id,code,name,currency::text,status FROM projects WHERE company_id=$1 AND id=$2`}),
 }

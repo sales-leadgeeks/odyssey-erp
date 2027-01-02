@@ -33,7 +33,8 @@ func described() (paths, schemas map[string]any) {
 		}
 		paths["/api/v2"+k.Path] = map[string]any{"get": map[string]any{"summary": k.Name + ": a list without lines, in the order in which they have changed", "description": needs,
 			"parameters": parameters, "responses": answer("Keep next and go on from there, now if there is more, or later", map[string]any{
-				"data": map[string]any{"type": "array", "items": ref}, "next": map[string]string{"type": "string"}, "more": map[string]string{"type": "boolean"}})}}
+				"data": map[string]any{"type": "array", "items": ref}, "next": map[string]string{"type": "string"}, "more": map[string]string{"type": "boolean"},
+				"complete_until": map[string]string{"type": "string", "format": "date-time", "description": "If there is no more, all changes before this time have been told. Long before now, something is being written that holds the rest back"}})}}
 	}
 	return paths, schemas
 }

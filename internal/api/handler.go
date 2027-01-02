@@ -460,12 +460,10 @@ func (h *Handler) createWebhook(w http.ResponseWriter, r *http.Request) {
 		apiError(w, err)
 		return
 	}
-	var rights []string
-	if h.rights != nil {
-		if rights, err = h.rights.EffectivePermissionsInScope(r.Context(), key.CreatedBy, rbac.AccessScope{CompanyID: key.CompanyID}, time.Now().UTC()); err != nil {
-			apiError(w, err)
-			return
-		}
+	rights, err := h.rightsOf(r.Context(), key)
+	if err != nil {
+		apiError(w, err)
+		return
 	}
 	id, err := h.subscribe(r.Context(), key.CompanyID, key.CreatedBy, rights, []string{input.EventType}, input.Endpoint, input.Secret)
 	if err != nil {

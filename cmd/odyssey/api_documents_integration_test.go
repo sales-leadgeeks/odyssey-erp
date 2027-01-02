@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	apihttp "github.com/odyssey-erp/odyssey-erp/internal/api"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // read asks the API with a key.
@@ -336,6 +337,13 @@ func TestAKeyReadsWhatItsMakerMaySee(t *testing.T) {
 	require.Empty(t, ids)
 	ids, _, _ = all.ids("/customers?status=INACTIVE")
 	require.Empty(t, ids)
+	// One that was deleted says the same of itself as the list does.
+	f.exec(`UPDATE products SET deleted_at=NOW() WHERE id=$1`, product)
+	require.Equal(t, "INACTIVE", all.one("/products", product)["status"])
+	ids, _, _ = all.ids("/products?status=ACTIVE")
+	require.NotContains(t, ids, product)
+	ids, _, _ = all.ids("/products?status=INACTIVE")
+	require.Contains(t, ids, product)
 
 	// A company that does without projects has none here either.
 	writes := f.keyOf(a, maker, "projects.read", "projects.write")
@@ -435,11 +443,27 @@ func TestNothingIsMissedBetweenTwoLists(t *testing.T) {
 	require.Equal(t, []int64{all[3]}, found)
 	_, err = tx.Exec(t.Context(), `UPDATE customers SET name='late' WHERE id=$1`, all[2])
 	require.NoError(t, err)
-	found, next, _ = program.ids("/customers?cursor=" + next) // the limit goes back to when that one began, the place does not
-	require.Empty(t, found)
+	// The limit goes back to when that one began, and says so. What came between comes twice.
+	var began time.Time
+	require.NoError(t, tx.QueryRow(t.Context(), `SELECT NOW()`).Scan(&began))
+	_, answer := program.read("/api/v2/customers?cursor=" + next)
+	require.Empty(t, answer["data"])
+	until, err := time.Parse(time.RFC3339, answer["complete_until"].(string))
+	require.NoError(t, err)
+	require.True(t, began.Equal(until), "%v and %v", began, until)
 	require.NoError(t, tx.Commit(t.Context()))
-	found, next, _ = program.ids("/customers?cursor=" + next)
-	require.Equal(t, []int64{all[2]}, found)
+	found, next, _ = program.ids("/customers?cursor=" + answer["next"].(string))
+	require.Equal(t, []int64{all[3], all[2]}, found)
+
+	// Whoever asks for what changes in many years hears of tomorrow.
+	_, answer = program.read("/api/v2/customers?changed_since=2099-01-01T00:00:00Z")
+	require.Empty(t, answer["data"])
+	until, err = time.Parse(time.RFC3339, answer["complete_until"].(string))
+	require.NoError(t, err)
+	require.WithinDuration(t, time.Now(), until, time.Minute)
+	f.exec(`UPDATE customers SET name='tomorrow' WHERE id=$1`, all[4])
+	found, next, _ = program.ids("/customers?cursor=" + answer["next"].(string))
+	require.Equal(t, []int64{all[4]}, found)
 
 	// A new record gets its time a moment before it is stored. Its transaction has its number already.
 	f.exec(`CREATE FUNCTION linger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$`)
@@ -458,4 +482,67 @@ func TestNothingIsMissedBetweenTwoLists(t *testing.T) {
 	require.NoError(t, <-stored)
 	found, _, _ = program.ids("/customers?cursor=" + next)
 	require.Equal(t, []int64{f.id(`SELECT id FROM customers WHERE code='LINGERS' AND company_id=$1`, company)}, found)
+}
+
+// TestAClosedAccountTellsNobody: closing an account leaves its roles for when it is opened again. Meanwhile the keys and webhooks of
+// that person give nothing away.
+func TestAClosedAccountTellsNobody(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, customer, _ := f.company("A")
+	maker, _ := f.everything("maker", company)
+	_, administrator := f.everything("administrator", company)
+	key := f.keyOf(company, maker, "masterdata.read", "webhooks.write", "projects.read")
+	account := func(action, want string) {
+		t.Helper()
+		_, page := administrator.tell(fmt.Sprintf("/access/users/%d", maker), url.Values{"action": {action}})
+		require.Contains(t, page, want)
+		require.NotZero(t, f.id(`SELECT COUNT(*) FROM rbac_user_role_assignments WHERE user_id=$1 AND company_id=$2 AND valid_to IS NULL`, maker, company), "the roles stay")
+	}
+	var got []string // one address, and one request at a time
+	receiver := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = append(got, r.Header.Get("X-Odyssey-Event-ID")) }))
+	defer receiver.Close()
+	vault, err := shared.NewVault()
+	require.NoError(t, err)
+	sealed, err := vault.EncryptSecure("s")
+	require.NoError(t, err)
+	hook := f.id(`INSERT INTO webhook_subscriptions(company_id,event_type,endpoint,secret_ciphertext,created_by) VALUES($1,'customer.changed',$2,$3,$4) RETURNING id`, company, receiver.URL, "vault:"+sealed, maker)
+	deliver := func() int {
+		t.Helper()
+		got = nil
+		_, err := apihttp.NewHandler(f.pool, vault, nil).DeliverDue(t.Context(), receiver.Client(), 100)
+		require.NoError(t, err)
+		return len(got)
+	}
+	subscribe := func() int {
+		r := httptest.NewRequest(http.MethodPost, "/api/v2/webhooks", strings.NewReader(`{"event_type":"customer.created","endpoint":"https://x.example","secret":"s"}`))
+		r.Header.Set("X-API-Key", key.key)
+		w := httptest.NewRecorder()
+		f.router.ServeHTTP(w, r)
+		return w.Code
+	}
+	reads := func(path string) int { code, _ := key.read(path); return code }
+	record, list := fmt.Sprintf("/api/v2/customers/%d", customer), "/api/v2/customers"
+	change := func(name string) { f.exec(`UPDATE customers SET name=$2 WHERE id=$1`, customer, name) }
+
+	change("open")
+	require.Equal(t, 1, deliver())
+	require.Equal(t, []int{200, 200, 201}, []int{reads(record), reads(list), subscribe()})
+	account("close", "The account is closed")
+	change("closed")
+	require.Zero(t, deliver())
+	require.Equal(t, []int{403, 403, 400}, []int{reads(record), reads(list), subscribe()})
+	require.Equal(t, http.StatusOK, reads("/api/v2/projects"), "the older list asks for the scope only")
+	page := administrator.do(http.MethodGet, apihttp.PagePath, nil, nil).Body.String()
+	require.Contains(t, page, "this key reads no documents")
+	require.Contains(t, page, "The account of who added it is closed")
+
+	// Opened again, it goes on with what waited, if that is not a month ago.
+	account("reopen", "The account is open again")
+	require.Equal(t, 1, deliver())
+	require.Equal(t, http.StatusOK, reads(record))
+	account("close", "The account is closed")
+	change("closed again")
+	f.exec(`UPDATE webhook_deliveries SET created_at=NOW()-INTERVAL '31 days' WHERE subscription_id=$1 AND delivered_at IS NULL`, hook)
+	require.Zero(t, deliver())
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM webhook_deliveries WHERE subscription_id=$1 AND delivered_at IS NULL`, hook), "it names people")
 }

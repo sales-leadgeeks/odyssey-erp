@@ -15,7 +15,7 @@
         {{ with .Data.NewSecret }}<div class="alert alert--info" role="status"><p>Rahasia untuk memeriksa tanda tangan. Salin sekarang; ia tidak dapat ditampilkan lagi. / The secret with which signatures are checked. Copy it now; it cannot be shown again.</p><p><code data-verbatim>{{ . }}</code></p></div>{{ end }}
         <section class="card" aria-labelledby="keys">
             <h2 class="card__title" id="keys">Kunci API / API keys</h2>
-            <p class="text-muted">Program membaca dokumen dengan hak orang yang membuat kuncinya: bila orang itu kehilangan haknya atau keluar, kuncinya tidak membaca dokumen lagi. / Programs read documents with the rights of the person who made the key: when that person loses them or leaves, the key reads no documents any more.</p>
+            <p class="text-muted">Program membaca dokumen dengan hak orang yang membuat kuncinya: bila orang itu kehilangan haknya atau akunnya ditutup, kuncinya tidak membaca dokumen lagi. / Programs read documents with the rights of the person who made the key: when that person loses them or the account is closed, the key reads no documents any more.</p>
             <details class="mt-4"><summary>Cara membaca dokumen / How to read documents</summary>
                 <p class="mt-4">Satu dokumen, dan yang berubah sejak suatu waktu. Simpan next dari jawabannya dan lanjutkan dengan cursor. / One document, and what has changed since some time. Keep next of the answer and go on with cursor.</p>
                 <p><code data-verbatim>curl -H "X-API-Key: …" https://…/api/v2/invoices/7</code></p>
@@ -28,7 +28,7 @@
                 <tbody>{{ range .Data.Keys }}<tr>
                     <td data-verbatim>{{ .Name }}</td>
                     <td>{{ range .Labels }}<div>{{ . }}</div>{{ end }}</td>
-                    <td>{{ formatDate .CreatedAt }} <span class="text-muted" data-verbatim>{{ .By }}</span></td>
+                    <td>{{ formatDate .CreatedAt }} <span class="text-muted" data-verbatim>{{ .By }}</span>{{ if and .Closed (not .Gone) }}<div class="text-muted">Akunnya ditutup: kunci ini tidak membaca dokumen / The account is closed: this key reads no documents</div>{{ end }}</td>
                     <td>{{ with .Used }}{{ formatDateTime . }}{{ else }}<span class="text-muted">Belum pernah / Never</span>{{ end }}</td>
                     <td>{{ if .Gone }}<span class="badge badge--neutral">Dicabut / Revoked</span>{{ else if .Over }}<span class="badge badge--neutral">Berakhir / Over</span>{{ else }}{{ with .Expires }}{{ formatDateTime . }}{{ else }}—{{ end }}{{ end }}</td>
                     <td>{{ if not .Gone }}<form method="post" action="/settings/api/keys/{{ .ID }}/revoke" class="inline-form" data-confirm="Cabut kunci ini? Program yang memakainya langsung berhenti. / Revoke this key? The program that uses it stops at once."><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Cabut / Revoke</button></form>{{ end }}</td>
@@ -53,7 +53,7 @@
                 <tbody>{{ range .Data.Webhooks }}<tr>
                     <td data-verbatim>{{ .Endpoint }}<div class="text-muted">{{ .By }}</div></td>
                     <td>{{ .Label }}</td>
-                    <td>{{ if .Active }}<span class="badge badge--success">Aktif / Active</span>{{ else }}<span class="badge badge--neutral">Berhenti / Paused</span>{{ end }}{{ with .FailingSince }}<div class="text-muted"><span>Tidak menerima sejak / Has not taken anything since</span> <span>{{ formatDateTime . }}</span></div>{{ end }}</td>
+                    <td>{{ if .Active }}<span class="badge badge--success">Aktif / Active</span>{{ else }}<span class="badge badge--neutral">Berhenti / Paused</span>{{ end }}{{ if .Closed }}<div class="text-muted">Akun pembuatnya ditutup: tidak ada yang dikirim. Orang lain perlu menambahkannya lagi. / The account of who added it is closed: nothing is sent. Somebody else has to add it again.</div>{{ end }}{{ with .FailingSince }}<div class="text-muted"><span>Tidak menerima sejak / Has not taken anything since</span> <span>{{ formatDateTime . }}</span></div>{{ end }}</td>
                     <td class="numeric-right">{{ .Waiting }}</td>
                     <td class="numeric-right">{{ .Failed }}</td>
                     <td><div class="inline-form">

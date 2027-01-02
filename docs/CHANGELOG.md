@@ -40,7 +40,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - `full` only: programs with a key read orders, deliveries, invoices, credit notes, payments, purchase orders, receipts, products,
   customers and suppliers under `/api/v2`, one with its lines, or a list of what has changed since they last asked. See
   [Reading documents](guides/integrations.md#reading-documents). Keys need one of the new scopes, and read only what the person who made
-  them may see. Existing keys read nothing new. Three things change for what there is: new subscriptions to events of credit notes need
+  them may see. Existing keys read nothing new. Four things change for what there is: nothing is sent to
+  a webhook while the account of who added it is closed (before the upgrade, let somebody else add those that are needed); new subscriptions to events of credit notes need
   `finance.ar.credit_note.view`, as the page of notes does; `/api/v1/projects` and `/api/v2/projects` answer 404 in a company that has
   switched projects off; and a change of the units of a product is announced as `product.changed`.
 - Migration `000309` gives twelve tables of documents and master data the time of their last change, in all profiles. The tables are
