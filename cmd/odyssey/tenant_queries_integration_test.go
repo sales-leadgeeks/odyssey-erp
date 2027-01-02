@@ -873,11 +873,14 @@ func taxLookups(pool *pgxpool.Pool) []ownedLookup {
 		credit = `INSERT INTO ar_credit_notes(number, customer_id, ar_invoice_id, currency, reason, subtotal, tax_amount, total, status, created_by) SELECT 'SUITE', customer_id, id, currency, 'suite', 1, 0, 1, 'POSTED', 1 FROM ar_invoices LIMIT 1`
 	)
 	const (
-		issued   = "source_number LIKE 'SUITE%' AND EXISTS (SELECT 1 FROM v_tax_document_status d WHERE d.id = tax_documents.id AND d.status = 'ISSUED')"
-		document = `WITH d AS (INSERT INTO tax_documents(company_id, tax_period_id, source_type, source_id, source_number, source_posted_at, document_kind, direction, issue_date, counterparty_name, counterparty_tax_id, taxable_base, vat_amount, gross_amount, sign, rule_version_id, source_hash, created_by)
-				SELECT company_id, id, 'AR_CREDIT_NOTE', -(SELECT COUNT(*) + 1 FROM tax_documents), 'SUITE', NOW(), 'CREDIT_NOTE', 'OUTPUT', CURRENT_DATE, 'suite', '', 100, 11, 111, -1, (SELECT MIN(id) FROM tax_rule_versions), 'suite', 1 FROM tax_periods WHERE status = 'OPEN' ORDER BY id LIMIT 1 RETURNING id, company_id, tax_period_id, source_type, source_id)
+		issued = "source_number LIKE 'SUITE%' AND EXISTS (SELECT 1 FROM v_tax_document_status d WHERE d.id = tax_documents.id AND d.status = 'ISSUED')"
+		// Of an invoice that was voided and kept its record, as with earlier releases.
+		document = `WITH p AS (SELECT t.id,t.company_id,(SELECT MIN(c.id) FROM customers c WHERE c.company_id=t.company_id) AS customer FROM tax_periods t WHERE t.status='OPEN' AND EXISTS (SELECT 1 FROM customers c WHERE c.company_id=t.company_id) ORDER BY t.id LIMIT 1),
+			i AS (INSERT INTO ar_invoices(number,customer_id,currency,subtotal,tax_amount,total,status,due_at,voided_at) SELECT 'SUITE'||gen_random_uuid(),p.customer,'IDR',100,11,111,'VOID',NOW(),NOW() FROM p RETURNING id),
+			d AS (INSERT INTO tax_documents(company_id, tax_period_id, source_type, source_id, source_number, source_posted_at, document_kind, direction, issue_date, counterparty_name, counterparty_tax_id, taxable_base, vat_amount, gross_amount, sign, rule_version_id, source_hash, created_by)
+				SELECT p.company_id, p.id, 'AR_INVOICE', i.id, 'SUITE', NOW(), 'INVOICE', 'OUTPUT', CURRENT_DATE, 'suite', '', 100, 11, 111, 1, (SELECT MIN(id) FROM tax_rule_versions), 'suite', 1 FROM p, i RETURNING id, company_id, tax_period_id, source_type, source_id)
 			INSERT INTO tax_ledger_entries(company_id, tax_period_id, category, tax_document_id, account_id, source_type, source_id, source_date, taxable_base, tax_amount, sign)
-				SELECT company_id, tax_period_id, 'VAT_OUTPUT', id, (SELECT MIN(id) FROM accounts), source_type, source_id, CURRENT_DATE, 100, 11, -1 FROM d`
+				SELECT company_id, tax_period_id, 'VAT_OUTPUT', id, (SELECT MIN(id) FROM accounts), source_type, source_id, CURRENT_DATE, 100, 11, 1 FROM d`
 	)
 	sale := `WITH terminal AS (INSERT INTO pos_terminals(company_id, code, name) SELECT id, 'SUITE' || gen_random_uuid(), 'suite' FROM companies ORDER BY id LIMIT 1 RETURNING id, company_id),
 		session AS (INSERT INTO pos_sessions(company_id, terminal_id, cashier_id) SELECT company_id, id, 1 FROM terminal RETURNING id, company_id),

@@ -58,6 +58,7 @@ func (f *fakeStore) CaptureRefund(context.Context, int64, int64, int64) (Documen
 	return Document{}, nil
 }
 func (f *fakeStore) QueueTickets(context.Context, int64, int64, int64) error        { return nil }
+func (f *fakeStore) CorrectVoided(context.Context, int64) error                     { return nil }
 func (f *fakeStore) RetailSales(context.Context, int64, int64) ([]RetailDay, error) { return nil, nil }
 func (f *fakeStore) CaptureAPDebitNote(context.Context, int64, int64, int64) (Document, error) {
 	f.captured = append(f.captured, "AP_DEBIT_NOTE")
