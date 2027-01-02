@@ -60,7 +60,8 @@ right when such an invoice is voided, or by "Rebuild from posted sources" if it
 was already. An invoice of another month whose tax waits for a tax number or a
 number range is not voided before it is recorded; the page of taxes lists it. For
 a party that has no tax number, write a credit or debit note instead. Where the
-company had not set up its tax for that day, nothing is asked for. Migration `000187` corrected documents of foreign
+company had not set up its tax for that day, nothing is asked for, and that month
+may not agree with the ledger then. Migration `000187` corrected documents of foreign
 invoices that had been recorded with their amounts as if they were rupiah, by a
 row in `tax_document_corrections` and a second ledger entry; those in locked
 periods stay, and its header has the query that lists them. Reversing a supplier payment takes back what was withheld with

@@ -3,7 +3,7 @@ STATUS: RUNNING
 - **Iteration:** 9, since 2027-01-02 Jakarta (the owner said to continue; `main` was not mentioned, so it stays where it is).
 - **Branch:** `claude/gracious-wozniak-rbdyg5` (decision 1). `main` is fast-forwarded only when the owner asks; it is at `ff7e778`. **Its CI is red**, before any test: `ubuntu-latest` has become 26.04, and the job names packages of 24.04. The commit "ci: name the runner whose packages the job names" on the branch names `ubuntu-24.04` and gives the suites 40 minutes; the steps were repeated here with the environment of `ci.yml` and pass. So `main` needs the next fast-forward.
 - **Phase:** 3, with the parts of 4 and 5 that did not have to wait. Phases 0 and 2 are closed. Of Phase 1 the low items that remain are listed in the backlog as `todo`; none blocks.
-- **Done in iteration 9:** F-93 (in review). Suites that had days of 2026 in them pass in 2027; **without that commit (`04fa918`) CI fails since New Year**, on `main` too.
+- **Done in iteration 9:** F-93. Suites that had days of 2026 in them pass in 2027; **without that commit (`04fa918`) CI fails since New Year**, on `main` too.
 - **Done in iteration 8:** S-51, S-53, S-55, F-90, CN-5, CN-6, N-1 to N-9, QM-3b, P4-1. Decisions 207 to 219. (Iteration 7: D-14; RP-1 to RP-4, QM-1 to QM-3, FA-1 to FA-6, CN-1 to CN-4, CN-7, CN-8, CM, DI, PL, MP, DO-1, DO-2, BR, SEC-1, N-0.)
 - **Begun and not finished:** F-85 (the API reads documents, 000309, `local/api`) and P4-2 (project schedule, 000310 to 000312, `local/schedule`): on local branches of one machine.
 - **Next:** those two to the end; QM-3c, QM-3d, P4-3, P4-4 and the other depth streams of Phase 4; N-10 needs a policy of the owner. F-82 is blocked: it needs files of the tax office.
