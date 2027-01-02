@@ -149,6 +149,31 @@ func TestSalesFormsKnowTheirProducts(t *testing.T) {
 	f.refused("/sales/orders", f.order(), "is not sold any more")
 }
 
+// TestAnEditWaitsForACancellation that has begun: they lock the order in the same way, and the later one finds it done.
+func TestAnEditWaitsForACancellation(t *testing.T) {
+	f := newSalesSuite(t, "full")
+	f.press("/sales/orders", f.order())
+	id := f.id(`SELECT id FROM sales_orders WHERE company_id=$1`, f.company)
+	tx, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err = tx.Exec(t.Context(), `SELECT id FROM sales_order_lines WHERE sales_order_id=$1 ORDER BY id FOR UPDATE`, id)
+	require.NoError(t, err)
+	saved := make(chan string, 1)
+	form := f.order()
+	go func() {
+		saved <- f.c.do(http.MethodPost, fmt.Sprintf("/sales/orders/%d/edit", id), form, nil).Body.String()
+	}()
+	require.Eventually(t, func() bool {
+		return f.id(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=CURRENT_DATABASE() AND wait_event_type='Lock'`) > 0
+	}, 20*time.Second, 20*time.Millisecond)
+	_, err = tx.Exec(t.Context(), `UPDATE sales_orders SET status='CANCELLED' WHERE id=$1`, id)
+	require.NoError(t, err, "the edit holds the order and waits for its lines")
+	require.NoError(t, tx.Commit(t.Context()))
+	require.NotContains(t, <-saved, "unexpected error")
+	require.Equal(t, "CANCELLED", f.text(`SELECT status::text FROM sales_orders WHERE id=$1`, id))
+}
+
 // TestAQuotationBecomesAnOrder while it is valid, for a customer who still buys; afterwards it is quoted again.
 func TestAQuotationBecomesAnOrder(t *testing.T) {
 	f := newSalesSuite(t, "full")

@@ -441,7 +441,11 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 		updates["total_amount"] = totalAmount
 	}
 
-	err = s.repo.WithTx(ctx, func(ctx context.Context, repo Repository) error {
+	// Lines before the order, as everybody locks them, or this and a cancellation wait for each other.
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, repo Repository) error {
+		if err := repo.LockLines(ctx, id); err != nil {
+			return err
+		}
 		// Always run the conditional header UPDATE (it sets updated_at and
 		// only matches a DRAFT order): a status change since the pre-check
 		// aborts here, before any line is deleted or inserted.
