@@ -120,8 +120,8 @@ in the address. Each kind also has a list of what has changed. Only `full` serve
 | `/projects` | `project` | `projects.read` | `projects.view` |
 
 **Whose rights count:** those of the person who made the key, in the company of the key, at every call. When that person loses
-the right, leaves, or has a closed account, the key reads nothing here any more, although it is still valid for other things: let
-somebody who stays make another one. Roles that are limited to a branch do not count.
+the right, leaves, or has a closed account, the key reads nothing here any more, although it is still valid for other things: somebody
+who stays has to create a new one. Roles that are limited to a branch do not count.
 
 All fields are described in `/api/v2/openapi.json`. One invoice:
 
