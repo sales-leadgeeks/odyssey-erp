@@ -32,6 +32,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   automatic work stop, and the data stays. What is open keeps a module on, such as goods on hold (`full` and
   `v0.11-finance`, migration `000298`). Every company uses everything until then: rows that somebody put into
   `company_module_features` by hand are set to in use, as nothing has read them so far.
+- **Messages are seen again**, in all profiles: what was saved, and why something was refused. The page had them, but the style
+  kept them outside of the window, so that only screen readers told them. A refusal stays until somebody closes it.
 - The tax record of an invoice or note can only be cancelled or replaced by hand once the document itself is voided; voiding it
   does that by itself. Before, tax and ledger then differed in two months, and neither could be locked. "Rebuild from posted
   sources" on the tax page puts right what was cancelled by hand and voided in a later month; what was voided in a later month

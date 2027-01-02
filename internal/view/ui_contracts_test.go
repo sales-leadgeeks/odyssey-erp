@@ -168,3 +168,23 @@ func containsAny(value string, candidates ...string) bool {
 	}
 	return false
 }
+
+// TestMessagesAreSeen: a message waits outside of the page until its state says that it is visible. The stylesheet has to know the
+// words that the script uses, for its states and its kinds. Without scripts the page shows it by itself.
+func TestMessagesAreSeen(t *testing.T) {
+	read := func(files fs.FS, path string) string {
+		content, err := fs.ReadFile(files, path)
+		require.NoError(t, err)
+		return string(content)
+	}
+	script, styles := read(web.Static, "static/js/features/toast/view.js"), read(web.Static, "static/css/components/feedback.css")
+	state := regexp.MustCompile(`requestAnimationFrame\(\(\) => \{\s*el\.setAttribute\('data-state', '(\w+)'\)`).FindStringSubmatch(script)
+	require.NotNil(t, state)
+	require.Contains(t, styles, `.toast[data-state="`+state[1]+`"] {`+"\n    opacity: 1;")
+	kind := regexp.MustCompile("className = `toast ([a-z-]+)\\$\\{toast.variant\\}`").FindStringSubmatch(script)
+	require.NotNil(t, kind)
+	for _, variant := range []string{"success", "error", "warning", "info"} {
+		require.Contains(t, styles, "\n."+kind[1]+variant+" .toast-icon {\n    color: var(--"+variant+"-600);")
+	}
+	require.Regexp(t, `<noscript>.*\{\{ \.Flash\.Message \}\}.*</noscript>`, read(web.Templates, "templates/partials/flash.html"))
+}

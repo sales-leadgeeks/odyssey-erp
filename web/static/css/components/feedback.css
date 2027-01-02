@@ -22,8 +22,8 @@
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    min-width: 320px;
-    max-width: 480px;
+    min-width: min(320px, calc(100vw - 2 * var(--space-4)));
+    max-width: min(480px, calc(100vw - 2 * var(--space-4)));
     padding: var(--space-3) var(--space-4);
     background: var(--toast-bg);
     border: 1px solid var(--toast-border);
@@ -35,14 +35,21 @@
     transition: all var(--dur-3) var(--ease-standard);
 }
 
-.toast.show {
+.toast[data-state="visible"] {
     opacity: 1;
     transform: translateX(0);
 }
 
-.toast.hide {
+.toast[data-state="leaving"] {
     opacity: 0;
     transform: translateX(100%);
+}
+
+/* The same message where no script shows it. */
+.flash-note {
+    position: sticky;
+    top: 0;
+    z-index: 5;
 }
 
 .toast-icon {
@@ -50,8 +57,12 @@
     flex-shrink: 0;
 }
 
-.toast-message {
+.toast-content {
     flex: 1;
+    min-width: 0;
+}
+
+.toast-message {
     font-size: var(--text-sm);
     color: var(--text-primary);
 }
@@ -73,35 +84,35 @@
 }
 
 /* Toast variants */
-.toast-success {
+.toast--success {
     border-left: 3px solid var(--success-600);
 }
 
-.toast-success .toast-icon {
+.toast--success .toast-icon {
     color: var(--success-600);
 }
 
-.toast-error {
+.toast--error {
     border-left: 3px solid var(--error-600);
 }
 
-.toast-error .toast-icon {
+.toast--error .toast-icon {
     color: var(--error-600);
 }
 
-.toast-warning {
+.toast--warning {
     border-left: 3px solid var(--warning-600);
 }
 
-.toast-warning .toast-icon {
+.toast--warning .toast-icon {
     color: var(--warning-600);
 }
 
-.toast-info {
+.toast--info {
     border-left: 3px solid var(--info-600);
 }
 
-.toast-info .toast-icon {
+.toast--info .toast-icon {
     color: var(--info-600);
 }
 

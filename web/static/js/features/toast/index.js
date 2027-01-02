@@ -52,10 +52,10 @@ function processQueue() {
             const el = view.renderToast(toast, handleDismiss);
             view.addToContainer(el);
 
-            // Start auto-dismiss timer
-            const duration = toast.variant === 'error'
-                ? Math.max(toast.duration, 5000)
-                : toast.duration;
+            // What was refused, and why, stays until somebody has closed it. Others have time to be read.
+            const duration = ['error', 'warning'].includes(toast.variant)
+                ? 0
+                : Math.max(toast.duration, 3500 + 50 * (toast.message || '').length);
 
             effects.startTimer(toast.id, duration, handleDismiss);
         }
