@@ -260,6 +260,8 @@ func known(err error) error {
 		return ErrNotFound
 	case errors.As(err, &pg) && pg.Code == "23505":
 		return ErrCode
+	case errors.As(err, &pg) && pg.ConstraintName == "project_tasks_two_of_three_check":
+		return ErrThree
 	case errors.As(err, &pg) && slices.Contains([]string{"22001", "22003", "22007", "22008", "22P02", "23514"}, pg.Code):
 		return ErrInvalid
 	}

@@ -275,8 +275,12 @@ func (h *Handler) task(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) saveTask(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r, "id"), shared.StillAsSeen(r.Context())
 	if err == nil {
+		var duration *string
+		if text := r.PostFormValue("duration_days"); r.PostForm.Has("duration_days") {
+			duration = &text
+		}
 		_, err = h.service.SaveTask(r.Context(), actorOf(r), id, pathID(r, "taskID"), TaskEntry{Code: r.PostFormValue("code"), Name: r.PostFormValue("name"), Status: r.PostFormValue("status"),
-			Assignee: optionalID(r.PostFormValue("assignee_id")), Starts: r.PostFormValue("starts_on"), Ends: r.PostFormValue("ends_on"), Duration: r.PostFormValue("duration_days"), Estimate: r.PostFormValue("estimated_hours")})
+			Assignee: optionalID(r.PostFormValue("assignee_id")), Starts: r.PostFormValue("starts_on"), Ends: r.PostFormValue("ends_on"), Duration: duration, Estimate: r.PostFormValue("estimated_hours")})
 	}
 	path := projectPath(id)
 	if err != nil && pathID(r, "taskID") != 0 {

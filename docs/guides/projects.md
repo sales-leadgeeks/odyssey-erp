@@ -68,6 +68,8 @@ thousand links take some hundredths of a second.
 - **What really happened** counts more than the plan. The status `IN_PROGRESS` records the day
   on which work started, `DONE` the day on which it ended; both can be corrected on the page
   of the plan. Opening a task again takes the end away, cancelling it keeps both.
+  An open task that was in progress once stays on the day it started, whatever it waits for,
+  and the schedule says so; clear that day on the page of its plan to have it calculated.
 - Work that should have ended is marked as late, and does not push what waits for it: change
   its duration or its date.
 - A task with one date and no duration, or only with links, counts as one day and says so. One

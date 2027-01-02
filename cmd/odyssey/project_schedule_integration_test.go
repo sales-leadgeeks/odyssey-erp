@@ -171,8 +171,24 @@ func TestAProjectIsPlanned(t *testing.T) {
 			require.Equal(t, "CANCELLED 2026-12-30 2026-12-31", state(a), "a cancelled task keeps both")
 			move("OPEN")
 			require.Equal(t, "OPEN 2026-12-30 -", state(a), "work that is opened again has begun")
+			require.Contains(t, f.row("A"), "Started 2026-12-30", "or nobody knows why it does not wait")
 			move("IN_PROGRESS")
 			require.Equal(t, "IN_PROGRESS 2026-12-30 -", state(a), "and did so on that day")
+			require.NotContains(t, f.row("A"), "Started")
+
+			// A form from before there were durations does not clear one.
+			form := func(more ...string) string {
+				_, page := f.planner.tell(fmt.Sprintf("%s/tasks/%d", f.home, a), fields(append([]string{"code", "A", "name", "Task A", "status", "IN_PROGRESS"}, more...)...))
+				return page
+			}
+			duration := func() string {
+				return f.text(`SELECT COALESCE(duration_days::text,'-') FROM project_tasks WHERE id=$1`, a)
+			}
+			require.Contains(t, form(), "Task saved")
+			require.Equal(t, "5", duration())
+			require.Contains(t, form("starts_on", "2027-01-05", "ends_on", "2027-01-06"), "at most two")
+			require.Contains(t, form("duration_days", ""), "Task saved")
+			require.Equal(t, "-", duration())
 			f.exec(`UPDATE project_tasks SET started_on=NULL,status='DONE' WHERE id=$1`, a)
 			move("DONE")
 			require.Equal(t, "DONE - -", state(a), "nobody knows when work from before ended")

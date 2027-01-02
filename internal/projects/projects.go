@@ -1,6 +1,7 @@
 package projects
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strconv"
@@ -155,9 +156,10 @@ func (s *Service) SetStatus(ctx context.Context, actor Actor, id int64, to, reas
 
 // TaskEntry is what a form says about a task.
 type TaskEntry struct {
-	Code, Name, Status               string
-	Assignee                         *int64
-	Starts, Ends, Duration, Estimate string
+	Code, Name, Status     string
+	Assignee               *int64
+	Starts, Ends, Estimate string
+	Duration               *string // none: the form did not ask, and it stays as it is
 }
 
 // SaveTask adds a task to a project, or changes one when task is not zero.
@@ -169,7 +171,7 @@ func (s *Service) SaveTask(ctx context.Context, actor Actor, project, task int64
 	if saved.Code == "" || saved.Name == "" || len(saved.Code) > 50 || len(saved.Name) > 300 || !slices.Contains(TaskStatuses, saved.Status) {
 		return Task{}, ErrInvalid
 	}
-	if err := saved.takeDates(in.Starts, in.Ends, in.Duration); err != nil {
+	if err := saved.takeDates(in.Starts, in.Ends, *cmp.Or(in.Duration, new(string))); err != nil {
 		return Task{}, err
 	}
 	estimate, err := amount(in.Estimate, 2)
@@ -193,8 +195,8 @@ func (s *Service) SaveTask(ctx context.Context, actor Actor, project, task int64
 			row = tx.QueryRow(ctx, `INSERT INTO project_tasks(project_id,code,name,assignee_id,starts_on,ends_on,duration_days,estimated_hours) VALUES($1,$2,$3,$4,$5,$6,$7,$8::numeric) RETURNING id`,
 				project, saved.Code, saved.Name, saved.AssigneeID, saved.Starts, saved.Ends, saved.Duration, estimate)
 		} else {
-			row = tx.QueryRow(ctx, `UPDATE project_tasks SET code=$3,name=$4,assignee_id=$5,starts_on=$6,ends_on=$7,duration_days=$8,estimated_hours=$9::numeric WHERE project_id=$1 AND id=$2 RETURNING id`,
-				project, task, saved.Code, saved.Name, saved.AssigneeID, saved.Starts, saved.Ends, saved.Duration, estimate)
+			row = tx.QueryRow(ctx, `UPDATE project_tasks SET code=$3,name=$4,assignee_id=$5,starts_on=$6,ends_on=$7,duration_days=CASE WHEN $10 THEN $8 ELSE duration_days END,estimated_hours=$9::numeric WHERE project_id=$1 AND id=$2 RETURNING id`,
+				project, task, saved.Code, saved.Name, saved.AssigneeID, saved.Starts, saved.Ends, saved.Duration, estimate, in.Duration != nil)
 		}
 		if err := row.Scan(&saved.ID); err != nil {
 			return err
