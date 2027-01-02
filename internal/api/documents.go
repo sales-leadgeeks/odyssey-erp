@@ -79,14 +79,22 @@ func (h *Handler) maker(r *http.Request, scope, right string) (apiKey, error) {
 	if err != nil {
 		return key, err
 	}
-	if h.rights == nil {
-		return key, ErrForbidden
-	}
-	rights, err := h.rights.EffectivePermissionsInScope(r.Context(), key.CreatedBy, rbac.AccessScope{CompanyID: key.CompanyID}, time.Now().UTC())
+	rights, err := h.rightsOf(r.Context(), key)
 	if err == nil && !slices.Contains(rights, right) {
 		err = ErrForbidden
 	}
 	return key, err
+}
+
+// rightsOf are those that the person who made a key has now. A closed account keeps its roles, for when it is opened again, but has
+// no rights meanwhile.
+func (h *Handler) rightsOf(ctx context.Context, key apiKey) ([]string, error) {
+	var active bool
+	err := h.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND is_active)`, key.CreatedBy).Scan(&active)
+	if err != nil || !active || h.rights == nil {
+		return nil, err
+	}
+	return h.rights.EffectivePermissionsInScope(ctx, key.CreatedBy, rbac.AccessScope{CompanyID: key.CompanyID}, time.Now().UTC())
 }
 
 // usesProjects refuses a company that has switched projects off, as their pages do.
@@ -235,12 +243,12 @@ func (h *Handler) readList(k kind) http.HandlerFunc {
 			apiError(w, err)
 			return
 		}
-		switch {
-		case count == limit:
-			after = last
-		case before.After(after.at): // a transaction that began before the last limit may have written since
-			after = place{at: before}
+		// At the end it goes on from the limit, also when it has asked for what comes later: nothing of that is there yet. The limit
+		// can be earlier than the last one, if a transaction that began before that has written since.
+		next := place{at: before}
+		if count == limit {
+			next = last
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": found, "next": after.String(), "more": count == limit})
+		writeJSON(w, http.StatusOK, map[string]any{"data": found, "next": next.String(), "more": count == limit, "complete_until": before})
 	}
 }

@@ -84,6 +84,9 @@ func TestChangesBeforeAndAfter000309(t *testing.T) {
 		unit = step(`INSERT INTO product_units(product_id,unit_id,num,den,created_by) VALUES($1,$2,3,1,$3) RETURNING id`, product, carton, user)
 	})
 	stays("products", product, func() { step(`UPDATE product_units SET used=TRUE WHERE id=$1 RETURNING id`, unit) })
+	stays("products", product, func() {
+		step(`UPDATE product_units SET num=num,den=den,buys=buys,sells=sells,active=active WHERE id=$1 RETURNING id`, unit)
+	})
 	moves("products", product, func() { step(`UPDATE product_units SET sells=FALSE WHERE id=$1 RETURNING id`, unit) })
 
 	require.NoError(t, run(name+".down.sql"))

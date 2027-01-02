@@ -69,10 +69,10 @@ func (h *Handler) DeliverDue(ctx context.Context, client *http.Client, limit int
 			_ = lock.Conn().Close(context.WithoutCancel(ctx)) // which gives it back as well
 		}
 	}()
-	// What was sent, was given up, or waits for a paused address is of no use after a month, and names people.
+	// What was sent, was given up, or waits for a paused address or a closed account is of no use after a month, and names people.
 	for _, tidy := range []string{
 		`DELETE FROM webhook_deliveries WHERE delivered_at<NOW()-INTERVAL '30 days' OR dead_lettered_at<NOW()-INTERVAL '30 days'`,
-		`DELETE FROM webhook_deliveries d USING webhook_subscriptions s WHERE s.id=d.subscription_id AND NOT s.active AND d.delivered_at IS NULL AND d.dead_lettered_at IS NULL AND d.created_at<NOW()-INTERVAL '30 days'`,
+		`DELETE FROM webhook_deliveries d USING webhook_subscriptions s WHERE s.id=d.subscription_id AND (NOT s.active OR NOT EXISTS (SELECT 1 FROM users u WHERE u.id=s.created_by AND u.is_active)) AND d.delivered_at IS NULL AND d.dead_lettered_at IS NULL AND d.created_at<NOW()-INTERVAL '30 days'`,
 	} {
 		if _, err := h.pool.Exec(ctx, tidy); err != nil {
 			return 0, err
@@ -98,7 +98,8 @@ func (h *Handler) DeliverDue(ctx context.Context, client *http.Client, limit int
 }
 
 // next returns the oldest delivery of the address that has waited longest for its turn: one with thousands of them does not
-// keep others from theirs. If all are busy, it waits until one of them is not.
+// keep others from theirs. If all are busy, it waits until one of them is not. While the account of whoever subscribed is closed,
+// nothing goes out.
 func (r *deliveryRun) next(ctx context.Context) (d delivery, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -120,7 +121,7 @@ func (r *deliveryRun) next(ctx context.Context) (d delivery, ok bool) {
 					SELECT q.id,q.next_attempt_at FROM webhook_deliveries q
 					WHERE q.subscription_id=a.id AND q.delivered_at IS NULL AND q.dead_lettered_at IS NULL AND q.next_attempt_at<=NOW()
 					ORDER BY q.next_attempt_at,q.id LIMIT 1) w
-				WHERE a.active AND (a.quiet_until IS NULL OR a.quiet_until<=NOW()) AND NOT (a.company_id||' '||a.endpoint=ANY($1::text[]))
+				WHERE a.active AND EXISTS (SELECT 1 FROM users u WHERE u.id=a.created_by AND u.is_active) AND (a.quiet_until IS NULL OR a.quiet_until<=NOW()) AND NOT (a.company_id||' '||a.endpoint=ANY($1::text[]))
 				ORDER BY COALESCE(ARRAY_POSITION($2::text[],a.company_id||' '||a.endpoint),0),w.next_attempt_at,w.id LIMIT 1)
 			RETURNING d.id,d.subscription_id,s.company_id,d.event_id,d.payload,s.endpoint,s.secret_ciphertext,d.attempt_count`, busy, append([]string{}, r.served...)).Scan(&d.id, &d.subscription, &d.companyID, &d.eventID, &d.payload, &d.endpoint, &d.secret, &d.attempts)
 		switch {

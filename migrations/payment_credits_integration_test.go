@@ -13,7 +13,7 @@ import (
 // can only be undone while nothing was paid back.
 func TestMoneyLeftOverByEarlierPayments(t *testing.T) {
 	const name = "000192_credits_of_payments"
-	tx, run := rewind(t, "000306_vat_on_advances", "000305_advances", "000193_retail_tax_documents", name)
+	tx, run := rewind(t, "000309_changed_at", "000306_vat_on_advances", "000305_advances", "000193_retail_tax_documents", name)
 	ctx := context.Background()
 	id := func(query string, args ...any) int64 {
 		t.Helper()

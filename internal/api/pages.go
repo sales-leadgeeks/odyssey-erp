@@ -135,7 +135,7 @@ type keyRow struct {
 	By                  string
 	CreatedAt           time.Time
 	Expires, Used, Gone *time.Time
-	Over                bool
+	Over, Closed        bool // the account of who made it
 }
 
 // Labels are the scopes in words. One that no longer exists keeps its name.
@@ -157,6 +157,7 @@ type webhookRow struct {
 	By              string
 	CreatedAt       time.Time
 	Waiting, Failed int64
+	Closed          bool   // the account of who made it
 	Label           string `db:"-"`
 }
 
@@ -173,12 +174,12 @@ type deliveryRow struct {
 // page shows everything. shown has what is shown once, and what somebody typed.
 func (p *Pages) page(w http.ResponseWriter, r *http.Request, status int, shown map[string]any) {
 	ctx, identity := r.Context(), identityOf(r)
-	keys, err := collect[keyRow](ctx, p.api, `SELECT k.id,k.name,ARRAY(SELECT s.scope FROM api_key_scopes s WHERE s.api_key_id=k.id ORDER BY s.scope),COALESCE(NULLIF(u.name,''),u.email),k.created_at,k.expires_at,k.last_used_at,k.revoked_at,COALESCE(k.expires_at<=NOW(),FALSE)
+	keys, err := collect[keyRow](ctx, p.api, `SELECT k.id,k.name,ARRAY(SELECT s.scope FROM api_key_scopes s WHERE s.api_key_id=k.id ORDER BY s.scope),COALESCE(NULLIF(u.name,''),u.email),k.created_at,k.expires_at,k.last_used_at,k.revoked_at,COALESCE(k.expires_at<=NOW(),FALSE),NOT u.is_active
 		FROM api_keys k JOIN users u ON u.id=k.created_by WHERE k.company_id=$1 ORDER BY k.revoked_at IS NOT NULL,k.id DESC LIMIT 100`, identity.CompanyID)
 	var webhooks []webhookRow
 	if err == nil {
 		webhooks, err = collect[webhookRow](ctx, p.api, `SELECT s.id,s.event_type,s.endpoint,s.active,s.failing_since,COALESCE(NULLIF(u.name,''),u.email),s.created_at,
-			(SELECT COUNT(*) FROM webhook_deliveries d WHERE d.subscription_id=s.id AND d.delivered_at IS NULL AND d.dead_lettered_at IS NULL),(SELECT COUNT(*) FROM webhook_deliveries d WHERE d.subscription_id=s.id AND d.dead_lettered_at IS NOT NULL)
+			(SELECT COUNT(*) FROM webhook_deliveries d WHERE d.subscription_id=s.id AND d.delivered_at IS NULL AND d.dead_lettered_at IS NULL),(SELECT COUNT(*) FROM webhook_deliveries d WHERE d.subscription_id=s.id AND d.dead_lettered_at IS NOT NULL),NOT u.is_active
 			FROM webhook_subscriptions s JOIN users u ON u.id=s.created_by WHERE s.company_id=$1 ORDER BY s.endpoint,s.event_type,s.id LIMIT 300`, identity.CompanyID)
 	}
 	var deliveries []deliveryRow

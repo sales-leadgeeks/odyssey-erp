@@ -24,7 +24,9 @@ BEGIN
     UPDATE products SET changed_at = clock_timestamp() WHERE id = COALESCE(NEW.product_id, OLD.product_id);
     RETURN NULL;
 END $$;
-CREATE TRIGGER change_of_units AFTER INSERT OR DELETE OR UPDATE OF num, den, buys, sells, active ON product_units FOR EACH ROW EXECUTE FUNCTION note_change_of_units();
+CREATE TRIGGER new_units AFTER INSERT OR DELETE ON product_units FOR EACH ROW EXECUTE FUNCTION note_change_of_units();
+CREATE TRIGGER change_of_units AFTER UPDATE ON product_units FOR EACH ROW
+    WHEN ((NEW.num, NEW.den, NEW.buys, NEW.sells, NEW.active) IS DISTINCT FROM (OLD.num, OLD.den, OLD.buys, OLD.sells, OLD.active)) EXECUTE FUNCTION note_change_of_units();
 
 DO $$
 DECLARE

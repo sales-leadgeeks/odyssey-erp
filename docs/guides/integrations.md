@@ -120,8 +120,8 @@ in the address. Each kind also has a list of what has changed. Only `full` serve
 | `/projects` | `project` | `projects.read` | `projects.view` |
 
 **Whose rights count:** those of the person who made the key, in the company of the key, at every call. When that person loses
-the right or leaves, the key reads nothing any more, although it is still valid for other things: let somebody who stays make
-another one. Roles that are limited to a branch do not count.
+the right, leaves, or has a closed account, the key reads nothing here any more, although it is still valid for other things: somebody
+who stays has to create a new one. Roles that are limited to a branch do not count.
 
 All fields are described in `/api/v2/openapi.json`. One invoice:
 
@@ -168,7 +168,7 @@ X-API-Key: odk_…
   "customer": {"id": 3, "code": "C3", "name": "Toko Maju"}, "order": null,
   "paid_on": "2027-01-02", "method": "TRANSFER", "note": "", "currency": "IDR", "amount": "20000.00", "unused": "0.00",
   "advance": false, "opening": false, "reverses": null, "reversed_by": null, "refunds": null}],
- "next": "1798862400123456-0", "more": false}
+ "next": "1798863300123456-0", "more": false, "complete_until": "2027-01-02T11:15:00.123456+07:00"}
 ```
 
 1. Begin without anything, which gives all there is, or with `changed_since`.
@@ -183,10 +183,12 @@ X-API-Key: odk_…
 - **Drafts** are on the lists, too. Products, customers and suppliers are `ACTIVE` or `INACTIVE`. Products and suppliers that
   all companies share are there for each of them.
 - **What is being written** at this moment comes later: a list ends before the oldest change that has not been finished, so a long
-  import holds back what came after it until it is through.
+  import holds back what came after it until it is through. `complete_until` is that end: when `more` is false, everything that has
+  changed before it has been told. If it is about now, there is nothing new; if it stays long ago, something is held back. After that
+  a few may come twice.
 - **Deleted** is almost nothing here. Only opening balances that somebody withdraws take their invoices and payments with them. No
   list tells of that, and their id is not found.
-- **`/projects`** is older: its list has `limit` and `offset`, and asks for no right of the person.
+- **`/projects`** is older: its list has `limit` and `offset`, and, like creating one, asks for the scope only, not for the rights or the account of the person.
 
 Answers other than 200 have a reason:
 
@@ -235,6 +237,8 @@ The worker sends each event within a minute, as JSON with `POST`:
 - **Once:** `invoice.posted` is sent when an invoice is posted, not when a reversed payment opens it again; that is
   `invoice.reopened`.
 - **Paused**, an address is not told of what happens meanwhile; what was waiting is sent when it goes on, within 30 days.
+- **Closed accounts:** while the account of the person who subscribed is closed, nothing is sent, and the page says so. What waits goes out
+  if the account is opened again within 30 days. Let somebody else subscribe.
 - Deliveries are forgotten 30 days after they were sent or given up, as they name people.
 
 Secrets are sealed with `APP_MASTER_KEY`. Those of earlier releases, which were sealed with `SESSION_SECRET`, are sealed
